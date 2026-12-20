@@ -37,6 +37,72 @@ void (async () => {
     field.dispatchEvent(new Event('change',{bubbles:true}))
     await waitFor(()=>!$('#sendNow').disabled,'改派后刷新预览')
   }
+  const semanticScenario = async () => {
+    const input=text=>{
+      $('#prompt').value=text
+      $('#prompt').dispatchEvent(new Event('input',{bubbles:true}))
+    }
+    const ready=()=>$('[data-action="semanticSuggest"]')
+    const prompt='为首次使用的同事写一份新手入门指南'
+    assert(!state.semanticRouting.enabled,'默认不调用模型')
+    await click('newJob')
+    $('#agent').value='pi'
+    $('#agent').dispatchEvent(new Event('change',{bubbles:true}))
+    input(prompt)
+    await waitFor(()=>$('[data-action="routingEdit"]'),'弱匹配可直接配置')
+    await click('routingEdit')
+    await click('dismiss')
+    await waitFor(()=>val('prompt')===prompt && val('agent')==='pi','取消设置仍保留原草稿')
+    await click('routingEdit')
+    $('#routingEnabled').checked=true
+    for(const el of $$('input[name="routeSpace"]')) el.checked=true
+    await take('semantic-settings')
+    await click('saveRouting')
+    await waitFor(()=>state.semanticRouting.enabled && val('agent')==='pi' && val('prompt')===prompt,'保存设置不丢草稿')
+    $('#agent').value=''
+    $('#agent').dispatchEvent(new Event('change',{bubbles:true}))
+    await waitFor(ready,'弱匹配可请求语义建议')
+    assert(!val('space') && $('#sendNow').disabled,'输入本身未选区')
+    await click('semanticSuggest')
+    await click('stopRouting')
+    await waitFor(ready,'取消后恢复手选')
+    await click('semanticSuggest')
+    input('排查溪流搜索接口')
+    await waitFor(()=>val('space')==='stream'&&!$('#sendNow').disabled,'修改任务后采用新规则')
+    await delay(850)
+    assert(!ready() && val('space')==='stream','强匹配不再请求模型，旧建议不覆盖新选择')
+    input(prompt)
+    await waitFor(ready,'重新输入原任务')
+    await click('semanticSuggest')
+    await waitFor(()=>val('space')==='notes'&&!$('#sendNow').disabled,'推荐手册')
+    assert(val('agent')==='claude' && $('#route').textContent.includes('语义推荐'),'推荐执行器及依据')
+    await take('semantic')
+    await click('draftOnly')
+    await waitFor(()=>state.jobs.some(j=>j.id===11 && j.space==='notes' && j.status==='proposed'),'语义推荐仍待确认')
+    await click('job/11')
+    await selectValue('space','lab')
+    assert($('#route').textContent.includes('原目标') && $('#route').textContent.includes('语义推荐'),'手选后保留语义建议')
+    await click('sendNow')
+    await waitFor(()=>state.monitor.running.some(r=>r.id===11),'确认后才执行')
+    await click('page/monitor')
+    await click('job/11')
+    assert($('#trace').textContent.includes('语义路由') && $('#trace').textContent.includes('手动改派'),'语义路由记录')
+    await click('cancel/11')
+    await click('page/home')
+    await click('newJob')
+    input('待定事项')
+    await waitFor(ready,'未知主题')
+    await click('semanticSuggest')
+    await waitFor(()=>$('#route').textContent.includes('手动选择工作区'),'不确定时回退')
+    assert(!val('space') && $('#sendNow').disabled,'建议不确定不自动选目标')
+    await selectValue('space','stream')
+    await click('dismiss')
+    await click('page/settings')
+    await click('routingEdit')
+    $('#routingEnabled').checked=false
+    await click('saveRouting')
+    await waitFor(()=>!state.semanticRouting.enabled,'关闭语义路由')
+  }
   const monitorScenario = async () => {
     await click('paused')
     await waitFor(()=>!state.paused,'恢复隔离测试环境')
@@ -188,6 +254,8 @@ void (async () => {
     assert(state.demo && state.jobs.length===4,'必须在隔离的演示库中运行')
     if(state.paused) {
       await monitorScenario()
+      await rpc('testSize',{compact:false})
+      await semanticScenario()
       await rpc('testDone')
       return
     }
@@ -288,6 +356,6 @@ void (async () => {
     await take('small-settings')
     await rpc('testDone')
   } catch(error) {
-    window.webkit.messageHandlers.sprout.postMessage({action:'testDone',data:{error:error.message+' '+error.stack}})
+    window.webkit.messageHandlers.superPokemon.postMessage({action:'testDone',data:{error:error.message+' '+error.stack}})
   }
 })()

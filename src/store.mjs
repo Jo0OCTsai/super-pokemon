@@ -65,7 +65,7 @@ export class Store {
     mode600(path)
     this.db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL')
     const version = this.one('PRAGMA user_version').user_version
-    check(version <= 2, '数据由更高版本的super-pokemon创建，请先升级插件')
+    check(version <= 2, '数据由更高版本的超级精灵创建，请先升级插件')
     if (version < 2) this.tx(() => this.db.exec(schema + '; PRAGMA user_version=2'))
     this.db.exec(trackingSchema)
   }

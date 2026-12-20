@@ -33,7 +33,9 @@
 .trace-grid+.trace-times{border-top:1px solid var(--stroke);padding-top:11px;margin-top:12px}
 .trace-times b{display:block;color:var(--fg);font-size:12px;font-weight:560;margin:2px 0}
 .trace-times small{font-size:11.5px}
-#route{overflow-wrap:anywhere}
+#route{overflow-wrap:anywhere;min-width:0}
+#route.semantic,.trace-grid>div{white-space:pre-line}
+#route.semantic:first-line{color:var(--text);font-size:13px;font-weight:560}
 @media(max-width:940px){
   .load-panel{gap:12px;padding:16px}
   .load-counts{flex:1.9}

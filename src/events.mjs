@@ -59,7 +59,7 @@ export function feishuMessage(raw, config) {
     const prefix=keys.find(k=>text.startsWith(k)&&/^\s/u.test(text.slice(k.length)))
     if(prefix) instruction=text.slice(prefix.length).trimStart()
   }
-  const command = msg.message_type === 'text' && instruction.match(/^\/(?:spm|sprout)\s+([\s\S]+)$/u)
+  const command = msg.message_type === 'text' && instruction.match(/^\/spm\s+([\s\S]+)$/u)
   return {
     key: msg.message_id,
     title: command ? '飞书 · 新任务待确认' : '飞书 · ' + (msg.chat_type === 'group' ? '群消息' : '私信'),

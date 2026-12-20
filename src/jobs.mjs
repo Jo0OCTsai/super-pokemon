@@ -41,7 +41,7 @@ export function submit(store, input, recommendation = null) {
 }
 
 // Only local interactive clients call approve. Incoming event adapters can only propose.
-export function approve(store, id, edits = {}) {
+export function approve(store, id, edits = {}, followup = null) {
   return store.tx(() => {
     const job = store.job(id)
     check(job.status === 'proposed', '任务已处理，不能重复分发')
@@ -52,7 +52,11 @@ export function approve(store, id, edits = {}) {
     check(prompt && prompt.length <= 6000 && redact(prompt) === prompt, '请检查任务长度和敏感信息')
     const plan = planOf(store, space, agent)
     const route = routeRecord(store, job)
-    const reason = route ? routeReason(route.recommendation, space.id, agent)
+    // A proposal from another client may have arrived without a target. Keep
+    // the original recommendation intact when the reviewer asks for advice.
+    if (followup && route) store.run('UPDATE job_routes SET recommendation=? WHERE job=?',
+      JSON.stringify({ ...route.recommendation, followup }), id)
+    const reason = route ? routeReason(followup ?? route.followup ?? route.recommendation, space.id, agent)
       : (job.space !== space.id || job.agent !== agent ? '已手动更改执行目标' : job.reason)
     const time = now()
     store.run("UPDATE jobs SET status='queued',agent=?,space=?,prompt=?,updated=?,plan=?,reason=? WHERE id=?",

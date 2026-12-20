@@ -20,7 +20,7 @@ export function service(store, action, headless) {
   check(!loginStatus(store).conflict,'已有其他配置的同名 LaunchAgent，未修改')
   if (action==='install') {
     const daemon=store.services().daemon
-    check(loaded || !daemon?.owner || now()-daemon.heartbeat>15000, '请先在菜单栏退出手动启动的super-pokemon，再安装登录值守')
+    check(loaded || !daemon?.owner || now()-daemon.heartbeat>15000, '请先在菜单栏退出手动启动的超级精灵，再安装登录值守')
     if(!headless) nativePath(store)
     mkdirSync(folder,{recursive:true})
     const content=plist(store,headless)

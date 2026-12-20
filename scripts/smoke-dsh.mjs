@@ -11,15 +11,15 @@ import { saveSpace } from '../src/spaces.mjs'
 const dsh = process.env.DSH_CLI || which('dsh')
 assert.ok(dsh, '需要本机 dsh CLI')
 const openWindow = process.platform === 'darwin' && process.argv.includes('--open')
-const base = mkdtempSync(join(tmpdir(), 'sprout-dsh-'))
-const home = join(base, 'sprout')
-const env = { PATH: process.env.PATH, HOME: base, SHELL: '/bin/sh', SPROUT_HOME: home, DSH_HOME: join(base, 'dsh'),
+const base = mkdtempSync(join(tmpdir(), 'super-pokemon-dsh-'))
+const home = join(base, 'super-pokemon')
+const env = { PATH: process.env.PATH, HOME: base, SHELL: '/bin/sh', SUPER_POKEMON_HOME: home, DSH_HOME: join(base, 'dsh'),
   DSH_TELEMETRY_MODE: 'DISABLED', DSH_PRIMARY_RUNTIME: '', TMPDIR: base }
-const profile = join(env.DSH_HOME, 'profiles', 'sprout-smoke')
+const profile = join(env.DSH_HOME, 'profiles', 'super-pokemon-smoke')
 const modules = join(profile, 'node_modules')
-const probe = join(modules, 'sprout-probe')
+const probe = join(modules, 'super-pokemon-probe')
 const write = (path, value) => writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value, null, 2))
-const launch = (...args) => spawnSync(dsh, ['sprout-smoke', ...args], { cwd: base, env, encoding: 'utf8', timeout: 20000, maxBuffer: 6000000 })
+const launch = (...args) => spawnSync(dsh, ['super-pokemon-smoke', ...args], { cwd: base, env, encoding: 'utf8', timeout: 20000, maxBuffer: 6000000 })
 try {
   const db = new Store(home)
   saveSpace(db, { id: 'sample', root: base })
@@ -35,26 +35,26 @@ try {
     assert.equal(pack.status,0,pack.stderr)
     archive=join(base,pack.stdout.trim())
   }
-  const install=spawnSync(dsh,['plugin','--profile','sprout-smoke','add','--offline','--ignore-scripts','file:'+archive],
+  const install=spawnSync(dsh,['plugin','--profile','super-pokemon-smoke','add','--offline','--ignore-scripts','file:'+archive],
     {cwd:base,env,encoding:'utf8',timeout:45000})
   assert.equal(install.status,0,install.stderr+install.stdout)
   mkdirSync(probe, { recursive: true })
-  write(join(profile, 'cordis.patch.yml'), '- insert:\n    - id: sprout-probe\n      name: sprout-probe\n')
-  write(join(probe, 'package.json'), { name: 'sprout-probe', version: '1.0.0', type: 'module', main: './index.mjs' })
+  write(join(profile, 'cordis.patch.yml'), '- insert:\n    - id: super-pokemon-probe\n      name: super-pokemon-probe\n')
+  write(join(probe, 'package.json'), { name: 'super-pokemon-probe', version: '1.0.0', type: 'module', main: './index.mjs' })
   write(join(probe, 'index.mjs'), [
     "import { writeFileSync } from 'node:fs'",
     "export const inject = ['sessions', 'commands', 'tools','pluginPackages']",
-    "export const name = 'sprout-probe'",
+    "export const name = 'super-pokemon-probe'",
     'export function apply(ctx) {',
     "  let attempts = 0",
     "  const test = async () => {",
     '    try {',
-    "      if (!ctx.tools.get('sprout_recall') && ++attempts < 100) return setTimeout(test, 30)",
+    "      if (!ctx.tools.get('spm_recall') && ++attempts < 100) return setTimeout(test, 30)",
     "      const meta=ctx.pluginPackages.metaOf('super-pokemon-dsh',import.meta.url)",
     "      let session, data, leave",
-    "      if(typeof ctx.sessions.create==='function') session=ctx.sessions.create('sprout-sample',{meta:{cwd:process.cwd()}})",
+    "      if(typeof ctx.sessions.create==='function') session=ctx.sessions.create('super-pokemon-sample',{meta:{cwd:process.cwd()}})",
     "      else {",
-    "        data=await ctx.get('sessionData').create('sprout-sample',{cwd:process.cwd()})",
+    "        data=await ctx.get('sessionData').create('super-pokemon-sample',{cwd:process.cwd()})",
     "        session=ctx.sessions.prepare(data,{mode:'create'})",
     "        await data.flush()",
     "        leave=ctx.sessions.enter(session)",
@@ -64,7 +64,7 @@ try {
     "      const command = ctx.commands.find(agent,'spm')",
     "      const status = await command.handler({agent, rawInput: ' status'})",
     "      const sent = await command.handler({agent, rawInput: ' send #sample 检查依赖'})",
-    "      const recall = await ctx.tools.get('sprout_recall').execute({query:'test'}, {agent})",
+    "      const recall = await ctx.tools.get('spm_recall').execute({query:'test'}, {agent})",
     "      const proposed = await ctx.tools.get('spm_propose').execute({task:'检查测试'}, {agent})",
     "      session.append('turn/start',{turn:1})",
     "      session.append('approval/asked',{id:'a',toolName:'test'})",
@@ -88,7 +88,7 @@ try {
   assert.ok(existsSync(probeResult), mounted.stderr + mounted.stdout)
   const result = JSON.parse(readFileSync(probeResult, 'utf8'))
   assert.equal(result.meta?.error,undefined)
-  assert.equal(result.meta?.title?.zh,'super-pokemon · SuperAgent')
+  assert.equal(result.meta?.title?.zh,'超级精灵')
   assert.equal(result.meta?.icon,'data:image/png;base64,'+readFileSync(join(root,'web/pikatail-256.png'),'base64'))
   assert.equal(result.status.kind, 'success')
   assert.equal(result.sent.kind, 'success')

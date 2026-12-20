@@ -111,7 +111,7 @@
       }
       c.restore()
     }
-    // Sprouting crown.
+    // Leaf crown.
     c.save()
     c.translate(swing,Math.max(0,jump-1))
     if (nut) {
@@ -258,5 +258,5 @@
     }
   }
   setInterval(animate, 132)
-  window.SproutArt = { brush, creature, avatar }
+  window.SuperPokemonArt = { brush, creature, avatar }
 })()

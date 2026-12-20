@@ -10,12 +10,12 @@
     temporary = mood
     speech.firstChild.textContent = text
     speech.classList.toggle('on', !!text)
-    window.webkit?.messageHandlers.sprout.postMessage({action:'bubble',data:{on:!!text}})
+    window.webkit?.messageHandlers.superPokemon.postMessage({action:'bubble',data:{on:!!text}})
     render()
     if (text) timer = setTimeout(() => speak(''),duration)
   }
   function render() {
-    SproutArt.avatar(host, state.skin, temporary || state.mood, images, state.reduced)
+    SuperPokemonArt.avatar(host, state.skin, temporary || state.mood, images, state.reduced)
     badge.textContent = !quiet() && state.unread ? Math.min(99,state.unread) : ''
   }
   window.receive = msg => {

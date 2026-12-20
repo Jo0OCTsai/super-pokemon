@@ -7,7 +7,7 @@ import { saveSpace } from '../src/spaces.mjs'
 import { proposeNote, reviewNote } from '../src/memory.mjs'
 
 export function fixture(t) {
-  const root=realpathSync(mkdtempSync(join(tmpdir(),'sprout-unit-')))
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-unit-')))
   const home=join(root,'private')
   const store=new Store(home)
   t.after(()=>{

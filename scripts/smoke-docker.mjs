@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { defaults } from '../src/common.mjs'
 import { launchSpec, runProcess } from '../src/execution.mjs'
 
-const name = 'sprout-test-' + randomUUID()
+const name = 'super-pokemon-test-' + randomUUID()
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 12000 }).trim()
 const endpoint = process.env.DOCKER_HOST || docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
 assert.ok(endpoint.startsWith('unix://'), '仅在本机 Docker 运行')
@@ -13,7 +13,7 @@ const container = docker('run', '--pull=never', '--detach', '--rm', '--read-only
   '--security-opt=no-new-privileges', '--user=65534:65534', '--name', name, 'alpine:latest', 'sleep', '30')
 try {
   const config = defaults()
-  config.agents = { test: { bin: '/bin/sh', args: ['-c', 'pwd; echo "$SPROUT_WORKER"; cat'] } }
+  config.agents = { test: { bin: '/bin/sh', args: ['-c', 'pwd; echo "$SUPER_POKEMON_WORKER"; cat'] } }
   const target = { kind: 'docker', target: name, root: '/tmp', mode: 'plan' }
   const input = '测试一条消息\n$(echo 123) * -- " \'' + '\n' + '结束。'
   const spec = launchSpec(config, target, 'test', input)

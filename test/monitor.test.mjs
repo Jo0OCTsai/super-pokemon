@@ -279,7 +279,10 @@ test('新旧客户端共用版本 2 数据库，历史任务无评分与结束�
     assert.equal(view.execution.started,live.started)
     assert.ok(view.execution.finished==null)
     assert.equal(executionMonitor(other).recent.length,0)
-    assert.equal(executionMonitor(other).queued[0].id,pending.id)
+    // A plan and both jobs can share a millisecond and use independent IDs.
+    const queued=executionMonitor(other).queued
+    assert.deepEqual(queued.filter(r=>r.kind==='job').map(r=>r.id),[pending.id,waiting.id])
+    assert.deepEqual(queued.filter(r=>r.kind==='plan').map(r=>r.id),[plan.id])
     assert.equal(claim(other).id,pending.id)
     settle(other,pending.id,'succeeded','接续执行')
     assert.equal(store.job(pending.id).result,'接续执行')

@@ -97,7 +97,7 @@ test('内置六种预设具有分析和工作模式，远程任务内容保持�
     assert.notDeepEqual(plan,work)
     const spec=launchSpec(store.config,s,agent,prompt)
     assert.equal(spec.cwd,s.root)
-    assert.equal(spec.env.SPROUT_WORKER,'1')
+    assert.equal(spec.env.SUPER_POKEMON_WORKER,'1')
     assert.equal(plan.argv?spec.args.at(-1):spec.input,prompt)
     for(const kind of ['ssh','docker']) {
       const root="/work/a' b与中文", remote=launchSpec(store.config,{kind,root,target:'dev',mode:'plan'},agent,prompt)
@@ -115,7 +115,7 @@ test('内置六种预设具有分析和工作模式，远程任务内容保持�
 })
 test('进程环境只按运行端转交所需变量，清理相对 PATH 和多余凭据',()=>{
   const from={OPENAI_API_KEY:'example',ANTHROPIC_API_KEY:'anthropic',AWS_SECRET_ACCESS_KEY:'private',
-    HOME:'/home/me',SPROUT_HOME:'/private',SSH_AUTH_SOCK:'/sock',PATH:'/bin:.:bin::/usr/bin',CUSTOM:'ok',
+    HOME:'/home/me',SUPER_POKEMON_HOME:'/private',SSH_AUTH_SOCK:'/sock',PATH:'/bin:.:bin::/usr/bin',CUSTOM:'ok',
     NODE_OPTIONS:'do not inherit',LARK_APP_SECRET:'must not be forwarded'}
   assert.deepEqual(childEnvironment({runtime:'codex'},from),{
     OPENAI_API_KEY:'example',HOME:'/home/me',PATH:'/bin:/usr/bin',NO_COLOR:'1'})
@@ -126,9 +126,9 @@ test('进程环境只按运行端转交所需变量，清理相对 PATH 和多�
 })
 test('本地真实进程 stdin、异常、取消、超时、输出上限',async t=>{
   const {root}=fixture(t)
-  const run=(code,options={})=>runProcess({bin:process.execPath,args:['-e',code],cwd:root,input:'来自芽巡\n$ENV *'},
+  const run=(code,options={})=>runProcess({bin:process.execPath,args:['-e',code],cwd:root,input:'来自SuperPokemon\n$ENV *'},
     {agent:'probe',timeoutMs:3000,signal:new AbortController().signal,...options})
-  assert.equal(await run('process.stdin.pipe(process.stdout)'),'来自芽巡\n$ENV *')
+  assert.equal(await run('process.stdin.pipe(process.stdout)'),'来自SuperPokemon\n$ENV *')
   await assert.rejects(run('process.exit(0)'),/未返回内容/)
   await assert.rejects(run('process.stderr.write("401 unauthorized");process.exit(1)'),/登录/)
   await assert.rejects(run('process.stdout.write("a".repeat(2000005))'),/2 MB/)

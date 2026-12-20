@@ -1,12 +1,12 @@
-# super-pokemon · SuperAgent
+# Super Pokémon（超级精灵）
 
 [产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md)
 
-**0.2.0** 增加了[执行监控和分发记录](docs/guide.md#执行监控)。新旧命令 `/spm` 和 `/sprout` 共用原数据目录。
+**0.3.0** 新增可选的[智能语义路由](docs/guide.md#智能语义路由)。规则无法确定目标时，可以请本机 Agent 比较授权工作区的职责。
 
-独立运行的 SuperAgent 工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
+独立运行的超级精灵工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
 
-![super-pokemon 工作台，含演示数据](docs/screens/home.png)
+![超级精灵工作台，含演示数据](docs/screens/home.png)
 
 ## 先用 30 秒体验
 
@@ -15,7 +15,15 @@
 - **只想试用** 时，在仓库根目录执行 `npm run demo`。演示有三个模拟工作区，可试分工、分发、反馈、审核和换装。不会连接真实模型、SSH、Docker 或飞书。退出后自动清理临时资料。
 - **从源码启动** 时，使用 Node.js 24 或更高版本，执行 `npm start -- --show`。macOS 首次运行源码需要 Swift 编译器和 Command Line Tools。核心、命令行和插件没有生产 npm 依赖。
 
-桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出super-pokemon与后台」。
+桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
+
+## 没写关键词，怎么推荐工作区
+
+在 `npm run demo` 的工作台新建任务，输入「为首次使用的同事写一份新手入门指南」。点「配置语义路由」，启用并勾选三个演示工作区。保存返回后点「语义推荐」，查看为何推荐山野手册。可以改派、存为待确认，或取消。演示使用固定回复，不会连接模型。
+
+![规则没有命中时，演示路由按职责推荐山野手册](docs/screens/semantic.png)
+
+**正式环境默认关闭**。在「设置 → 本机 Agent → 智能语义路由」选择允许发送摘要的工作区。启用后，工作台由你点击请求，终端 `suggest` 和 `ask` 在弱匹配或并列时自动尝试。模型可能收费。可加 `--rules-only` 跳过本次调用。失败或置信度不足时手动选择，执行仍需确认。
 
 ## 任务为什么还在排队
 
@@ -23,7 +31,7 @@
 
 ![执行监控中的并发占用、排队原因和异常记录](docs/screens/monitor.png)
 
-点开任务的「分发记录」，可以核对推荐依据、手动改派的目标、等待和运行时长。查看记录无需调用模型。终端可用 `node bin/sprout.mjs monitor` 查看同一队列。
+点开任务的「分发记录」，可以核对推荐依据、手动改派的目标、等待和运行时长。查看记录无需调用模型。终端可用 `node bin/super-pokemon.mjs monitor` 查看同一队列。
 
 **从旧版升级** 时，等手头的任务和规划结束，完全退出旧后台，再启动新应用。若同时使用 dsh 插件，也按下方步骤更新插件。原有任务、工作区和笔记保留，旧记录缺少的时间或分数不会补算。
 
@@ -31,18 +39,18 @@
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
 2. 保留 `dist` 目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
-3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开 super-pokemon。两种入口共用同一个本地值守进程。
+3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开超级精灵。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.2.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.3.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.2.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.3.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
-本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/sprout.mjs start --headless`。
+本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
 
 ## 冷启动建议
 
@@ -75,35 +83,37 @@ dsh Agent 还可调用 `spm_recall` 和 `spm_propose`。两个工具按会话目
 ## 工作区、Agent 和消息
 
 - 支持本地目录、已有 SSH 别名和本地 Docker 运行中的容器。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
-- 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。用 `/spm` 或 `/sprout` 加空格和任务正文可创建待确认任务。插件不向飞书回发内容。
-- 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制 super-pokemon 管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
+- 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。用 `/spm` 加空格和任务正文可创建待确认任务。插件不向飞书回发内容。
+- 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制超级精灵管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
 - 「设置 → 登录时启动」可启用下次登录值守。默认关闭。机器休眠、退出登录或关机期间不会运行。后台不会自动重放中断的任务。
 
 ## 命令行
 
-在下方示例中用 `node bin/sprout.mjs` 调用本地 CLI。将示例目录、主机名、容器名和任务号换成你自己的值。
+在下方示例中用 `node bin/super-pokemon.mjs` 调用本地 CLI。将示例目录、主机名、容器名和任务号换成你自己的值。
 
 ```sh
-node bin/sprout.mjs --help
-node bin/sprout.mjs doctor
-node bin/sprout.mjs inspect ./my-api
-node bin/sprout.mjs space add api ./my-api --keywords '接口,搜索,分页' --agent codex
-node bin/sprout.mjs space add handbook /srv/docs --ssh devbox --agent claude
-node bin/sprout.mjs space add lab /work --docker lab-dev --agent pi --policy vault
-node bin/sprout.mjs atlas 搜索
-node bin/sprout.mjs preview api '检查分页游标'
-node bin/sprout.mjs ask '检查分页游标' --space api
-node bin/sprout.mjs jobs
-node bin/sprout.mjs monitor
-node bin/sprout.mjs job 1
+node bin/super-pokemon.mjs --help
+node bin/super-pokemon.mjs doctor
+node bin/super-pokemon.mjs inspect ./my-api
+node bin/super-pokemon.mjs space add api ./my-api --keywords '接口,搜索,分页' --agent codex
+node bin/super-pokemon.mjs space add handbook /srv/docs --ssh devbox --agent claude
+node bin/super-pokemon.mjs space add lab /work --docker lab-dev --agent pi --policy vault
+node bin/super-pokemon.mjs atlas 搜索
+node bin/super-pokemon.mjs routing status
+node bin/super-pokemon.mjs suggest '写一份新手入门指南' --rules-only
+node bin/super-pokemon.mjs preview api '检查分页游标'
+node bin/super-pokemon.mjs ask '检查分页游标' --space api
+node bin/super-pokemon.mjs jobs
+node bin/super-pokemon.mjs monitor
+node bin/super-pokemon.mjs job 1
 ```
 
-`ask` 默认仅创建提议。用 `node bin/sprout.mjs approve 1` 确认指定任务。也可通过显式指定 `--space api --run` 直接授权该次命令入队。执行、飞书监听和自动同步需要后台运行。
+`ask` 默认仅创建提议。用 `node bin/super-pokemon.mjs approve 1` 确认指定任务。也可通过显式指定 `--space api --run` 直接授权该次命令入队。执行、飞书监听和自动同步需要后台运行。
 
 ## 资料与边界
 
 - [使用手册](docs/guide.md)涵盖飞书、远程目标、权限、Obsidian、外观、后台和卸载。
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
-- [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.sprout-agent`，可以用 `SPROUT_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
+- [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
 - 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。另有青柚、杏仁与星莓三款内置形象。导入本地素材时请确认你具有使用权限。

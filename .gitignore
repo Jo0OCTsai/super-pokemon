@@ -1,7 +1,7 @@
 node_modules/
 .build/
 dist/
-.sprout/
+.super-pokemon/
 .env*
 .DS_Store
 *.sqlite*

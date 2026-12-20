@@ -12,7 +12,7 @@ import { demoRunner, seedDemo } from '../src/demo.mjs'
 const testDir = join(root, '.build','screens')
 const binary = buildNative()
 mkdirSync(testDir, { recursive: true })
-const fresh = new Store(mkdtempSync(join(tmpdir(),'sprout-empty-')))
+const fresh = new Store(mkdtempSync(join(tmpdir(),'super-pokemon-empty-')))
 try {
   fresh.demo=true
   const dir=join(fresh.home,'sample','first')
@@ -26,7 +26,7 @@ try {
   fresh.close()
   rmSync(fresh.home,{recursive:true,force:true})
 }
-const monitor=new Store(mkdtempSync(join(tmpdir(),'sprout-ui-monitor-')))
+const monitor=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-ui-monitor-')))
 try {
   seedDemo(monitor)
   monitor.set('paused',true)
@@ -41,12 +41,12 @@ try {
   }
   const daemon=startDaemon(monitor,{binary,show:true,testDir,pollMs:250,runner})
   assert.equal(await daemon.done,0,'监控、改派、取消与重试测试')
-  console.log('✓ 执行监控、路由追踪、等待原因、取消与重试')
+  console.log('✓ 执行监控、语义路由、改派追踪、等待原因、取消与重试')
 } finally {
   monitor.close()
   rmSync(monitor.home,{recursive:true,force:true})
 }
-const home=mkdtempSync(join(tmpdir(),'sprout-ui-test-'))
+const home=mkdtempSync(join(tmpdir(),'super-pokemon-ui-test-'))
 const store=new Store(home)
 try {
   seedDemo(store)

@@ -11,7 +11,7 @@ import { defaults, which } from '../src/common.mjs'
 assert.equal(process.platform,'darwin')
 const bin = process.argv[2]?resolve(process.argv[2]):(which('qoder')||which('qodercli'))
 assert.ok(bin,'请先安装 Qoder CLI 或传入可执行文件路径')
-const root=realpathSync(mkdtempSync(join(tmpdir(),'sprout-qoder-')))
+const root=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-qoder-')))
 try {
   for (const mode of ['plan','work','planner']) {
     const spec=mode==='planner'?plannerSpec(defaults(),{planner:'qoder',goal:'test',catalog:[{id:'app',agent:'codex'}]},root):

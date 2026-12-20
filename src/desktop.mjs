@@ -5,12 +5,13 @@ import { existsSync } from 'node:fs'
 import { root, line, redact, which } from './common.mjs'
 import { getSkin } from './settings.mjs'
 import { perform, snapshot } from './app.mjs'
+import { semanticRouter } from './semantic.mjs'
 import { buildNative } from '../scripts/build-native.mjs'
 
 export function nativePath(store) {
-  const bundled = join(root, '../MacOS/Sprout')
+  const bundled = join(root, '../MacOS/SuperPokemon')
   if (root.endsWith('.app/Contents/Resources/') && existsSync(bundled)) return bundled
-  const helper = which(join(root,'native','Sprout-'+process.platform+'-'+process.arch))
+  const helper = which(join(root,'native','SuperPokemon-'+process.platform+'-'+process.arch))
   if (helper) return helper
   if (existsSync(join(root, 'scripts/smoke-ui.mjs'))) return buildNative(join(root, '.build'))
   return buildNative(join(store.home, 'bin'))
@@ -38,7 +39,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
     send({ type: 'state', state })
   }
   const requests = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  requests.on('line', input => {
+  requests.on('line', async input => {
     let id
     try {
       const req = JSON.parse(input)
@@ -51,9 +52,10 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
         return
       }
       if (req.action === 'quit') return onQuit()
-      const value = perform(store, req.action, req.data)
+      const value = await perform(store, req.action, req.data)
+      if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
-      if (!['monitor', 'job', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'inspect'].includes(req.action)) onAction(req.action)
+      if (!['monitor', 'job', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic', 'inspect'].includes(req.action)) onAction(req.action)
     } catch (err) {
       send({ type: 'reply', id, error: line(redact(err.message), 300) })
     }
@@ -62,7 +64,11 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   child.once('error', e => console.error('桌宠进程启动失败', e.code))
   child.once('close', (code, signal) => {
     requests.close()
-    if (!stopped) onExit(code, signal)
+    if (!stopped) {
+      stopped = true
+      semanticRouter(store).invalidate()
+      onExit(code, signal)
+    }
   })
   return {
     update,

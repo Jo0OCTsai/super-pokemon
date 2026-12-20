@@ -28,7 +28,7 @@ export function searchPath(env=process.env) {
 }
 
 export function desktopRuntime(home) {
-  const env={...process.env,PATH:searchPath(),SPROUT_HOME:home}
+  const env={...process.env,PATH:searchPath(),SUPER_POKEMON_HOME:home}
   delete env.NODE_OPTIONS
   delete env.ELECTRON_RUN_AS_NODE
   if(!process.versions.electron && parseInt(process.versions.node)>=24) return {bin:process.execPath,env}

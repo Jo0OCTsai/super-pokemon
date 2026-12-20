@@ -1,7 +1,7 @@
 {
   "name": "super-pokemon-dsh",
-  "version": "0.2.0",
-  "description": "super-pokemon · 桌宠与可值守的多工作区 SuperAgent for DeepSeek Harness",
+  "version": "0.3.0",
+  "description": "Super Pokémon（超级精灵） · 桌宠与可值守的多工作区助手 for DeepSeek Harness",
   "type": "module",
   "private": true,
   "engines": {
@@ -9,8 +9,7 @@
   },
   "main": "./src/plugin.mjs",
   "bin": {
-    "spm": "./bin/sprout.mjs",
-    "sprout": "./bin/sprout.mjs"
+    "spm": "./bin/super-pokemon.mjs"
   },
   "exports": {
     ".": "./src/plugin.mjs",
@@ -37,9 +36,9 @@
     }
   },
   "scripts": {
-    "start": "node bin/sprout.mjs start",
-    "demo": "node bin/sprout.mjs demo",
-    "doctor": "node bin/sprout.mjs doctor",
+    "start": "node bin/super-pokemon.mjs start",
+    "demo": "node bin/super-pokemon.mjs demo",
+    "doctor": "node bin/super-pokemon.mjs doctor",
     "build": "node scripts/build-native.mjs",
     "test": "node --test test/*.test.mjs",
     "test:dsh": "node scripts/smoke-dsh.mjs",
@@ -47,7 +46,7 @@
     "test:docker": "node scripts/smoke-docker.mjs",
     "test:ui": "node scripts/smoke-ui.mjs",
     "pack:plugin": "node scripts/pack.mjs",
-    "test:agents": "node scripts/smoke-agents.mjs && node scripts/smoke-agents.mjs --plan",
+    "test:agents": "node scripts/smoke-agents.mjs && node scripts/smoke-agents.mjs --plan && node scripts/smoke-agents.mjs --route",
     "test:qoder": "node scripts/smoke-qoder.mjs",
     "test:release": "node scripts/smoke-release.mjs",
     "test:desktop": "node scripts/smoke-desktop.mjs",

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import { delimiter, isAbsolute } from 'node:path'
-import { check, which, line, redact, folder } from './common.mjs'
+import { agentIds, check, which, line, redact, folder } from './common.mjs'
 import { claim, settle, saveInputs } from './jobs.mjs'
 import { contextFor, buildPrompt } from './memory.mjs'
 
@@ -47,13 +47,13 @@ export function availability(store) {
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
 export function launchSpec(config, space, agent, prompt) {
   const { bin, args, env: extra, argv, custom } = adapter(config, agent, space)
-  const env = { SPROUT_WORKER: '1', ...extra }
+  const env = { SUPER_POKEMON_WORKER: '1', ...extra }
   if (space.kind === 'local') {
     check(folder(space.root) === space.root, '工作目录已移动，请核对后再试')
     return { bin: which(bin) || bin, args: argv ? [...args, prompt] : args, input: argv ? '' : prompt,
       cwd: space.root, env, runtime: custom ? 'custom' : agent, passEnv: custom ? config.agents[agent].passEnv : undefined }
   }
-  const words = argv ? ['sh', '-c', 'exec "$@" "$(cat)"', 'sprout', bin, ...args] : [bin, ...args]
+  const words = argv ? ['sh', '-c', 'exec "$@" "$(cat)"', 'super-pokemon', bin, ...args] : [bin, ...args]
   const assignments = Object.entries(env).map(([key, value]) => key + '=' + value)
   if (space.kind === 'ssh') {
     check(/^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9_][\w.-]{0,200}$/.test(space.target), 'SSH 目标无效')
@@ -65,6 +65,16 @@ export function launchSpec(config, space, agent, prompt) {
   check(space.kind === 'docker' && /^[a-zA-Z0-9][\w.-]{0,127}$/.test(space.target), '容器目标无效')
   return { bin: which('docker') || 'docker', runtime: 'docker', args: ['exec', '-i', '--workdir', space.root,
     ...assignments.flatMap(pair => ['--env', pair]), space.target, ...words], input: prompt }
+}
+
+// Planning and routing share the most restrictive local analysis mode of each CLI.
+export function advisorySpec(config, agent, root, prompt) {
+  check(agentIds.includes(agent) && !Object.hasOwn(config.agents, agent), '请选择未被覆盖的内置 Agent')
+  const spec=launchSpec(config,{kind:'local',root,mode:'plan'},agent,prompt)
+  if(agent==='claude') spec.args.push('--tools','','--strict-mcp-config','--disable-slash-commands')
+  if(agent==='pi') spec.args.splice(spec.args.indexOf('--tools'),2,'--no-tools','--no-skills','--no-context-files')
+  if(agent==='qoder') spec.args.splice(1,3,'')
+  return spec
 }
 
 // Only expose variables used by the selected local client. No shell expansion.

@@ -21,10 +21,10 @@ try {
   mkdirSync(content)
   const manifest=JSON.parse(run('npm',['pack','--ignore-scripts','--dry-run','--json']))[0]
   for(const file of manifest.files) cpSync(join(root,file.path),join(content,file.path))
-  const helper='native/Sprout-'+process.platform+'-'+process.arch
+  const helper='native/SuperPokemon-'+process.platform+'-'+process.arch
   if (process.platform==='darwin') {
     copyFileSync(buildNative(),join(content,helper))
-    run('/usr/bin/codesign',['--force','--sign','-','--timestamp=none','--identifier','local.sprout.helper',join(content,helper)])
+    run('/usr/bin/codesign',['--force','--sign','-','--timestamp=none','--identifier','super-pokemon.helper',join(content,helper)])
   }
   const pack=JSON.parse(run('npm',['pack','--ignore-scripts','--json','--pack-destination',stage],content))[0]
   rmSync(content,{recursive:true})
@@ -32,8 +32,8 @@ try {
   const archive=pack.filename
   check(archive===meta.name+'-'+meta.version+'.tgz','压缩包名称无效')
   check(pack.files.every(f=>!/(^|\/)(node_modules|\.build|\.env|\.git|dist|state.sqlite|test)(\/|$)/.test(f.path)),'包中包含构建数据')
-  for (const name of ['bin/sprout.mjs','scripts/build-native.mjs','native/Sprout.swift','src/plugin.mjs',
-    'src/monitor.mjs','src/records.mjs','web/monitor.js','web/monitor.css','web/pikatail-256.png',
+  for (const name of ['bin/super-pokemon.mjs','scripts/build-native.mjs','native/SuperPokemon.swift','src/plugin.mjs',
+    'src/monitor.mjs','src/records.mjs','src/semantic.mjs','web/routing.js','web/monitor.js','web/monitor.css','web/pikatail-256.png',
     'web/pikachu/idle.png','web/pikachu/idle.gif','locale/zh.json','cordis.patch.yml'])
     check(pack.files.some(f=>f.path===name),'缺少 '+name)
   const files=[archive]
@@ -43,8 +43,8 @@ try {
     const exe=join(bundle,'MacOS')
     mkdirSync(res,{recursive:true})
     mkdirSync(exe,{recursive:true})
-    copyFileSync(buildNative(),join(exe,'Sprout'))
-    copyFileSync(join(build,'Sprout.icns'),join(res,'Sprout.icns'))
+    copyFileSync(buildNative(),join(exe,'SuperPokemon'))
+    copyFileSync(join(build,'SuperPokemon.icns'),join(res,'SuperPokemon.icns'))
     for (const file of pack.files) {
       if (file.path===helper) continue
       if (!/^(bin|src|native|web|scripts)\//.test(file.path) && file.path!=='package.json') continue
@@ -52,9 +52,9 @@ try {
     }
     const plist=join(bundle,'Info.plist')
     const props={
-      CFBundleName:'super-pokemon',CFBundleDisplayName:'super-pokemon · SuperAgent',CFBundleIdentifier:'local.sprout.desktop',
-      CFBundlePackageType:'APPL',CFBundleInfoDictionaryVersion:'6.0',CFBundleExecutable:'Sprout',
-      CFBundleVersion:meta.version,CFBundleShortVersionString:meta.version,CFBundleIconFile:'Sprout',
+      CFBundleName:'Super Pokémon',CFBundleDisplayName:'Super Pokémon',CFBundleIdentifier:'super-pokemon',
+      CFBundlePackageType:'APPL',CFBundleInfoDictionaryVersion:'6.0',CFBundleExecutable:'SuperPokemon',
+      CFBundleVersion:meta.version,CFBundleShortVersionString:meta.version,CFBundleIconFile:'SuperPokemon',
       CFBundleDevelopmentRegion:'zh_CN',NSPrincipalClass:'NSApplication',LSMinimumSystemVersion:'13.0',
     }
     writeFileSync(plist,[
@@ -69,9 +69,9 @@ try {
     run('/usr/bin/codesign',['--verify','--strict',app])
     const zip='super-pokemon-'+meta.version+'-macOS-'+process.arch+'.zip'
     const command='安装到 dsh Desktop.command'
-    writeFileSync(join(stage,command),readFileSync(join(root,'scripts/desktop.command'),'utf8').replace('__SPROUT_ARCHIVE__',archive),{mode:0o755})
+    writeFileSync(join(stage,command),readFileSync(join(root,'scripts/desktop.command'),'utf8').replace('__SUPER_POKEMON_ARCHIVE__',archive),{mode:0o755})
     const demo='启动演示.command'
-    writeFileSync(join(stage,demo),'#!/bin/zsh -f\nset -eu\ncd -- "$(dirname -- "$0")"\nexec "./super-pokemon.app/Contents/MacOS/Sprout" --demo\n',{mode:0o755})
+    writeFileSync(join(stage,demo),'#!/bin/zsh -f\nset -eu\ncd -- "$(dirname -- "$0")"\nexec "./super-pokemon.app/Contents/MacOS/SuperPokemon" --demo\n',{mode:0o755})
     const kit=join(stage,'kit')
     mkdirSync(kit)
     for (const name of [archive,command,demo,'super-pokemon.app']) cpSync(join(stage,name),join(kit,name),{recursive:true})
@@ -87,7 +87,7 @@ try {
     const src=join(stage,name)
     if(existsSync(dest) && lstatSync(dest).isDirectory()) {
       const info=join(dest,'Contents/Info.plist')
-      check(name==='super-pokemon.app' && existsSync(info) && readFileSync(info,'utf8').includes('local.sprout.desktop'),'已有其他同名文件夹，请选择不同输出目录')
+      check(name==='super-pokemon.app' && existsSync(info) && readFileSync(info,'utf8').includes('<key>CFBundleIdentifier</key><string>super-pokemon</string>'),'已有其他同名文件夹，请选择不同输出目录')
       const old=join(stage,'previous.app')
       renameSync(dest,old)
       try { renameSync(src,dest) } catch (e) { renameSync(old,dest);throw e }

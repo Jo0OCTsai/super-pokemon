@@ -1,5 +1,5 @@
 {
-  "name": "sprout-ssh-test-peer",
+  "name": "super-pokemon-ssh-test-peer",
   "private": true,
   "type": "module",
   "dependencies": { "ssh2": "2.0.0" }

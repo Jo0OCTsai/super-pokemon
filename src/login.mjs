@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'node
 import { spawnSync } from 'node:child_process'
 import { cli, atomicWrite, check, now } from './common.mjs'
 
-export const label = 'local.sprout.superagent'
+export const label = 'super-pokemon'
 const escape = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 export function safePath() {
   return [...new Set((process.env.PATH || '').split(delimiter).concat(['/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin'])
@@ -25,7 +25,7 @@ export function plist(store, headless=false) {
     '<key>ThrottleInterval</key><integer>15</integer>',
     '<key>EnvironmentVariables</key><dict>',
     '<key>PATH</key>'+row(safePath()),
-    '<key>SPROUT_HOME</key>'+row(store.home),
+    '<key>SUPER_POKEMON_HOME</key>'+row(store.home),
     ...(process.versions.electron ? ['<key>ELECTRON_RUN_AS_NODE</key>'+row('1')] : []),
     '</dict>',
     '<key>StandardErrorPath</key>'+row(join(store.home, 'service.log')),
@@ -44,8 +44,8 @@ export function loginStatus(store, userHome=homedir()) {
     check(file.isFile() && file.size<131072 && file.uid===process.getuid(),'登录项权限或大小异常')
     const content=readFileSync(path,'utf8')
     check(content.includes('<key>Label</key><string>'+label+'</string>') &&
-      content.includes('<key>SPROUT_HOME</key><string>'+escape(store.home)+'</string>') &&
-      content.includes('/bin/sprout.mjs</string>'),'登录项属于其他配置')
+      content.includes('<key>SUPER_POKEMON_HOME</key><string>'+escape(store.home)+'</string>') &&
+      content.includes('/bin/super-pokemon.mjs</string>'),'登录项属于其他配置')
     return {supported:true,path,enabled:true,headless:content.includes('<string>--headless</string>')}
   } catch { return {supported:true,path,enabled:false,conflict:true} }
 }

@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { cli, defaults } from '../src/common.mjs'
@@ -10,10 +10,74 @@ import { Store } from '../src/store.mjs'
 import { plist } from '../src/service.mjs'
 import { fixture, until } from './fixture.mjs'
 
+test('CLI 按设置调用语义路由，指定目标、目录、强规则和仅规则模式不会触发调用', {skip:process.platform==='win32'}, t=>{
+  const {root,home,local}=fixture(t)
+  // searchPath puts the directory of Node first. Never run a real client here.
+  const agent=['codex','qoder','claude','pi','dsh'].find(id=>!existsSync(join(dirname(process.execPath),id)))
+  if (!agent) return t.skip('Node 目录已安装全部标准输入适配器')
+  const api=local('api',{keywords:'分页',summary:'检索服务'})
+  local('guide',{summary:'维护产品文档',agent:'claude'})
+  const env={PATH:[root,dirname(process.execPath),'/usr/bin','/bin'].join(delimiter),HOME:root,SUPER_POKEMON_HOME:home,TMPDIR:root}
+  const calls=join(root,'calls')
+  writeFileSync(join(root,agent),[
+    '#!/usr/bin/env node',
+    "const {appendFileSync,readFileSync}=require('node:fs')",
+    "const data=JSON.parse(readFileSync(0,'utf8').trim().split('\\n').at(-1))",
+    "if(process.env.SUPER_POKEMON_WORKER!=='1'||data.workspaces.length!==2||process.env.SUPER_POKEMON_HOME) process.exit(3)",
+    "appendFileSync(process.env.HOME+'/calls',process.cwd()+'\\n')",
+    "if(data.task==='超时示例') setInterval(()=>{},1000)",
+    "else if(data.task==='错误示例') console.log('invalid model data')",
+    "else console.log(JSON.stringify({space:'guide',confidence:0.9,reason:'说明材料归属产品文档'}))",
+  ].join('\n'),{mode:0o700})
+  const run=(args,expected=0,cwd=root)=>{
+    const r=spawnSync(process.execPath,[cli,...args],{cwd,env,encoding:'utf8',timeout:5000})
+    assert.equal(r.status,expected,r.stderr)
+    return expected?r.stderr:JSON.parse(r.stdout)
+  }
+  const prompt='做一份上手指南'
+  assert.equal(run(['routing']).enabled,false)
+  assert.equal(run(['suggest',prompt]).space,null)
+  const options=run(['routing','enable','--space','api,guide','--agent',agent])
+  assert.deepEqual(run(['routing','status']),options)
+  assert.deepEqual(run(['doctor']).semanticRouting,options)
+  assert.equal(run(['suggest',prompt,'--rules-only']).space,null)
+  assert.equal(run(['suggest',prompt],0,api.root).space,'api')
+  assert.equal(run(['suggest','检查分页']).kind,'rules')
+  assert.equal(run(['suggest',prompt,'--space','api']).kind,'direct')
+  assert.match(run(['ask',prompt,'--run'],1),/明确指定/)
+  assert.match(run(['ask','token=test-value'],1),/敏感信息/)
+  assert.equal(run(['ask',prompt,'--space','api']).space,'api')
+  assert.equal(run(['ask',prompt,'--rules-only']).space,null)
+  assert.equal(existsSync(calls),false)
+  const suggestion=run(['suggest',prompt])
+  assert.equal(suggestion.kind,'semantic')
+  assert.equal(suggestion.space,'guide')
+  assert.equal(suggestion.agent,'claude')
+  assert.equal(run(['jobs']).length,2)
+  const job=run(['ask',prompt,'--agent','pi'])
+  assert.equal(job.space,'guide')
+  assert.equal(job.agent,'pi')
+  assert.equal(job.status,'proposed')
+  assert.deepEqual(run(['job',String(job.id)]).route.recommendation,suggestion)
+  const bad=run(['ask','错误示例'])
+  assert.equal(bad.space,null)
+  assert.equal(bad.status,'proposed')
+  assert.equal(run(['job',String(bad.id)]).route.recommendation.code,'invalid')
+  assert.equal(run(['approve',String(bad.id),'--space','api']).status,'queued')
+  const config=join(home,'config.json')
+  writeFileSync(config,JSON.stringify({...JSON.parse(readFileSync(config,'utf8')),timeoutSeconds:1}))
+  assert.equal(run(['suggest','超时示例']).code,'timeout')
+  assert.equal(run(['routing','disable']).enabled,false)
+  assert.equal(run(['suggest',prompt]).kind,'rules')
+  const directories=readFileSync(calls,'utf8').trim().split('\n')
+  assert.equal(directories.length,4)
+  assert.ok(directories.every(path=>path.includes('super-pokemon-route-') && !existsSync(path)))
+})
+
 test('CLI 和独立后台闭环，收到提议、确认、执行、审核与再次利用经验', {timeout:20000},async()=>{
-  const dir=realpathSync(mkdtempSync(join(tmpdir(),'sprout-cli-')))
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-cli-')))
   const home=join(dir,'settings'), space=join(dir,'项目 a')
-  const env={PATH:process.env.PATH,HOME:dir,SPROUT_HOME:home,TMPDIR:dir,EXTRA_PRIVATE:'not for agent'}
+  const env={PATH:process.env.PATH,HOME:dir,SUPER_POKEMON_HOME:home,TMPDIR:dir,EXTRA_PRIVATE:'not for agent'}
   const run=(args,input='',expected=0)=>{
     const res=spawnSync(process.execPath,[cli,...args],{cwd:dir,env,input,encoding:'utf8',timeout:3000})
     assert.equal(res.status,expected,res.stderr)
@@ -27,10 +91,10 @@ test('CLI 和独立后台闭环，收到提议、确认、执行、审核与再�
     writeFileSync(helper,[
       "import {readFileSync} from 'node:fs'",
       "const text=readFileSync(0,'utf8')",
-      "if(process.env.SPROUT_WORKER!=='1'||process.env.SPROUT_HOME||process.env.EXTRA_PRIVATE)process.exit(3)",
+      "if(process.env.SUPER_POKEMON_WORKER!=='1'||process.env.SUPER_POKEMON_HOME||process.env.EXTRA_PRIVATE)process.exit(3)",
       "if(!text.includes('首页缓存有效期')||!process.cwd().endsWith('项目 a'))process.exit(4)",
       "console.log(text.includes('二次检查')&&text.includes('首次审核意见')?'复用成功':'初次回答')",
-      "console.log('SPROUT_NOTE '+JSON.stringify({kind:'knowledge',body:'首页缓存必须复查首次审核意见'}))",
+      "console.log('SUPER_POKEMON_NOTE '+JSON.stringify({kind:'knowledge',body:'首页缓存必须复查首次审核意见'}))",
     ].join('\n'))
     const init=run(['init'])
     writeFileSync(init.config,JSON.stringify({...defaults(),agents:{fixture:{bin:process.execPath,args:[helper]}}}))

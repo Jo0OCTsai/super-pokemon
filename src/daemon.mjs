@@ -6,6 +6,7 @@ import { syncVault } from './memory.mjs'
 import { Workers } from './execution.mjs'
 import { recover } from './jobs.mjs'
 import { Planner } from './plans.mjs'
+import { semanticRouter } from './semantic.mjs'
 import { listenFeishu } from './events.mjs'
 import { demoRunner } from './demo.mjs'
 import { attachDesktop, nativePath } from './desktop.mjs'
@@ -52,6 +53,11 @@ export function startDaemon(store, options = {}) {
     try {
       const nextConfig = configAt(store.home)
       if (nextConfig.parallel !== store.config.parallel) lastVersion = ''
+      if (JSON.stringify(nextConfig.semanticRouting) !== JSON.stringify(store.config.semanticRouting) ||
+          Object.hasOwn(nextConfig.agents,nextConfig.semanticRouting.agent) !== Object.hasOwn(store.config.agents,store.config.semanticRouting.agent)) {
+        semanticRouter(store).invalidate()
+        lastVersion = ''
+      }
       store.config = nextConfig
       if (blocked) store.service('config', '已恢复')
       blocked = false
@@ -63,6 +69,7 @@ export function startDaemon(store, options = {}) {
       }
     } catch (e) {
       blocked = true
+      semanticRouter(store).invalidate()
       stopFeed?.()
       feishu = null
       warn('config', e)
@@ -117,6 +124,7 @@ export function startDaemon(store, options = {}) {
         onQuit: () => close(),
         onAction(action) {
           if (action === 'feishu') config()
+          if (action === 'semanticRouting') lastVersion = ''
           tick(action === 'sync')
         },
         onExit(code, signal) {
@@ -150,7 +158,7 @@ export function startDaemon(store, options = {}) {
     desktop?.close()
     stopFeed?.()
     try {
-      await Promise.all([workers.close(),planner.close()])
+      await Promise.all([workers.close(),planner.close(),semanticRouter(store).close()])
       try { syncVault(store) } catch (err) { warn('vault', err) }
       if (desktop) store.service('desktop','已停止')
       store.service('daemon', '已停止')

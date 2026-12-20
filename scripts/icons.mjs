@@ -6,7 +6,7 @@ import { root, check } from '../src/common.mjs'
 // Produce the standard macOS iconset from the original supplied PNG without changing it.
 // dsh-app-boot limits a locally packaged icon to 256 KiB. Use the 256 point rendition.
 const source = join(root,'web/pikatail.png')
-const icons = join(root,'.build/Sprout.iconset')
+const icons = join(root,'.build/SuperPokemon.iconset')
 mkdirSync(icons,{recursive:true})
 for (const side of [16,32,128,256,512]) {
   for (const scale of [1,2]) {
@@ -19,4 +19,4 @@ for (const side of [16,32,128,256,512]) {
 const packageIcon=join(root,'web/pikatail-256.png')
 copyFileSync(join(icons,'icon_256x256.png'),packageIcon)
 check(statSync(packageIcon).size<256*1024,'插件图标超过 256 KiB')
-execFileSync('/usr/bin/iconutil',['-c','icns',icons,'-o',join(root,'.build/Sprout.icns')])
+execFileSync('/usr/bin/iconutil',['-c','icns',icons,'-o',join(root,'.build/SuperPokemon.icns')])

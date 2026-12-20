@@ -28,7 +28,7 @@ export function overlap(a, b) {
 }
 
 // A weak match is a suggestion only. Automatic routing never grants permission to run.
-export function suggest(store, text, cwd = null) {
+export function assessRules(store, text, cwd = null) {
   const here = findSpace(store, cwd)
   const query = terms(text)
   const lower = text.toLowerCase()
@@ -53,18 +53,23 @@ export function suggest(store, text, cwd = null) {
   }).sort((a, b) => b.score - a.score)
   const best = scored[0]
   const margin = best ? best.score - (scored[1]?.score ?? 0) : null
-  if (best?.score >= 2 && margin > 0) return { kind:'rules', code:'match', ...best, margin }
+  if (best?.score >= 2 && margin > 0) return { route:{ kind:'rules', code:'match', ...best, margin }, scored }
   const code = !best ? 'empty' : best.score < 2 ? 'weak' : 'tie'
   const reason = { empty:'先添加工作区', weak:'匹配分不足，请指定工作区', tie:'最高分并列，请指定工作区' }[code]
-  return { kind:'rules', code, space:null, agent:null, score:best?.score ?? null, margin, reason }
+  return { route:{ kind:'rules', code, space:null, agent:null, score:best?.score ?? null, margin, reason }, scored }
+}
+
+export function suggest(store, text, cwd = null) {
+  return assessRules(store, text, cwd).route
 }
 
 // Only the backend produces these decisions. Keep the suggestion separate from
 // the user's actual selection, even when both arrive in the same UI request.
 export function initialRoute(store, { space, agent, prompt, cwd, parent }) {
   if (!space) return suggest(store, prompt, cwd)
+  const target = store.requireSpace(space)
   return {
-    kind: parent ? 'retry' : 'direct', space, agent: agent || store.requireSpace(space).agent,
+    kind: parent ? 'retry' : 'direct', space, agent: agent || target.agent,
     reason: parent ? '沿用任务 #' + parent + ' 的执行目标' : agent ? '指定工作区和 Agent' : '指定工作区，使用默认 Agent',
   }
 }
@@ -77,8 +82,9 @@ export function routeReason(route, space, agent) {
 export function routeRecord(store, job) {
   const row = store.one('SELECT * FROM job_routes WHERE job=?', job.id)
   if (!row) return null
+  const { followup, ...recommendation } = JSON.parse(row.recommendation)
   return {
-    recommendation: JSON.parse(row.recommendation),
+    recommendation, ...(followup ? {followup} : {}),
     initial: { space:row.initial_space, agent:row.initial_agent },
     selected: { space:job.space, agent:job.agent },
     promptEdited: Boolean(row.prompt_edited), reviews:row.reviews,

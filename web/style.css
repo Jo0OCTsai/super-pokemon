@@ -226,6 +226,7 @@ details .reading{font-size:12.5px}
 .plan-step .stamp{display:none}
 .plan-step .row{min-height:68px}
 .plan-description{overflow-wrap:anywhere;white-space:pre-wrap;font-weight:400}
+.route-help h3{font-size:13px;margin-bottom:3px}
 .check-line.row{cursor:pointer;min-height:62px;gap:10px}
 .check-line.row:hover{background:var(--pale)}
 .source-search{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:10px}

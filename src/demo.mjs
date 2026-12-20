@@ -27,7 +27,7 @@ export function seedDemo(store) {
   reviewNote(store, detail.id, 'save')
   for (const [space, prompt, output] of [
     ['lab', '整理本周数据质量报告', '已按缺失率和异常值分类，建议优先处理来源字段。'],
-    ['stream', '检查搜索接口的缓存策略', '缓存命中时仍会校验权限，建议补充离线用例。\nSPROUT_NOTE {"kind":"knowledge","body":"接口缓存按用户分区，离线读取前仍需校验权限。"}'],
+    ['stream', '检查搜索接口的缓存策略', '缓存命中时仍会校验权限，建议补充离线用例。\nSUPER_POKEMON_NOTE {"kind":"knowledge","body":"接口缓存按用户分区，离线读取前仍需校验权限。"}'],
   ]) {
     const j = submit(store, { space, prompt })
     approve(store, j.id)
@@ -52,5 +52,17 @@ export async function demoRunner(spec, { agent, signal }) {
   await delay(3500, undefined, { signal })
   return '演示任务已走完分发流程。\n\n本次选择 ' + agent + '，可在下方核对所用资料。演示模式未连接外部服务，也没有执行实际任务。' +
     '\n\n你可以点击「有帮助」记录反馈，或去记忆库审核下面这条演示笔记。' +
-    '\nSPROUT_NOTE {"kind":"memory","body":"排查问题先保留最小复现步骤，再对照工作区规范列出验证项。"}'
+    '\nSUPER_POKEMON_NOTE {"kind":"memory","body":"排查问题先保留最小复现步骤，再对照工作区规范列出验证项。"}'
+}
+
+// Fixed examples keep the demo offline even when semantic routing is enabled.
+export async function demoRoute(prompt, cards, signal) {
+  await delay(800, undefined, { signal })
+  const matches = [
+    ['notes', /教程|指引|指南|新手|入门|上手|发版|changelog|onboarding/iu, '面向新用户的说明由维护产品手册和发布记录的团队负责。'],
+    ['lab', /趋势|图表|报表|异常值|统计|可视化|chart|dataset/iu, '整理指标与图表符合清洗和可视化实验的职责。'],
+    ['stream', /断网|弱网|翻页|游标|重复请求|pagination|offline/iu, '与移动端内容的检索和离线访问有关。'],
+  ].filter(([id, pattern])=>cards.some(c=>c.id===id) && pattern.test(prompt))
+  return JSON.stringify(matches.length===1 ? {space:matches[0][0],confidence:0.91,reason:matches[0][2]} :
+    {space:null,confidence:0,reason:'没有唯一的匹配示例'})
 }

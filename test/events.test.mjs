@@ -12,7 +12,7 @@ import { configAt } from '../src/common.mjs'
 
 const robot={enabled:true,users:['ou_42'],chats:[]}
 const msg={type:'im.message.receive_v1',sender_id:'ou_42',sender_type:'user',chat_id:'oc_1',chat_type:'p2p',
-  message_id:'om_01',message_type:'text',content:'/sprout #api @pi 复查缓存\n测试大写 X'}
+  message_id:'om_01',message_type:'text',content:'/spm #api @pi 复查缓存\n测试大写 X'}
 test('飞书直连 CLI 和 SDK 信封解析一致，名单、来源和会话类型默认收紧',()=>{
   const event=feishuMessage(msg,robot)
   assert.deepEqual(event.task,{space:'api',agent:'pi',prompt:'复查缓存\n测试大写 X'})
@@ -24,13 +24,13 @@ test('飞书直连 CLI 和 SDK 信封解析一致，名单、来源和会话类�
     assert.equal(feishuMessage({...msg,...edit},robot),undefined)
   assert.equal(feishuMessage(msg,{...robot,chats:['oc_different']}),undefined)
   assert.equal(feishuMessage({...msg,chat_type:'group'},{...robot,chats:['oc_1']}).task.space,'api')
-  for(const prefix of ['@_user_1','@芽巡']) {
+  for(const prefix of ['@_user_1','@SuperPokemon']) {
     const event=feishuMessage({...msg,chat_type:'group',content:prefix+' '+msg.content,
-      mentions:[{key:'@_user_1',name:'芽巡'}]},{...robot,chats:['oc_1']})
+      mentions:[{key:'@_user_1',name:'SuperPokemon'}]},{...robot,chats:['oc_1']})
     assert.equal(event.task.agent,'pi')
   }
   assert.equal(feishuMessage({...msg,message_type:'file'},robot).task,undefined)
-  assert.equal(feishuMessage({...msg,content:'转发 /sprout 不应执行'},robot).task,undefined)
+  assert.equal(feishuMessage({...msg,content:'转发 /spm 不应执行'},robot).task,undefined)
   assert.equal(parseDispatch('@claude hello').agent,'claude')
   assert.throws(()=>parseDispatch('  '),/内容/)
 })
@@ -44,8 +44,8 @@ test('消息去重、转任务幂等，未注册目标和凭据不会排队或�
   assert.equal(store.one('SELECT count(*) n FROM jobs').n,1)
   const {event:id}=receive(store,'ci',{key:event.key,title:'测试未通过',body:'复查缓存'})
   assert.equal(perform(store,'convert',{id}).id,perform(store,'convert',{id}).id)
-  receive(store,'feishu',feishuMessage({...msg,message_id:'2', content:'/sprout #missing 复核'},robot))
-  receive(store,'feishu',feishuMessage({...msg,message_id:'3', content:'/sprout #api APP_SECRET=veryprivatetext'},robot))
+  receive(store,'feishu',feishuMessage({...msg,message_id:'2', content:'/spm #missing 复核'},robot))
+  receive(store,'feishu',feishuMessage({...msg,message_id:'3', content:'/spm #api APP_SECRET=veryprivatetext'},robot))
   assert.equal(store.one('SELECT count(*) n FROM jobs').n,2)
   assert.equal(store.one("SELECT count(*) n FROM jobs WHERE status!='proposed'").n,0)
   assert.equal(store.one("SELECT kind FROM events WHERE key='2'").kind,'message')
@@ -133,7 +133,7 @@ test('dsh 工作区命令优先最内层目录，无法取其他工作区结果�
   assert.equal(snapshot(store).counts.pending,1)
 })
 
-test('/sprout open 提供当前目录作为短期建议，常规会话事件不会扫描或登记目录',t=>{
+test('/spm open 提供当前目录作为短期建议，常规会话事件不会扫描或登记目录',t=>{
   const {store,root}=fixture(t)
   store.service('daemon','值守中','stub')
   const session={id:'here',header:{cwd:root}}
@@ -149,8 +149,8 @@ test('/sprout open 提供当前目录作为短期建议，常规会话事件不�
   assert.equal(snapshot(store).directoryHint,null)
 })
 
-test('新旧飞书任务命令解析一致',()=>{
-  assert.deepEqual(feishuMessage({...msg,content:msg.content.replace('/sprout','/spm')},robot).task,feishuMessage(msg,robot).task)
+test('飞书只解析 /spm 任务命令',()=>{
+  assert.equal(feishuMessage({...msg,content:msg.content.replace('/spm','/other')},robot).task,undefined)
 })
 test('会话通知不派发任务，旧版桌宠点击不保存历史',t=>{
   const {store,local}=fixture(t)

@@ -7,31 +7,33 @@ import { root, cli } from '../src/common.mjs'
 import { Store } from '../src/store.mjs'
 import { until } from '../test/fixture.mjs'
 
-const dir=realpathSync(mkdtempSync(join(tmpdir(),'sprout-release 中文 ')))
+const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-release 中文 ')))
 const home=join(dir,'private')
 const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
 const dist=join(root,'dist')
 const env={HOME:dir,PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh'),
-  DSH_TELEMETRY_MODE:'DISABLED',SPROUT_HOME:home,TMPDIR:dir}
+  DSH_TELEMETRY_MODE:'DISABLED',SUPER_POKEMON_HOME:home,TMPDIR:dir}
 const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
-function verifyMonitor(folder) {
-  for(const file of ['src/monitor.mjs','src/records.mjs','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
+function verifyWorkbench(folder) {
+  for(const file of ['src/monitor.mjs','src/records.mjs','src/semantic.mjs','web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
     ...['idle','waiting','busy','happy','sleep','success','error'].map(name=>'web/pikachu/'+name+'.gif')]) {
     assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
   }
-  const load=JSON.parse(quiet(process.execPath,[join(folder,'bin/sprout.mjs'),'monitor','--home',join(dir,'monitor-check')]))
+  const load=JSON.parse(quiet(process.execPath,[join(folder,'bin/super-pokemon.mjs'),'monitor','--home',join(dir,'monitor-check')]))
   assert.deepEqual(load,{online:false,blocked:false,paused:false,limit:2,running:[],queued:[],recent:[]})
+  const routing=JSON.parse(quiet(process.execPath,[join(folder,'bin/super-pokemon.mjs'),'routing','status','--home',join(dir,'monitor-check')]))
+  assert.deepEqual(routing,{enabled:false,agent:'codex',spaces:[]})
 }
 try {
   quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
   quiet('tar',['-xzf',archive])
   const pkg=join(dir,'package')
-  verifyMonitor(pkg)
-  assert.match(quiet(process.execPath,[join(pkg,'bin/sprout.mjs'),'--help']),/spm start/)
+  verifyWorkbench(pkg)
+  assert.match(quiet(process.execPath,[join(pkg,'bin/super-pokemon.mjs'),'--help']),/spm start/)
   assert.equal(readFileSync(join(pkg,'web/pikatail.png'),'base64'),readFileSync(join(root,'web/pikatail.png'),'base64'))
-  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包与命令行监控')
+  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包、命令行监控与语义路由默认配置')
   if(existsSync(desktop)) {
     const target=join(env.DSH_HOME,'profiles','desktop')
     mkdirSync(target,{recursive:true})
@@ -43,7 +45,7 @@ try {
     assert.ok(JSON.parse(readFileSync(profile,'utf8')).dependencies[meta.name])
     const installed=join(target,'node_modules',meta.name)
     assert.equal(JSON.parse(readFileSync(join(installed,'package.json'),'utf8')).version,meta.version)
-    assert.match(quiet(process.execPath,[join(installed,'bin/sprout.mjs'),'--help']),/spm open/)
+    assert.match(quiet(process.execPath,[join(installed,'bin/super-pokemon.mjs'),'--help']),/spm open/)
     dsh('remove',meta.name)
     assert.equal(JSON.parse(readFileSync(profile,'utf8')).dependencies?.[meta.name],undefined)
     console.log('✓ Desktop 自带 CLI 在空白的临时 desktop 配置中成功安装和卸载插件')
@@ -57,12 +59,12 @@ try {
       if(file.endsWith('.command')) quiet('/bin/zsh',['-n',join(dir,file)])
     }
     const bundle=join(dir,'super-pokemon.app')
-    verifyMonitor(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png']) {
+    verifyWorkbench(join(bundle,'Contents/Resources'))
+    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png','docs/screens/semantic.png']) {
       for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
     }
     quiet('/usr/bin/codesign',['--verify','--strict',bundle])
-    const exe=join(bundle,'Contents/MacOS/Sprout')
+    const exe=join(bundle,'Contents/MacOS/SuperPokemon')
     const uiOptions={env:{...env,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',CFFIXED_USER_HOME:dir},
       cwd:dir,stdio:'ignore',timeout:18000}
     if(existsSync(desktop)) {
@@ -81,7 +83,7 @@ try {
     }
     assert.equal(spawnSync(join(dir,'启动演示.command'),[],uiOptions).status,0)
     const demoHome=await until(()=>{
-      const folder=readdirSync(dir).find(name=>name.startsWith('sprout-demo-'))
+      const folder=readdirSync(dir).find(name=>name.startsWith('super-pokemon-demo-'))
       if (folder && existsSync(join(dir,folder,'state.sqlite'))) return join(dir,folder)
     },15000)
     const demo=new Store(demoHome)
@@ -89,7 +91,7 @@ try {
       await until(()=>demo.services().desktop?.state==='已就绪',15000)
       assert.equal(demo.services().feishu?.state,'演示数据')
       assert.equal(demo.spaces().length,3)
-      const demoCli=(...args)=>JSON.parse(quiet(process.execPath,[join(bundle,'Contents/Resources/bin/sprout.mjs'),...args,'--home',demoHome]))
+      const demoCli=(...args)=>JSON.parse(quiet(process.execPath,[join(bundle,'Contents/Resources/bin/super-pokemon.mjs'),...args,'--home',demoHome]))
       const load=demoCli('monitor')
       assert.equal(load.online,true)
       assert.deepEqual(load.recent.map(r=>r.id),[2,1])

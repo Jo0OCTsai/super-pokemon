@@ -9,7 +9,7 @@
       canvas.getContext('2d').drawImage(cache.get(key),0,0)
       return
     }
-    const {c,r,dot,ellipse:e,polygon:p,star} = SproutArt.brush(canvas,w,h)
+    const {c,r,dot,ellipse:e,polygon:p,star} = SuperPokemonArt.brush(canvas,w,h)
     let seed = 79
     function rng(n) { seed = (seed * 16807) % 2147483647; return Math.floor(seed/2147483647*n) }
     const sky = c.createLinearGradient(0,0,0,65)
@@ -103,5 +103,5 @@
     if(cache.size>8) cache.clear()
     cache.set(key,save)
   }
-  window.SproutWorld = landscape
+  window.SuperPokemonWorld = landscape
 })()

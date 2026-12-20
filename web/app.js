@@ -31,7 +31,7 @@ const tabs = {home:'工作台', inbox:'消息', plans:'智能分工', monitor:'�
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
 const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + kindLabel(s.kind)])
-const showPath = s => state.demo && s.root.startsWith(state.home+'/sample/') ? s.root.replace(state.home+'/sample/','~/super-pokemon示例/') : (s.target?s.target+' → ':'')+s.root
+const showPath = s => state.demo && s.root.startsWith(state.home+'/sample/') ? s.root.replace(state.home+'/sample/','~/超级精灵示例/') : (s.target?s.target+' → ':'')+s.root
 const noteScopes = () => [['personal','个人'], ...spaceOptions()]
 const modes = { plan:'分析模式', work:'允许工作区改动' }
 const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key, agentLabel(key) + (info.custom ? ' · 自定义' : s?.kind === 'local' && !info.path ? ' · 未检测到' : '')])
@@ -49,9 +49,10 @@ function relative(t) {
 function rpc(action,data={}) {
   return new Promise((resolve,reject) => {
     const id = String(++seq)
-    const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) }, action === 'choose' ? 300000 : 20000)
+    const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) },
+      action === 'choose' ? 300000 : action === 'semanticSuggest' ? 40000 : 20000)
     pending.set(id,{resolve,reject,wait})
-    window.webkit.messageHandlers.sprout.postMessage({ id,action,data })
+    window.webkit.messageHandlers.superPokemon.postMessage({ id,action,data })
   })
 }
 function toast(message,error=false) {
@@ -69,10 +70,10 @@ function toast(message,error=false) {
 function drawArt(root=document) {
   root.querySelectorAll('.sprite').forEach(el => {
     const name=el.dataset.skin || state.skin
-    SproutArt.avatar(el, name, el.dataset.pose || 'idle', name === state.skin ? frames : null, state.reduced || !!el.dataset.skin)
+    SuperPokemonArt.avatar(el, name, el.dataset.pose || 'idle', name === state.skin ? frames : null, state.reduced || !!el.dataset.skin)
   })
   const picture = root.querySelector('.hero canvas.view')
-  if(picture) SproutWorld(picture, state.skin)
+  if(picture) SuperPokemonWorld(picture, state.skin)
 }
 window.receive = message => {
   if(message.type === 'reply') {
@@ -93,6 +94,10 @@ window.receive = message => {
     if(viewKey !== key) {
       viewKey = key
       render()
+      if (modal.open && currentSheet?.kind === 'draft' && routingChanged(before.semanticRouting,state.semanticRouting)) {
+        resetRouting()
+        updateDraft(true).catch(report)
+      }
       if (modal.open && currentSheet?.kind === 'plan') {
         const item=state.plans.find(p=>p.id===currentSheet.id)
         const prior=before?.plans.find(p=>p.id===currentSheet.id)
@@ -118,7 +123,7 @@ function renderRail() {
   const spaces = state.spaces.map(s =>
     `<button class="nav-row ${focusSpace===s.id?'selected':''}" data-action="focus/${s.id}" title="${esc(s.label)}">${icon(s.kind,16)}<span class="ell">${esc(s.label)}</span></button>`).join('')
   const blocked = state.services.daemon?.state?.includes('异常')
-  $('#rail').innerHTML = `<div class="brand"><img src="pikatail.png" alt=""><div><h2>SuperAgent</h2><small>super-pokemon</small></div></div>
+  $('#rail').innerHTML = `<div class="brand"><img src="pikatail.png" alt=""><div><h2>超级精灵</h2><small>Super Pokémon</small></div></div>
     <nav class="nav">
       ${navRow('home','home','工作台')}
       ${navRow('inbox','inbox','消息',state.unread)}
@@ -224,7 +229,7 @@ function homePage() {
     <p class="selectable">${esc(s.summary || s.root)}</p>${hint(s.refs.length+' 个文档引用 · '+(s.personal?'个人上下文已授权':'个人上下文关闭'))}</div>${jobsPane()}`
   const counts=state.counts, todo=counts.proposed||0, busy=counts.running||0, dsh=state.sessions.length
   const first=!state.spaces.length
-  const greeting=first?'欢迎使用 SuperAgent' : state.paused?'已暂停任务分发':todo?`有 ${todo} 个任务等你确认`:busy?`正在处理 ${busy} 个任务`:'SuperAgent 正在值守'
+  const greeting=first?'欢迎使用超级精灵' : state.paused?'已暂停任务分发':todo?`有 ${todo} 个任务等你确认`:busy?`正在处理 ${busy} 个任务`:'超级精灵正在值守'
   const subtitle=first?'添加工作区，预览第一项任务。':state.paused?'继续接收消息，恢复后再执行排队的任务。':
     `${state.spaces.length} 个工作区　·　${busy} 项执行中 · ${counts.queued||0} 项排队 · ${dsh} 个 dsh 会话　·　${counts.pending?counts.pending+' 条记忆待审核':counts.saved+' 条已确认笔记'}`
   const primary=first?action('spaceNew','添加工作区','btn','plus'):action('newJob','新建任务','btn','plus')
@@ -446,7 +451,7 @@ function settingsPage() {
       ${toggle('reduced','减少动态效果','停止内置形象的循环动画。',state.reduced)}</div></section>
     <section class="panel col"><h2>值守和通知</h2>
       <div>${state.login?.conflict?notice('检测到同名登录项，由其他配置管理。','shield','warm'):
-        state.login?.supported?toggle('login','登录时启动',state.login.headless?'已启用无界面值守。':'下次登录这台 Mac 时启动super-pokemon。关闭工作台窗口后仍继续值守。',state.login.enabled):
+        state.login?.supported?toggle('login','登录时启动',state.login.headless?'已启用无界面值守。':'下次登录这台 Mac 时启动超级精灵。关闭工作台窗口后仍继续值守。',state.login.enabled):
         notice('演示模式不会更改登录项。','shield')}
         ${toggle('paused','允许分发','暂停时保留排队任务，进行中的任务继续执行。',!state.paused)}
         ${toggle('quiet','免打扰 1 小时',quiet()?'将在 '+formatTime(state.quiet)+' 恢复提醒。':'关闭气泡提醒，消息仍会写入收件箱。',quiet())}
@@ -454,13 +459,15 @@ function settingsPage() {
         <div class="row"><div class="grow"><h3>飞书消息</h3>${hint(status('feishu','未启用'))}</div>${action('feishuEdit','配置','small-btn','settings')}</div></div>
     </section>
     <section class="panel col"><div class="between"><h2>本机 Agent</h2>${action('showConfig','显示配置文件','small-btn','local')}</div>
-    <div class="env">${env}</div>${hint('仅检测本机可执行程序。登录状态、模型额度及远端环境以目标机为准。')}</section>
+    <div class="env">${env}</div>${hint('仅检测本机可执行程序。登录状态、模型额度及远端环境以目标机为准。')}
+    ${routingSettings()}</section>
     <section class="panel col"><div class="between"><h2>记忆库</h2>${action('vault','打开目录','small-btn','local')}</div>
     <div class="path text">${esc(state.vault)}</div>${hint(status('vault','准备同步'))}
     <div class="group">${action('moveVault','选择 Obsidian 库','ghost','book')}${action('sync','刷新索引','ghost','retry')}</div>
     ${hint('迁移会复制工作笔记并保留原库。请选择尚无同名文件夹的库。')}</section>`
 }
 function sheet(kind,title,body,footer,info={}) {
+  if(currentSheet?.kind==='draft' && kind!=='draft') resetRouting()
   currentSheet={kind,...info}
   modal.innerHTML=`<div class="head between"><h2 class="ell" id="sheetTitle">${esc(title)}</h2>${square('dismiss','close','关闭','close-btn')}</div>
     <div class="content col">${body}</div><div id="inline-error" role="alert"></div>${footer?`<div class="foot flex">${footer}</div>`:''}`
@@ -470,7 +477,17 @@ function sheet(kind,title,body,footer,info={}) {
   $('.content').scrollTop=0
   refreshClocks()
 }
-function dismiss() { modal.close(); currentSheet=null; draft=null; revision++; clearTimeout(updateTimer); refreshClocks() }
+function dismiss() {
+  const resume=currentSheet?.resume
+  resetRouting()
+  revision++
+  clearTimeout(updateTimer)
+  if(resume) return jobDraft(resume.job,'',resume)
+  modal.close()
+  currentSheet=null
+  draft=null
+  refreshClocks()
+}
 function showSpace(id='', suggested={}) {
   const s=space(id) || {}
   const kind = suggested.kind || s.kind || 'local', local=kind==='local'
@@ -544,8 +561,8 @@ function draftReason(route,selected,agent) {
   if(!route) return draft.reason || '已选择工作区'
   const changed=selected && (selected!==route.space || agent!==route.agent)
   const target=route.space && changed?'原目标 '+routeTarget(route)+' · ':''
-  const prefix=draft.id && val('prompt')!==draft.prompt?'提交时的依据 · ':''
-  const why=route.space || !selected?ruleText(route):route.code==='tie'?'最高分并列':'原先未匹配工作区'
+  const prefix=draft.id && !draft.routeToken && val('prompt')!==draft.prompt?'提交时的依据 · ':''
+  const why=route.space || !selected || route.kind==='semantic'?ruleText(route):route.code==='tie'?'最高分并列':'原先未匹配工作区'
   return prefix+target+why+(changed?' · 已手动选择':'')
 }
 async function updateDraft(recommend) {
@@ -556,38 +573,46 @@ async function updateDraft(recommend) {
   if(save) save.disabled=true
   draft.stamp=null
   const tick=++revision, prompt=val('prompt')
-  if(recommend && !draft.fixed) {
+  if(recommend && !draft.fixed && !draft.routeToken) {
     const result=prompt.trim()?await rpc('suggest',{prompt}):{reason:'可以按工作区介绍、关键词和历史反馈推荐。'}
     if(tick!==revision||currentSheet?.kind!=='draft') return
-    $('#space').value=result.space||''
-    $('#agent').innerHTML=options(draftAgents(space(result.space)),draft.requestedAgent||result.agent)
-    $('#route').textContent=ruleText(result)
+    applySuggestion(result)
   }
   const s=space(val('space')), agent=val('agent')
-  $('#scopeSummary').innerHTML=scopeSummary(s,agent)
+  $('#scopeSummary').innerHTML=s?scopeSummary(s,agent):routingHelp()
   $('#preview').innerHTML=''
   if(save) save.disabled=!prompt.trim()
   if(s){
-    const payload=await rpc('context',{space:s.id,agent,prompt,id:draft.id||null,direct:draft.direct})
+    let payload
+    try {
+      payload=await rpc('context',{space:s.id,agent,prompt,id:draft.id||null,direct:draft.direct,routeToken:draft.routeToken})
+    } catch(error) {
+      if(tick!==revision) return
+      if(draft.routeToken) { resetRouting(); await updateDraft(true) }
+      throw error
+    }
     if(tick===revision&&currentSheet?.kind==='draft') {
       draft.stamp=payload.stamp
-      $('#route').textContent=draftReason(draft.route?.recommendation||payload.route,s.id,agent)
+      const route=payload.route||draft.route?.followup||draft.route?.recommendation
+      showRouteText(route,draftReason(route,s.id,agent))
       $('#scopeSummary').innerHTML=scopeSummary(payload.space,agent,payload.agentInfo)
       $('#preview').innerHTML=contextPreview(payload)
       $('#sendNow').disabled=!prompt.trim()||(!state.demo&&s.kind==='local'&&!payload.agentInfo?.path)
     }
   }
 }
-function jobDraft(job={},target='') {
-  const selected=job.id?job.space||'':target||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
+function jobDraft(job={},target='',resume=null) {
+  resetRouting()
+  const selected=resume?'':job.id?job.space||'':target||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
   const s=space(selected)
-  draft={...job,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:!selected && job.agent}
-  const prompt=area('任务内容','prompt',job.prompt,'描述要完成的事、交付物和验收标准…')
+  draft={...job,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:resume?.agent??(!selected && job.agent),
+    suggestion:job.route?.followup||job.route?.recommendation}
+  const prompt=area('任务内容','prompt',resume?.prompt??job.prompt,'描述要完成的事、交付物和验收标准…')
   const details=job.id?group(chip(sourceLabel(job.origin)),hint('任务 #'+job.id+(job.parent?' · 重试 #'+job.parent:''))):''
   const recheck=job.id && job.reason?.includes('配置发生变化')?notice('执行配置发生变化，请重新核对目标、权限和资料。','shield','warm'):''
   sheet('draft',job.id?'确认任务':'新建任务',`${details}${recheck}${planLink(job)}${prompt}
     <div class="cols">${select('工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select('执行 Agent','agent',draftAgents(s),job.agent||s?.agent)}</div>
-    <div class="between"><small id="route">${esc(job.reason || (selected?'已选择工作区':'可以按工作区介绍、关键词和历史反馈推荐。'))}</small>
+    <div class="between"><small id="route" role="status">${esc(ruleText(draft.suggestion) || job.reason || (selected?'已选择工作区':'可以按工作区介绍、关键词和历史反馈推荐。'))}</small>
       ${state.spaces.length?'':action('spaceNew','添加工作区','link','plus')}</div>
     <div class="col" id="scopeSummary"></div><div id="preview"></div>
     ${state.demo?notice('演示模式只模拟执行，不调用外部程序。','star'):''}`,
@@ -595,15 +620,19 @@ function jobDraft(job={},target='') {
     (job.id?'':action('draftOnly','存为待确认','ghost'))+
     action('sendNow','确认分发','btn','plane','id="sendNow" disabled'),{id:job.id})
   if(!job.id) $('#prompt').focus()
-  updateDraft(!selected&&!job.id).catch(report)
+  updateDraft(!!resume || !selected&&!job.id).catch(report)
 }
 async function saveDraft(send) {
-  const values={prompt:val('prompt'),space:val('space'),agent:val('agent')||null,direct:draft.direct}
+  const values={prompt:val('prompt'),space:val('space'),agent:val('agent')||null,direct:draft.direct,routeToken:draft.routeToken}
   const inPlan=!!draft.item
-  if(send) {
-    try { await rpc('dispatch',{id:draft.id||null,stamp:draft.stamp,...values}) }
-    catch(error) { await updateDraft(false);throw error }
-  } else await rpc('propose',values)
+  try {
+    if(send) await rpc('dispatch',{id:draft.id||null,stamp:draft.stamp,...values})
+    else await rpc('propose',values)
+  } catch(error) {
+    if(draft?.routeToken) { resetRouting(); await updateDraft(true) }
+    else if(send) await updateDraft(false)
+    throw error
+  }
   dismiss()
   navigate(page==='monitor'?'monitor':inPlan?'plans':'home')
   toast(send?'已加入执行队列':'已存为待确认任务')
@@ -708,6 +737,10 @@ async function handle(cmd) {
     case 'event': return showEvent(id)
     case 'readAll': await rpc('seen',{id:'all'});toast('消息已标为已读'); break
     case 'convert': return showJob((await rpc('convert',{id})).id)
+    case 'routingEdit': return routingSheet()
+    case 'saveRouting': return saveRouting()
+    case 'semanticSuggest': return requestSuggestion()
+    case 'stopRouting': resetRouting(); return updateDraft(true)
     case 'draftOnly': return saveDraft(false)
     case 'sendNow': return saveDraft(true)
     case 'cancel': await rpc('cancel',{id});dismiss();toast('已请求取消');break
@@ -752,15 +785,15 @@ async function handle(cmd) {
       clearTimeout(moodTimer)
       moodTimer=setTimeout(render,1850)
       const el=$('.hero-pet .sprite')
-      if(el) SproutArt.avatar(el,state.skin,'happy',frames,state.reduced)
+      if(el) SuperPokemonArt.avatar(el,state.skin,'happy',frames,state.reduced)
       const sayings=['我在呢！','今天也一起加油。','今天也记得喝水。','嗯，能量满格。']
       toast(sayings[Math.floor(Math.random()*sayings.length)]);break
     }
     case 'login': {
       const on=!state.login.enabled
-      sheet('login',on?'登录这台 Mac 时启动super-pokemon？':'关闭登录时启动？',
+      sheet('login',on?'登录这台 Mac 时启动超级精灵？':'关闭登录时启动？',
         notice(on?'下次登录时将使用当前安装位置的程序和本机配置。请将应用放在固定目录，移动或升级后可重新开启。':'下次登录时不再自动启动。本次值守和当前任务会继续。','shield')+
-        '<div class="tint path">'+esc(state.login.path)+'</div>'+hint('可随时在此处变更。退出当前值守请用菜单栏的「退出super-pokemon与后台」。'),
+        '<div class="tint path">'+esc(state.login.path)+'</div>'+hint('可随时在此处变更。退出当前值守请用菜单栏的「退出超级精灵与后台」。'),
         action('dismiss','取消')+action('saveLogin',on?'开启':'关闭登录时启动','btn'),{on})
       break
     }
@@ -776,7 +809,7 @@ async function handle(cmd) {
     case 'sync': await rpc('sync');toast('工作区索引已刷新');break
     case 'moveVault': {
       const path=await rpc('choose')
-      if(path) sheet('move','复制笔记到 Obsidian 库',notice('将在 '+esc(path)+' 下建立「芽巡」文件夹，保留旧目录。迁移后请在此库修改资料。'),
+      if(path) sheet('move','复制笔记到 Obsidian 库',notice('将在 '+esc(path)+' 下建立「SuperPokemon」文件夹，保留旧目录。迁移后请在此库修改资料。'),
         action('dismiss','取消')+action('confirmMove','复制并切换','btn'),{path})
       break
     }
@@ -802,9 +835,13 @@ document.addEventListener('change',event=>{
   if(id==='policy') $('#refBox').hidden=val('policy')==='vault'
   if(id==='noteScope') { noteScope=val(id);render() }
   if(currentSheet?.kind==='draft' && ['space','agent'].includes(id)) {
-    if(id==='agent') draft.requestedAgent=val('agent')
+    if(id==='agent') {
+      draft.requestedAgent=val('agent')
+      if(draft.routingRequest) return
+    }
     if(id==='space') {
       const s=space(val(id))
+      if(!s || draft.routingRequest) resetRouting()
       draft.fixed=!!s
       if(!s) draft.direct=false
       else if(!draft.id && !val('prompt').trim()) draft.direct=true
@@ -818,6 +855,9 @@ document.addEventListener('input',event=>{
   if(event.target.id==='search'&&!event.isComposing){search=event.target.value;render()}
   if(event.target.id==='prompt') {
     revision++
+    resetRouting()
+    $('#scopeSummary').innerHTML=''
+    $('#preview').innerHTML=''
     clearTimeout(updateTimer)
     $('#sendNow').disabled=true
     const save=$('[data-action="draftOnly"]')
@@ -841,7 +881,7 @@ document.addEventListener('keydown',event=>{
   if(event.metaKey&&event.key==='n'&&!modal.open) { event.preventDefault(); jobDraft() }
   if(event.metaKey&&event.key==='f'&&!modal.open&&$('#search')) { event.preventDefault();$('#search').focus() }
 })
-window.addEventListener('resize',()=>{ const scene=$('.hero canvas.view'); if(scene) SproutWorld(scene,state.skin) })
-if(!window.webkit?.messageHandlers?.sprout) {
-  $('#page').innerHTML='<section class="panel col"><h2>super-pokemon · SuperAgent</h2><p>此页面供原生工作台使用。请启动super-pokemon应用，或在项目目录运行 <code>npm run demo</code> 打开独立演示。</p></section>'
+window.addEventListener('resize',()=>{ const scene=$('.hero canvas.view'); if(scene) SuperPokemonWorld(scene,state.skin) })
+if(!window.webkit?.messageHandlers?.superPokemon) {
+  $('#page').innerHTML='<section class="panel col"><h2>超级精灵</h2><p>此页面供原生工作台使用。请启动超级精灵应用，或在项目目录运行 <code>npm run demo</code> 打开独立演示。</p></section>'
 }

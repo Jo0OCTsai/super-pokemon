@@ -2,6 +2,11 @@
   "vault": "",
   "parallel": 2,
   "timeoutSeconds": 1200,
+  "semanticRouting": {
+    "enabled": false,
+    "agent": "codex",
+    "spaces": []
+  },
   "agents": {
     "studio": {
       "bin": "my-agent-cli",

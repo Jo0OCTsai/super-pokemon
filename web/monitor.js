@@ -98,25 +98,33 @@ function routeTarget(choice) {
 }
 function ruleText(r) {
   if(!r) return ''
+  if(r.kind==='semantic') {
+    const rules=r.rules.code==='tie'?'规则并列':'规则分不足'
+    const confidence=r.confidence==null?'':' · 模型自评 '+r.confidence
+    return r.reason+'\n路由 Agent '+agentLabel(r.router)+confidence+' · '+rules+'（最高 '+r.rules.score+' 分，领先 '+r.rules.margin+' 分）'
+  }
   if(r.score==null) return r.reason
   return r.reason+' · '+(r.space?'匹配分 ':'最高分 ')+r.score+(r.space?' · 领先 '+r.margin+' 分':'')
 }
 function routeChanged(route) {
   const different=(a,b)=>a.space!==b.space || a.agent!==b.agent
+  if(route.followup) return different(route.followup,route.selected)
   return different(route.recommendation,route.initial) || different(route.initial,route.selected)
 }
 function routeTrace(j) {
   if(!j.route) return hint('旧任务未记录完整路由。'+(j.reason?'原备注为「'+j.reason+'」。':''))
-  const {recommendation:r,initial,selected,promptEdited,reviews}=j.route
-  const source={rules:'规则推荐',direct:'提交时指定',plan:'智能分工',retry:'重试来源'}[r.kind]
+  const {recommendation:r,initial,selected,followup,promptEdited,reviews}=j.route
+  const source={rules:'规则推荐',semantic:'语义路由',direct:'提交时指定',plan:'智能分工',retry:'重试来源'}[r.kind]
+  const agentSource=(followup||r).agentSource
   const changes=[]
   if(promptEdited) changes.push('确认时编辑过任务，原始依据对应提交时的内容。')
   if(reviews) changes.push('因配置变化退回确认 '+reviews+' 次。')
   return `<div class="trace-grid selectable">
     <span>${source}</span><b>${esc(r.space?routeTarget(r):'未选定目标')}</b>
     <span>原始依据</span><div>${esc(ruleText(r))}</div>
-    ${r.agentSource?'<span>Agent 来源</span><div>'+(r.agentSource==='history'?'已认可的相似任务':'工作区默认设置')+'</div>':''}
     <span>初次选择</span><div>${esc(routeTarget(initial))}</div>
+    ${followup?'<span>确认时语义路由</span><div>'+esc(routeTarget(followup))+'<br>'+esc(ruleText(followup))+'</div>':''}
+    ${agentSource?'<span>Agent 来源</span><div>'+(agentSource==='history'?'已认可的相似任务':'工作区默认设置')+'</div>':''}
     <span>${j.execution?.queued||j.started?'最终确认':'当前选择'}</span><b>${esc(routeTarget(selected))}</b>
     ${changes.length?'<small>'+esc(changes.join(' '))+'</small>':''}</div>`
 }
@@ -127,9 +135,10 @@ function executionInfo(item,kind,expanded=false) {
   const plan=kind==='plan', e=item.execution || {}
   const running=item.status==='running', queued=item.status==='queued'
   const prior=item.parent?action('job/'+item.parent,'查看原任务 #'+item.parent,'link','retry'):''
+  const advice=item.route?.followup||item.route?.recommendation
   const label=e.issue==='timeout'?'已超时':e.issue==='interrupted'?'已中断':
-    plan?executionTheme(item)[2]:!item.route?'历史记录':routeChanged(item.route)?(item.route.recommendation.space?'手动改派':'手动选择'):
-    ({rules:'规则推荐',plan:'智能分工',direct:'指定目标',retry:'重试任务'})[item.route.recommendation.kind]
+    plan?executionTheme(item)[2]:!item.route?'历史记录':routeChanged(item.route)?(advice.space?'手动改派':'手动选择'):
+    ({rules:'规则推荐',semantic:'语义路由',plan:'智能分工',direct:'指定目标',retry:'重试任务'})[advice.kind]
   const wait=e.queued && (queued||e.started||e.finished)?duration(e.queued,e.started||e.finished):'未记录'
   const run=(running||e.finished)&&e.started?duration(e.started,e.finished):'未记录'
   const info=queued?'已等待 '+wait:running?'已运行 '+run:e.started&&e.finished?'用时 '+run:''

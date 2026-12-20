@@ -3,13 +3,14 @@ import { createHash } from 'node:crypto'
 import { now, line, check, clean, redact, configAt } from './common.mjs'
 import { saveSpace, suggest, inspectLocal } from './spaces.mjs'
 import { initialRoute, routeRecord } from './router.mjs'
+import { semanticRouter } from './semantic.mjs'
 import { executionDetail, executionMonitor } from './monitor.mjs'
 import { submit, approve, retry, feedback, cancel, planOf } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability } from './execution.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
-import { skins, addSkin, setFeishu, switchVault, getSkin, currentSkin } from './settings.mjs'
+import { skins, addSkin, setFeishu, setSemanticRouting, switchVault, getSkin, currentSkin } from './settings.mjs'
 
 const jobFields = 'id,space,agent,substr(prompt,1,160) AS prompt,origin,status,reason,created,updated,started,stop,feedback,parent'
 export function snapshot(store) {
@@ -45,13 +46,18 @@ function boardState(store) {
     hidden: store.get('hidden', false), compact: store.get('compact', false), reduced: store.get('reduced', false),
     login: loginStatus(store),
     position: store.get('position'), open: store.get('openRequested', 0), nickname: store.get('nickname', '') || currentSkin(store),
-    vault: join(store.config.vault || join(store.home, 'vault'), '芽巡'),
+    vault: join(store.config.vault || join(store.home, 'vault'), 'SuperPokemon'),
     vaultCustom: !!store.config.vault, home: store.home, feishu: store.config.feishu, parallel: store.config.parallel,
-    configPath: join(store.home, 'config.json'), now: now(),
+    semanticRouting:store.config.semanticRouting, configPath: join(store.home, 'config.json'), now: now(),
   }
 }
 
 function draftRoute(store, data, prompt) {
+  if (data.routeToken) {
+    check(!data.direct, '指定工作区时不能请求语义推荐')
+    return semanticRouter(store).resolve(data.routeToken, { prompt, id:data.id })
+  }
+  if (data.id) return null
   return data.direct === true && data.space
     ? initialRoute(store,{space:data.space,agent:data.agent,prompt})
     : suggest(store,prompt)
@@ -59,12 +65,14 @@ function draftRoute(store, data, prompt) {
 function preview(store,data) {
   const space=store.requireSpace(data.space)
   const prompt=clean(data.prompt,6000)
-  const agent=data.agent||space.agent
+  const route=draftRoute(store,data,prompt)
+  const job=data.id && store.job(data.id)
+  const prior=job && (!job.space || job.space===space.id) && job.agent
+  const agent=data.agent || prior || (route?.space===space.id && route.agent) || space.agent
   check(store.agents.includes(agent),'请选择可用的 Agent')
   const payload=contextFor(store,space,prompt).payload
-  const route=data.id ? null : draftRoute(store,data,prompt)
   const stamp=createHash('sha256').update(JSON.stringify([planOf(store,space,agent),prompt,payload,data.id||null,route])).digest('hex')
-  return {...payload,stamp,space,route,agentInfo:availability(store)[agent]}
+  return {...payload,stamp,space,route,agent,agentInfo:availability(store)[agent]}
 }
 
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
@@ -79,6 +87,15 @@ export function perform(store, action, data = {}) {
       return item
     }
     case 'suggest': return suggest(store, clean(data.prompt,6000))
+    case 'semanticSuggest': return semanticRouter(store).suggest({
+      prompt:data.prompt, id, space:data.space, agent:data.agent, request:data.request, expected:data.expected,
+    })
+    case 'cancelSemantic': return semanticRouter(store).cancel(data.request)
+    case 'semanticRouting': {
+      const options = setSemanticRouting(store, data)
+      semanticRouter(store).invalidate()
+      return options
+    }
     case 'monitor': return executionMonitor(store)
     case 'plan': return store.read(()=>{
       const plan=getPlan(store,id)
@@ -87,14 +104,14 @@ export function perform(store, action, data = {}) {
     case 'requestPlan': return requestPlan(store,data)
     case 'cancelPlan': return cancelPlan(store,id)
     case 'propose': return store.tx(()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt },
-      draftRoute(store,data,clean(data.prompt,6000))))
+      draftRoute(store,{...data,id:null},clean(data.prompt,6000))))
     case 'dispatch': {
       if (!store.demo) store.config=configAt(store.home)
       return store.tx(()=>{
         const current=preview(store,data)
         check(data.stamp===current.stamp,'工作区、资料或程序配置有变化。请核对更新后的预览再确认。')
-        const job=id?store.job(id):submit(store,{space:data.space,agent:data.agent,prompt:data.prompt},current.route)
-        return approve(store,job.id,data)
+        const job=id?store.job(id):submit(store,{space:data.space,agent:current.agent,prompt:data.prompt},current.route)
+        return approve(store,job.id,{...data,agent:current.agent},id ? current.route : null)
       })
     }
     case 'cancel': return cancel(store, id)

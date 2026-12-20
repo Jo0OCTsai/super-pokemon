@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, lstatSync, mkdirSync, writeFileSync, copyFileSync, constants } from 'node:fs'
 import { join, basename, extname, isAbsolute } from 'node:path'
-import { atomicWrite, check, folder, contains, line, configAt } from './common.mjs'
+import { atomicWrite, check, folder, contains, line, configAt, routingOptions } from './common.mjs'
 import { vault, syncVault } from './memory.mjs'
 
 export const skinStates = ['idle', 'busy', 'waiting', 'success', 'error', 'sleep', 'happy']
@@ -11,21 +11,31 @@ export function currentSkin(store, hour = new Date().getHours()) {
   if (!store.get('skinCycle')) return store.get('skin',defaultSkin)
   return hour >= 20 || hour < 6 ? rotation[2] : hour >= 14 ? rotation[1] : rotation[0]
 }
-export function saveConfig(store, update) {
-  const current = configAt(store.home)
+export function saveConfig(store, update, current = configAt(store.home)) {
   const merged = { ...current, ...update }
   atomicWrite(join(store.home, 'config.json'), JSON.stringify(merged, null, 2) + '\n')
   store.config = merged
+}
+export function setSemanticRouting(store, input) {
+  const options = routingOptions(input)
+  const current = store.demo ? store.config : configAt(store.home)
+  if (options.enabled) {
+    check(!Object.hasOwn(current.agents, options.agent), '请选择未被自定义程序覆盖的内置 Agent')
+    for (const id of options.spaces) store.requireSpace(id)
+  }
+  if (store.demo) store.config.semanticRouting = options
+  else saveConfig(store, { semanticRouting:options },current)
+  return options
 }
 export function switchVault(store, path) {
   check(path, '请选择 Obsidian 库的根目录')
   const destination = folder(path)
   const old = vault(store)
-  const target = join(destination, '芽巡')
+  const target = join(destination, 'SuperPokemon')
   if (old === target) return
   check(!contains(old, target) && !contains(target, old), '请选择另一个库的根目录')
   check(!existsSync(target) || (lstatSync(target).isDirectory() && !readdirSync(target).length),
-    '目标已有「芽巡」文件夹和内容，为保留原笔记，请先选择空目录')
+    '目标已有「SuperPokemon」文件夹和内容，为保留原笔记，请先选择空目录')
   syncVault(store)
   // Copy text only and leave the original vault intact. Regenerate owned indexes at the destination.
   function copy(src, dest, depth) {

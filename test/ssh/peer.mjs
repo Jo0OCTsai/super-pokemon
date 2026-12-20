@@ -12,7 +12,7 @@ const key = ssh2.utils.parseKey(file('client.pub'))
 const expected = file('expected').toString()
 const srv = new ssh2.Server({ hostKeys:[file('host')] }, client=>{
   client.on('authentication', ctx=>{
-    if(ctx.method === 'publickey' && ctx.username==='sprout-test' && ctx.key.algo===key.type &&
+    if(ctx.method === 'publickey' && ctx.username==='super-pokemon-test' && ctx.key.algo===key.type &&
       key.getPublicSSH().equals(ctx.key.data) && (!ctx.signature || key.verify(ctx.blob,ctx.signature,ctx.hashAlgo)===true)) ctx.accept()
     else ctx.reject()
   })

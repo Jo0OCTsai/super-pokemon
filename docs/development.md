@@ -14,10 +14,10 @@
 | `src/plans.mjs` | 在独立临时目录规划，校验结构化回复，事务性创建提议 |
 | `src/execution.mjs` | Agent 参数、目标环境、子进程生命周期和输出上限 |
 | `src/daemon.mjs`、`src/login.mjs`、`src/service.mjs` | 单实例锁、重启恢复、热加载、登录值守 |
-| `native/Sprout.swift`、`src/desktop.mjs`、`web/` | 原生浮窗、菜单栏、JSON 管道、工作台、桌宠和像素场景 |
-| `src/app.mjs`、`bin/sprout.mjs` | 工作台本地操作和面向用户的 CLI |
+| `native/SuperPokemon.swift`、`src/desktop.mjs`、`web/` | 原生浮窗、菜单栏、JSON 管道、工作台、桌宠和像素场景 |
+| `src/app.mjs`、`bin/super-pokemon.mjs` | 工作台本地操作和面向用户的 CLI |
 
-dsh 接入参考 [DeepSeek Harness 扩展手册](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/extension-cookbook.zh.md)。使用 `session/event` 订阅已提交的会话事件，按会话 ID 与递增序号更新，忽略子会话及 `SPROUT_WORKER=1` 的自身任务。只记录阶段、会话 ID、关联工作区和通知，不复制完整对话。显式 `send` 和 `remember` 仍会保存用户提交的内容。
+dsh 接入参考 [DeepSeek Harness 扩展手册](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/extension-cookbook.zh.md)。使用 `session/event` 订阅已提交的会话事件，按会话 ID 与递增序号更新，忽略子会话及 `SUPER_POKEMON_WORKER=1` 的自身任务。只记录阶段、会话 ID、关联工作区和通知，不复制完整对话。显式 `send` 和 `remember` 仍会保存用户提交的内容。
 
 桌面客户端仅通过父子进程管道接收数据，不需要开本地 HTTP 端口或监听全局键盘。界面使用本地 WebKit 内容，执行提示和外部正文以纯文本呈现。
 
@@ -26,11 +26,11 @@ dsh 接入参考 [DeepSeek Harness 扩展手册](https://github.com/deepseek-ai/
 先使用本机命令接入，无需修改 dsh。`key` 应是稳定的业务消息标识，`source + key` 相同的事件只会生效一次。没有 `task` 时只显示通知。允许的任务字段是 `prompt`、`space` 和 `agent`。工作区和 Agent 可省略。没有给新事件源暴露审批、执行命令、程序路径或动态参数。
 
 ```sh
-node bin/sprout.mjs ingest checks < examples/event.json
-printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测试报告"}' | node bin/sprout.mjs ingest build
+node bin/super-pokemon.mjs ingest checks < examples/event.json
+printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测试报告"}' | node bin/super-pokemon.mjs ingest build
 ```
 
-长连接源可采用 `listenFeishu` 的生命周期。先鉴权、过滤、限制消息体积，再调用 `receive(store, source, envelope)`。返回停止函数，负责关闭连接、定时器和重连。禁止让不受信任的网络请求直接运行 CLI。内置的飞书解析器同时支持 `lark-cli` 的逐行投影和 SDK 的 `header/event` 信封。`sprout ingest feishu` 依然执行飞书开关与白名单检查。
+长连接源可采用 `listenFeishu` 的生命周期。先鉴权、过滤、限制消息体积，再调用 `receive(store, source, envelope)`。返回停止函数，负责关闭连接、定时器和重连。禁止让不受信任的网络请求直接运行 CLI。内置的飞书解析器同时支持 `lark-cli` 的逐行投影和 SDK 的 `header/event` 信封。`spm ingest feishu` 依然执行飞书开关与白名单检查。
 
 ## 增加 Agent
 
@@ -55,7 +55,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 2. 后台以独立数据库的排他事务实现同一数据目录内的单实例。任务在 SQLite 事务内认领。本地父子路径或同一远端目标的父子路径不并行。不同 SSH 别名、挂载别名、容器与宿主映射仍可能指向同一物理目录，请避免重复登记。
 3. 默认并行 2 个，含规划任务。`parallel` 可设为 1 至 8，`timeoutSeconds` 为 1 至 86400 秒，默认 1200。规划上限 180 秒。配置错误时停止新派发，已开始的任务仍可取消。
 4. 正常退出后记录 `succeeded` 或 `failed`。用户取消记录 `cancelled`。后台发现上次尚在运行的任务时标记 `interrupted` 并提醒核查，不自动重放。单次 stdout 超过 2 MB 就终止，结果保留首尾约 4.8 万字符。
-5. `SPROUT_NOTE {"kind":"knowledge","body":"结论和依据"}` 仅在回答末行解析一条。`kind` 还可以是 `memory`。凭据检测和格式校验通过后成为候选，最多 1600 字。用户审核后才写入 Markdown。
+5. `SUPER_POKEMON_NOTE {"kind":"knowledge","body":"结论和依据"}` 仅在回答末行解析一条。`kind` 还可以是 `memory`。凭据检测和格式校验通过后成为候选，最多 1600 字。用户审核后才写入 Markdown。
 
 ### 监控数据
 

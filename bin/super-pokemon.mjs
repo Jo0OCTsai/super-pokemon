@@ -8,6 +8,8 @@ import { Store } from '../src/store.mjs'
 import { check, which, defaultHome, line, redact, configAt, defaults } from '../src/common.mjs'
 import { availability } from '../src/execution.mjs'
 import { inspectLocal, saveSpace, suggest } from '../src/spaces.mjs'
+import { initialRoute } from '../src/router.mjs'
+import { semanticRouter } from '../src/semantic.mjs'
 import { proposeNote, reviewNote, recentNotes, recall, syncVault, contextFor, vault, workspaceIndex, auditMemory } from '../src/memory.mjs'
 import { receive, feishuMessage } from '../src/events.mjs'
 import { submit, approve, cancel, feedback, retry } from '../src/jobs.mjs'
@@ -17,11 +19,11 @@ import { startDaemon } from '../src/daemon.mjs'
 import { seedDemo } from '../src/demo.mjs'
 import { service } from '../src/service.mjs'
 import { requestPlan, cancelPlan } from '../src/plans.mjs'
-import { addSkin, switchVault, skins } from '../src/settings.mjs'
+import { addSkin, setSemanticRouting, switchVault, skins } from '../src/settings.mjs'
 import { searchPath } from '../src/runtime.mjs'
 
 const usage = [
-  'super-pokemon · SuperAgent  /  Node.js 24+',
+  'Super Pokémon（超级精灵） / Node.js 24+',
   '',
   '  spm demo                       临时演示，不连接模型或飞书',
   '  spm start [--show|--headless]  前台值守，可关闭浮窗',
@@ -37,10 +39,12 @@ const usage = [
   '      [--label 名称] [--summary 用途] [--keywords 关键词] [--ref FILE ...]',
   '      [--policy hybrid|vault] [--mode plan|work] [--personal]',
   '  spm space edit ID [同上] [--no-personal]',
-  '  spm suggest "任务"              本地推荐目标和解释',
+  '  spm routing [status|disable]   查看或关闭智能语义路由（默认关闭）',
+  '  spm routing enable --space a,b [--agent codex]  允许用本机 Agent 比较所选工作区摘要',
+  '  spm suggest "任务" [--rules-only]  推荐工作区并解释依据，不创建任务',
   '  spm plan "目标" --space a,b --agent codex  用本机 Agent 生成待确认的分工',
   '  spm plans | plan-show N | plan-cancel N',
-  '  spm ask "任务" [--space ID] [--agent ID] [--run]',
+  '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only]',
   '  spm preview ID "任务"           检查将引用的资料，不调用模型',
   '  spm jobs | job N | approve N [--space ID] [--agent ID]',
   '  spm cancel N | retry N [补充] | feedback N useful|revise',
@@ -53,12 +57,13 @@ const usage = [
   '  spm ingest SOURCE              从 stdin 接收 JSON 通知（限本机调用）',
   '',
   'SCOPE 为 personal 或某个工作区 ID。--run 需要显式指定 --space。',
-  '旧命令 sprout 仍可使用。数据目录由 SPROUT_HOME 或 --home 指定，默认 ~/.sprout-agent。',
+  '启用语义路由后，suggest 和 ask 仅在规则不确定时调用本机 Agent，可能产生费用。--rules-only 仅用本地规则。',
+  '数据目录由 SUPER_POKEMON_HOME 或 --home 指定，默认 ~/.super-pokemon。',
 ].join('\n')
 
 const opts = {
   string: ['home','space','agent','vault','ssh','docker','mode','policy','label','summary','keywords'],
-  boolean: ['show','headless','personal','no-personal','run','save','help'],
+  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only'],
 }
 function parse(argv) {
   const options = { ref: { type: 'string', multiple: true } }
@@ -96,7 +101,40 @@ function spaceCommand(store,[operation,id,path],args) {
   syncVault(store)
   return result
 }
-function command(store,action,rest,args) {
+function routingCommand(store, operation, args) {
+  const current = store.config.semanticRouting
+  if (!operation || operation === 'status') return current
+  if (operation === 'disable') return setSemanticRouting(store,{ ...current, enabled:false })
+  check(operation === 'enable' && args.space, '用法：spm routing enable --space a,b [--agent codex] | disable | status')
+  return setSemanticRouting(store,{
+    enabled:true, agent:args.agent ?? current.agent, spaces:args.space.split(',').map(id=>id.trim()),
+  })
+}
+async function routeCommand(store, action, prompt, args) {
+  const input = {space:args.space,agent:args.agent,prompt,cwd:process.cwd()}
+  check(!args.run || (action === 'ask' && args.space), '直接入队需要明确指定 --space')
+  if (args.agent) check(store.agents.includes(args.agent),'Agent 未注册')
+  let advice
+  const router = semanticRouter(store)
+  if (!input.space && store.config.semanticRouting.enabled && !args['rules-only']) {
+    const stop = () => router.cancel()
+    process.once('SIGINT',stop)
+    process.once('SIGTERM',stop)
+    try { advice = await router.suggest(input) }
+    finally {
+      process.removeListener('SIGINT',stop)
+      process.removeListener('SIGTERM',stop)
+    }
+    check(advice.route.code !== 'cancelled','语义推荐已取消')
+  }
+  if (action === 'suggest') return advice?.route ?? (input.space ? initialRoute(store,input) : suggest(store,prompt,input.cwd))
+  return store.tx(()=>{
+    const route = advice?.token ? router.resolve(advice.token,input) : null
+    const job = submit(store,input,route)
+    return args.run ? approve(store,job.id) : job
+  })
+}
+async function command(store,action,rest,args) {
   const [a,b,...tail]=rest
   const id=Number(a)
   switch(action) {
@@ -107,7 +145,8 @@ function command(store,action,rest,args) {
     case 'doctor':
       return {node:process.version,system:process.platform,agents:availability(store),
         dependencies:Object.fromEntries(['dsh','ssh','docker','lark-cli','swiftc'].map(name=>[name,which(name)??null])),
-        feishuEnabled:store.config.feishu.enabled,spaces:store.spaces().map(s=>s.id),...status(store)}
+        feishuEnabled:store.config.feishu.enabled,semanticRouting:store.config.semanticRouting,
+        spaces:store.spaces().map(s=>s.id),...status(store)}
     case 'status':return status(store)
     case 'monitor':return perform(store,'monitor')
     case 'stop': {
@@ -118,19 +157,13 @@ function command(store,action,rest,args) {
     }
     case 'service':return service(store,a||'status',args.headless)
     case 'space':return spaceCommand(store,rest,args)
-    case 'suggest':return suggest(store,rest.join(' '),process.cwd())
+    case 'routing':return routingCommand(store,a,args)
+    case 'suggest':case 'ask':return routeCommand(store,action,rest.join(' '),args)
     case 'plan':return requestPlan(store,{planner:args.agent||'codex',goal:rest.join(' '),spaces:args.space?.split(',')})
     case 'plans':return store.many('SELECT id,goal,planner,status,error,updated FROM plans ORDER BY id DESC LIMIT 50')
     case 'plan-show':return perform(store,'plan',{id})
     case 'plan-cancel':return cancelPlan(store,id)
     case 'preview':return contextFor(store,store.requireSpace(a),rest.slice(1).join(' ')).payload
-    case 'ask': {
-      check(!args.run || args.space,'直接入队需要明确指定 --space')
-      return store.tx(()=>{
-        const job=submit(store,{space:args.space,agent:args.agent,prompt:rest.join(' '),cwd:process.cwd()})
-        return args.run?approve(store,job.id):job
-      })
-    }
     case 'approve':return approve(store,id,{space:args.space,agent:args.agent})
     case 'cancel':return cancel(store,id)
     case 'retry':return retry(store,id,rest.slice(1).join(' '))
@@ -177,7 +210,7 @@ async function main() {
   if(!action||args.help||action==='help') return print(usage)
   if(action==='inspect') return print(inspectLocal(resolve(rest[0]||'.')))
   const demo=action==='demo'
-  const home=demo?mkdtempSync(join(tmpdir(),'sprout-demo-')):args.home?resolve(args.home):defaultHome()
+  const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
   // A broken configuration is itself a reason to inspect the queue. Only the
   // read-only monitor may open without valid dispatch configuration.
   const store=new Store(home,action==='monitor'?defaults():undefined)
@@ -191,12 +224,12 @@ async function main() {
       if(!args.headless && process.platform!=='darwin') check(!demo,'桌宠演示需要 macOS')
       const daemon=startDaemon(store,{show:demo||action==='open'||args.show,headless:!!args.headless||process.platform!=='darwin'})
       if (!daemon) return print('已有值守进程')
-      print(demo?'super-pokemon演示已启动，退出后自动删除临时数据。':'super-pokemon正在值守，数据目录 '+home)
+      print(demo?'超级精灵演示已启动，退出后自动删除临时数据。':'超级精灵正在值守，数据目录 '+home)
       process.exitCode=await daemon.done
-    } else print(command(store,action,rest,args))
+    } else print(await command(store,action,rest,args))
   } finally {
     store.close()
     if(demo) rmSync(home,{recursive:true,force:true})
   }
 }
-main().catch(error=>{console.error('super-pokemon · '+line(redact(error.message),500));process.exitCode=1})
+main().catch(error=>{console.error('超级精灵 · '+line(redact(error.message),500));process.exitCode=1})

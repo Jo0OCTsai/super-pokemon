@@ -5,12 +5,13 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 
 export const root = fileURLToPath(new URL('../', import.meta.url))
-export const cli = join(root, 'bin/sprout.mjs')
+export const cli = join(root, 'bin/super-pokemon.mjs')
 export const agentIds = ['codex', 'claude', 'pi', 'dsh', 'zcode', 'qoder']
-export const defaultHome = () => resolve(process.env.SPROUT_HOME || join(homedir(), '.sprout-agent'))
+export const defaultHome = () => resolve(process.env.SUPER_POKEMON_HOME || join(homedir(), '.super-pokemon'))
 export const defaults = () => ({
   vault: '', parallel: 2, timeoutSeconds: 1200, agents: {},
   feishu: { enabled: false, users: [], chats: [] },
+  semanticRouting: { enabled: false, agent: 'codex', spaces: [] },
 })
 export const now = () => Date.now()
 export function check(value, message) {
@@ -35,7 +36,7 @@ export function privateDir(path) {
   if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 })
   const info = lstatSync(path)
   check(info.isDirectory() && (!process.getuid || info.uid === process.getuid()), '数据目录必须为当前用户拥有的普通目录')
-  check((info.mode & 0o077) === 0 || process.platform === 'win32', '请为super-pokemon指定独立的私有目录，权限为 700')
+  check((info.mode & 0o077) === 0 || process.platform === 'win32', '请为超级精灵指定独立的私有目录，权限为 700')
   return realpathSync(path)
 }
 export function atomicWrite(path, body) {
@@ -43,6 +44,13 @@ export function atomicWrite(path, body) {
   writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 })
   try { renameSync(tmp, path) }
   catch (error) { try { unlinkSync(tmp) } catch { /* keep original error */ } throw error }
+}
+export function routingOptions({ enabled, agent, spaces }) {
+  check(typeof enabled === 'boolean', '语义路由开关无效')
+  check(agentIds.includes(agent), '语义路由只支持内置 Agent')
+  check(Array.isArray(spaces) && spaces.length <= 12 && (!enabled || spaces.length) &&
+    new Set(spaces).size === spaces.length, '启用语义路由时请选择 1 至 12 个不同的工作区')
+  return { enabled, agent, spaces:spaces.map(id=>bound('语义路由工作区 ID', id)) }
 }
 export function configAt(home) {
   const path = join(home, 'config.json')
@@ -57,6 +65,9 @@ export function configAt(home) {
   catch { throw new Error('config.json 格式有误或不可读，请检查 JSON 语法和权限') }
   check(raw && typeof raw === 'object' && !Array.isArray(raw), 'config.json 顶层必须是对象')
   const config = { ...initial, ...raw, feishu: { ...initial.feishu, ...raw.feishu } }
+  check(config.semanticRouting && typeof config.semanticRouting === 'object' && !Array.isArray(config.semanticRouting),
+    'config.json 的语义路由配置 semanticRouting 应为对象')
+  config.semanticRouting = routingOptions({ ...initial.semanticRouting, ...config.semanticRouting })
   for (const [key, min, max] of [['parallel', 1, 8], ['timeoutSeconds', 1, 86400]]) {
     check(Number.isInteger(config[key]) && config[key] >= min && config[key] <= max, 'config.json 的 ' + key + ' 超出范围')
   }

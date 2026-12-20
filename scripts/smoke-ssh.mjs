@@ -7,9 +7,9 @@ import assert from 'node:assert/strict'
 import { defaults, root as repo } from '../src/common.mjs'
 import { launchSpec, runProcess, quote } from '../src/execution.mjs'
 
-const dir=realpathSync(mkdtempSync(join(tmpdir(),'sprout-ssh-')))
+const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-ssh-')))
 const peer=join(repo,'test/ssh/peer.mjs')
-const target='sprout-smoke.invalid'
+const target='super-pokemon-smoke.invalid'
 const root=join(dir,"空 格与'标点")
 const write=(file,text)=>writeFileSync(join(dir,file), text, {mode:0o600})
 try {
@@ -19,11 +19,11 @@ try {
   write('config',[
     'Host '+target, '  Hostname '+target, '  IdentityAgent none','  IdentitiesOnly yes', '  IdentityFile '+dir+'/client',
     '  GlobalKnownHostsFile /dev/null', '  UserKnownHostsFile '+dir+'/known', '  LogLevel ERROR',
-    '  User sprout-test',
+    '  User super-pokemon-test',
     '  ProxyCommand '+[process.execPath,peer,dir].map(quote).join(' '),
   ].join('\n')+'\n')
   const config=defaults()
-  config.agents.probe={bin:'/bin/sh',args:['-c','pwd; echo "$SPROUT_WORKER"; cat']}
+  config.agents.probe={bin:'/bin/sh',args:['-c','pwd; echo "$SUPER_POKEMON_WORKER"; cat']}
   const prompt='测试 “多行” \n$HOME `pwd` $(printf X) \'" --flag \n你好。'
   const spec=launchSpec(config,{kind:'ssh', target,root,mode:'plan'},'probe',prompt)
   assert.ok(!spec.args.join('').includes(prompt))

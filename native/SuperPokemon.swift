@@ -14,7 +14,7 @@ func logFailure(_ text: String) {
 }
 
 final class PetHitArea: NSView {
-    weak var owner: Sprout?
+    weak var owner: SuperPokemon?
     var start = NSPoint.zero
     var origin = NSPoint.zero
     var moved = false
@@ -63,7 +63,7 @@ final class TitleDrag: NSView {
         else { window?.performDrag(with: event) }
     }
 }
-final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
+final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
     let webRoot: URL
     let showAtStart: Bool
     let testFolder: URL?
@@ -95,7 +95,7 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
         board = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
-        board.title = "super-pokemon · SuperAgent"
+        board.title = "超级精灵"
         board.titleVisibility = .hidden
         board.titlebarAppearsTransparent = true
         board.appearance = NSAppearance(named: .aqua)
@@ -104,7 +104,7 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
         board.isReleasedWhenClosed = false
         board.delegate = self
         board.center()
-        if testFolder == nil { board.setFrameAutosaveName("SproutConsole") }
+        if testFolder == nil { board.setFrameAutosaveName("SuperPokemonConsole") }
         main = webView(board.contentView!, "index.html")
         let drag = TitleDrag(frame:NSRect(x: 90, y: h-26, width:w-100, height:26))
         drag.autoresizingMask = [.width,.minYMargin]
@@ -129,9 +129,9 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             let image = NSImage(contentsOf: webRoot.appendingPathComponent("pikatail-256.png"))
             image?.size = NSSize(width:18, height:18)
-            item?.button?.image = image ?? NSImage(systemSymbolName:"bolt.fill",accessibilityDescription:"super-pokemon")
+            item?.button?.image = image ?? NSImage(systemSymbolName:"bolt.fill",accessibilityDescription:"超级精灵")
             item?.button?.imagePosition = .imageLeading
-            item?.button?.toolTip = "super-pokemon · SuperAgent"
+            item?.button?.toolTip = "超级精灵"
             item?.menu = menu()
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
@@ -151,7 +151,7 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
     func webView(_ parent: NSView, _ page: String) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(self, name:"sprout")
+        config.userContentController.add(self, name:"superPokemon")
         let view = WKWebView(frame: parent.bounds, configuration:config)
         view.autoresizingMask = [.width, .height]
         view.navigationDelegate = self
@@ -319,14 +319,14 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
             row.target = self
             m.addItem(row)
         }
-        add("打开super-pokemon工作台", #selector(showBoard))
+        add("打开超级精灵工作台", #selector(showBoard))
         add("打开记忆库", #selector(openVault))
         m.addItem(.separator())
         add((state["hidden"] as? Bool ?? false) ? "显示桌宠" : "隐藏桌宠", #selector(hidePet))
         add(isQuiet() ? "恢复提醒" : "免打扰 1 小时", #selector(quietMode))
         add((state["paused"] as? Bool ?? false) ? "恢复分发" : "暂停分发", #selector(pauseQueue))
         m.addItem(.separator())
-        add("退出super-pokemon与后台", #selector(quit))
+        add("退出超级精灵与后台", #selector(quit))
         return m
     }
     func buildMenuBar() {
@@ -336,7 +336,7 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
         top.addItem(appItem)
         appItem.submenu = app
         app.addItem(withTitle:"关闭工作台", action:#selector(closeBoard), keyEquivalent:"w").target = self
-        app.addItem(withTitle:"退出super-pokemon与后台", action:#selector(quit), keyEquivalent:"q").target = self
+        app.addItem(withTitle:"退出超级精灵与后台", action:#selector(quit), keyEquivalent:"q").target = self
         let edit = NSMenu(title:"编辑")
         let editItem = NSMenuItem()
         top.addItem(editItem)
@@ -385,7 +385,7 @@ let args = CommandLine.arguments
 if args.count >= 3 && args[1] == "--bridge" {
     let testDir = args.firstIndex(of:"--test").flatMap { $0+1 < args.count ? args[$0+1] : nil }
     let app = NSApplication.shared
-    let delegate = Sprout(args[2],args.contains("--show"),testDir)
+    let delegate = SuperPokemon(args[2],args.contains("--show"),testDir)
     app.delegate = delegate
     app.run()
 } else {
@@ -430,14 +430,14 @@ if args.count >= 3 && args[1] == "--bridge" {
         let app = NSApplication.shared
         app.activate(ignoringOtherApps:true)
         let alert = NSAlert()
-        alert.messageText = "super-pokemon未能启动"
+        alert.messageText = "超级精灵未能启动"
         alert.informativeText = message
         alert.runModal()
     }
     if let node = paths.first(where: usable) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath:node)
-        task.arguments = [dir.appendingPathComponent("bin/sprout.mjs").path,
+        task.arguments = [dir.appendingPathComponent("bin/super-pokemon.mjs").path,
                           args.contains("--demo") ? "demo" : "start", "--show"]
         task.environment = environment(node)
         task.currentDirectoryURL = fm.homeDirectoryForCurrentUser
