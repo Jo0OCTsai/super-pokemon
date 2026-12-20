@@ -2,7 +2,7 @@
 
 [产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md)
 
-**0.3.0** 新增可选的[智能语义路由](docs/guide.md#智能语义路由)。规则无法确定目标时，可以请本机 Agent 比较授权工作区的职责。
+**0.4.0** 新增[智能气泡生成](docs/guide.md#智能气泡生成)。桌宠可按当前工作状态和你选的语气提醒你。内置文案离线可用，也可以请本机 Agent 一次写好 10 个场景的短句。
 
 独立运行的超级精灵工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
 
@@ -17,9 +17,17 @@
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
+## 试试智能气泡
+
+在「设置 → 值守和通知 → 智能气泡生成」点「预览与设置」，选温柔、活泼或简洁，切换场景看看效果。点「启用并保存」，再把鼠标移到桌宠上。点击待确认提示可查看任务列表，点击执行或排队提示可查看执行监控。
+
+![预览分工就绪时的活泼语气](docs/screens/bubbles.png)
+
+默认关闭。直接启用使用内置文案。只有点「生成一组」或「重新生成」才会请 Agent 改写第二行，可能产生模型费用。提示只包含固定场景和语气。显示通知、悬停或点击桌宠都不会调用模型。演示使用模拟短句。
+
 ## 没写关键词，怎么推荐工作区
 
-在 `npm run demo` 的工作台新建任务，输入「为首次使用的同事写一份新手入门指南」。点「配置语义路由」，启用并勾选三个演示工作区。保存返回后点「语义推荐」，查看为何推荐山野手册。可以改派、存为待确认，或取消。演示使用固定回复，不会连接模型。
+在 `npm run demo` 的工作台新建任务，输入「为首次使用的同事写一份新手入门指南」。点「配置语义路由」，启用[智能语义路由](docs/guide.md#智能语义路由)并勾选三个演示工作区。保存返回后点「语义推荐」，查看为何推荐山野手册。可以改派、存为待确认，或取消。演示使用固定回复，不会连接模型。
 
 ![规则没有命中时，演示路由按职责推荐山野手册](docs/screens/semantic.png)
 
@@ -45,10 +53,10 @@
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.3.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.4.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.3.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.4.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
 

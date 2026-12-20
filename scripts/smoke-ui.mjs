@@ -8,10 +8,45 @@ import { buildNative } from './build-native.mjs'
 import { Store } from '../src/store.mjs'
 import { startDaemon } from '../src/daemon.mjs'
 import { demoRunner, seedDemo } from '../src/demo.mjs'
+import { previewBubbles } from '../src/bubbles.mjs'
+import { saveConfig } from '../src/settings.mjs'
 
 const testDir = join(root, '.build','screens')
 const binary = buildNative()
 mkdirSync(testDir, { recursive: true })
+// Exercise the non-demo bridge with a private PATH consisting only of these
+// fixture executables. No provider, user configuration or actual CLI is used.
+const live=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-bubbles-ui-')))
+const original={PATH:process.env.PATH,HOME:process.env.HOME}
+try {
+  process.env.PATH=process.env.HOME=live.home
+  saveConfig(live,{timeoutSeconds:1})
+  const lines=Object.fromEntries(previewBubbles({tone:'warm'}).map(({key,text})=>[key,text.split('\n')[1]]))
+  lines.idle='今天一起慢慢向前走吧！'
+  const fixture={
+    codex:"echo '"+JSON.stringify(lines)+"'",
+    claude:"echo 'invalid-private-output'",
+    pi:"echo 'error: private-diagnostic' >&2; exit 1",
+    dsh:'exec /bin/sleep 10',
+  }
+  for(const [agent,reply] of Object.entries(fixture)) {
+    writeFileSync(join(live.home,agent),'#!/bin/sh\n[ "$SUPER_POKEMON_WORKER" = 1 ] || exit 2\n/usr/bin/grep -q 气泡 || exit 3\n'+reply+'\n',{mode:0o700})
+  }
+  const test=startDaemon(live,{binary,show:true,testDir,pollMs:250})
+  assert.equal(await test.done,0,'正式模式气泡生成进程与异常回退')
+  assert.deepEqual(live.get('smartBubbles').packs.warm.lines,lines)
+  assert.equal(live.one('SELECT count(*) n FROM jobs').n,0)
+  assert.equal(live.one('SELECT count(*) n FROM events').n,0)
+  const sample=JSON.parse(readFileSync(join(testDir,'pet-smart-long.json'),'utf8'))
+  assert.equal(sample.text,'我在呢\n'+lines.idle)
+  assert.equal(sample.clipped,false)
+  assert.ok(sample.rect.top>=0 && sample.rect.left>=0 && sample.rect.right<=166)
+  console.log('✓ 临时程序生成、最小窗口提示、最长气泡、取消、超时和无效回复')
+} finally {
+  Object.assign(process.env,original)
+  live.close()
+  rmSync(live.home,{recursive:true,force:true})
+}
 const fresh = new Store(mkdtempSync(join(tmpdir(),'super-pokemon-empty-')))
 try {
   fresh.demo=true
@@ -59,6 +94,20 @@ try {
     assert.ok(trace('wait').rect.top >= 0)
     assert.equal(trace('busy').pose,'busy')
     assert.equal(trace('rest').pose,'sleep')
+    for(const name of ['smart','smart-small']) {
+      assert.equal(trace(name).bubble,'on')
+      assert.equal(trace(name).text,'分工已就绪\n从哪一步开始呢？')
+      assert.ok(trace(name).rect.top>=0)
+      assert.equal(trace(name).pose,'waiting')
+    }
+    assert.equal(trace('smart-quiet').bubble,'')
+    assert.equal(trace('smart-quiet').pose,'sleep')
+    assert.equal(trace('smart-restored').bubble,'')
+    assert.match(trace('smart-touch').text,/个任务待确认\n准备好再出发！/)
+    assert.equal(trace('smart-touch').pose,'waiting')
+    assert.equal(trace('smart-running').text,'1 项工作进行中\n我在这儿守着呢')
+    assert.equal(trace('smart-running').pose,'busy')
+    console.log('✓ 智能气泡预览、取消、保存、桌宠提醒、免打扰和恢复内置文案')
     console.log('✓ 已通过 AppKit 与 WKWebView 交互测试。快照目录 '+testDir)
   }
 } finally {

@@ -19,6 +19,7 @@ final class PetHitArea: NSView {
     var origin = NSPoint.zero
     var moved = false
     var bubble = false
+    var bubbleTip = false
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard bounds.contains(point) else { return nil }
         let y = point.y / bounds.height
@@ -205,10 +206,18 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             item?.button?.title = n > 0 && !quiet ? " \(min(n,99))" : ""
             item?.menu = menu()
             first = false
-            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts"]
+            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden"]
             var reduced = data.filter { fields.contains($0.key) }
+            let bubble = data["bubble"] as? [String:Any]
+            reduced["touchText"] = bubble?["touch"] as? String
+            reduced["hoverText"] = bubble?["hover"] as? String
+            reduced["tipPose"] = bubble?["pose"] as? String
             if let e = (data["events"] as? [[String:Any]])?.first(where: { ($0["seen"] as? Int) == 0 }) {
-                reduced["latest"] = e.filter { ["id","kind","created"].contains($0.key) }
+                var latest = e.filter { ["id","kind","created"].contains($0.key) }
+                if let id = e["id"] as? Int, id == bubble?["id"] as? Int {
+                    latest["text"] = bubble?["text"] as? String
+                }
+                reduced["latest"] = latest
             }
             send(["type":"state","state":reduced], to:pet)
         } else if (message["type"] as? String) == "skin" { send(message, to:pet) }
@@ -224,7 +233,10 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
               let action = req["action"] as? String else { return }
         let data = req["data"] as? [String:Any] ?? [:]
         if msg.webView === pet {
-            if action == "bubble" { hit.bubble = data["on"] as? Bool ?? false }
+            if action == "bubble" {
+                hit.bubble = data["on"] as? Bool ?? false
+                hit.bubbleTip = data["tip"] as? Bool ?? false
+            }
             return
         }
         guard msg.webView === main else { return }
@@ -252,6 +264,16 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             answer()
         case "capture":
             if testFolder != nil { capture(data["name"] as? String ?? "", id) }
+        case "testPet":
+            if testFolder != nil {
+                switch data["gesture"] as? String {
+                case "hover": hover(true)
+                case "touch": touch(open:false)
+                case "open" where hit.bubble: touch(open:true)
+                default: answer(false); return
+                }
+                answer(true)
+            }
         case "testDelay":
             // WebKit may throttle JS timers when a test window is occluded.
             if testFolder != nil {
@@ -290,8 +312,8 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     }
     func hover(_ on: Bool) { send(["type":"hover", "on":on], to:pet) }
     func touch(open: Bool) {
-        send(["type":"touch"], to:pet)
-        if open { showBoard(); send(["type":"latest"],to:main) }
+        if open { showBoard(); send(["type":"latest","tip":hit.bubbleTip],to:main) }
+        else { send(["type":"touch"], to:pet) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if board != nil { showBoard() }
@@ -312,6 +334,11 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     @objc func quietMode() { post(["action":"quiet","data":["on":!isQuiet()]]) }
     @objc func quit() { post(["action":"quit"]) }
     @objc func closeBoard() { board.performClose(nil) }
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === board {
+            send(["type":"boardClosed"], to:main)
+        }
+    }
     func menu() -> NSMenu {
         let m = NSMenu()
         func add(_ text: String, _ action: Selector) {
@@ -363,7 +390,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         config.snapshotWidth = NSNumber(value:Double(view.frame.width)/(name.hasPrefix("pet-") ? 1 : (view.window?.backingScaleFactor ?? 1)))
         if name.hasPrefix("pet-") {
             pet.evaluateJavaScript("""
-            (()=>{const b=document.getElementById('bubble');return {bubble:b.className,text:b.textContent,opacity:getComputedStyle(b).opacity,rect:b.getBoundingClientRect().toJSON(),pose:document.querySelector('.sprite').dataset.mood}})()
+            (()=>{const b=document.getElementById('bubble'),s=b.firstElementChild;return {bubble:b.className,text:b.textContent,clipped:s.scrollHeight>s.clientHeight+1 || s.scrollWidth>s.clientWidth+1,opacity:getComputedStyle(b).opacity,rect:b.getBoundingClientRect().toJSON(),pose:document.querySelector('.sprite').dataset.mood}})()
             """) { result, _ in
                 if let result = result, let data = try? JSONSerialization.data(withJSONObject:result) {
                     try? data.write(to:dir.appendingPathComponent(name+".json"))

@@ -4,6 +4,7 @@ import { now, line, check, clean, redact, configAt } from './common.mjs'
 import { saveSpace, suggest, inspectLocal } from './spaces.mjs'
 import { initialRoute, routeRecord } from './router.mjs'
 import { semanticRouter } from './semantic.mjs'
+import { bubbleGenerator, bubbleOptions, bubbleSettings, bubbleTones, petBubbles, previewBubbles } from './bubbles.mjs'
 import { executionDetail, executionMonitor } from './monitor.mjs'
 import { submit, approve, retry, feedback, cancel, planOf } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
@@ -35,6 +36,8 @@ function boardState(store) {
   const monitor = executionMonitor(store)
   const hint=store.get('directoryHint')
   const quiet = store.get('quiet', 0)
+  const hidden = store.get('hidden', false)
+  const smartBubbles = bubbleSettings(store)
   const waiting = sessions.some(s => s.phase !== 'busy')
   const activity = monitor.running.length || sessions.length
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
@@ -43,7 +46,9 @@ function boardState(store) {
     spaces, jobs, plans, notes, events, sessions, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
     agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store), skinCycle:store.get('skinCycle',false),
-    hidden: store.get('hidden', false), compact: store.get('compact', false), reduced: store.get('reduced', false),
+    hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
+    smartBubbles, bubbleTones:Object.entries(bubbleTones),
+    bubble:petBubbles(smartBubbles, { events, counts, sessions, monitor, paused, quiet, hidden }),
     login: loginStatus(store),
     position: store.get('position'), open: store.get('openRequested', 0), nickname: store.get('nickname', '') || currentSkin(store),
     vault: join(store.config.vault || join(store.home, 'vault'), 'SuperPokemon'),
@@ -153,6 +158,14 @@ export function perform(store, action, data = {}) {
     case 'quiet':
       store.set('quiet', data.on ? now() + 60 * 60 * 1000 : 0)
       return
+    case 'previewBubbles': return previewBubbles(data)
+    case 'generateBubbles': return bubbleGenerator(store).generate(data)
+    case 'cancelBubbles': return bubbleGenerator(store).cancel(data.request)
+    case 'smartBubbles': {
+      const options = bubbleOptions(data)
+      store.set('smartBubbles',options)
+      return options
+    }
     case 'paused': case 'hidden': case 'compact': case 'reduced': case 'skinCycle':
       store.set(action, !!data.on)
       return

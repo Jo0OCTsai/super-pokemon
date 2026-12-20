@@ -6,6 +6,7 @@ import { root, line, redact, which } from './common.mjs'
 import { getSkin } from './settings.mjs'
 import { perform, snapshot } from './app.mjs'
 import { semanticRouter } from './semantic.mjs'
+import { bubbleGenerator } from './bubbles.mjs'
 import { buildNative } from '../scripts/build-native.mjs'
 
 export function nativePath(store) {
@@ -55,7 +56,8 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       const value = await perform(store, req.action, req.data)
       if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
-      if (!['monitor', 'job', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic', 'inspect'].includes(req.action)) onAction(req.action)
+      if (!['monitor', 'job', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
+        'previewBubbles', 'generateBubbles', 'cancelBubbles', 'inspect'].includes(req.action)) onAction(req.action)
     } catch (err) {
       send({ type: 'reply', id, error: line(redact(err.message), 300) })
     }
@@ -67,6 +69,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
     if (!stopped) {
       stopped = true
       semanticRouter(store).invalidate()
+      void bubbleGenerator(store).close()
       onExit(code, signal)
     }
   })

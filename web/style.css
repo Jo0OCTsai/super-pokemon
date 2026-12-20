@@ -233,3 +233,23 @@ details .reading{font-size:12.5px}
 .source-search .btn{margin-bottom:2px}
 #sourceResults>.panel{padding:16px}
 #sourceResults .row{min-height:48px;font-size:13px}
+#bubbleTones{background:var(--dim);border-radius:10px;padding:3px}
+#bubbleTones .tab[aria-pressed=true]{background:#fff;box-shadow:0 1px 4px #173f3226;color:var(--green);font-weight:640}
+.bubble-preview{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:20px;padding:17px 24px 14px 14px;background:var(--pale);border-radius:14px}
+#bubbleExample{display:grid;justify-items:center;text-align:center;gap:10px}
+#bubbleExample .sprite{height:88px;width:88px}
+#bubbleExample span{position:relative;z-index:1;white-space:pre-line;border:1.5px solid #254638;border-radius:16px;padding:7px 12px;font-size:14px;line-height:1.4;font-weight:600;background:#fffef4;box-shadow:0 3px 0 #143b352c}
+#bubbleExample span:after{content:"";position:absolute;bottom:-5px;margin-left:-4px;left:50%;width:7px;height:7px;border-bottom:1.5px solid #254638;border-right:1.5px solid #254638;transform:rotate(45deg);background:#fffef4}
+#bubbleSource{min-height:24px}
+#bubbleSource .chip{background:#fff}
+#bubbleList{grid-template-columns:120px 1fr;row-gap:6px}
+@media(max-height:690px){
+  dialog .content:has(.bubble-preview){padding-block:10px;gap:8px}
+  .bubble-preview{grid-template-columns:3fr 2fr;padding:10px 16px;gap:14px}
+  #bubbleExample{display:flex;flex-direction:row-reverse;align-items:center;justify-content:center}
+  #bubbleExample .sprite{height:68px;width:68px}
+  #bubbleExample span:after{top:50%;left:-5px;transform:rotate(135deg);margin:0}
+  #bubbleDetails{padding-block:9px}
+  #bubbleDetails+.col{gap:7px}
+  #bubbleDetails+.col .notice{padding-block:8px}
+}

@@ -7,6 +7,7 @@ import { Workers } from './execution.mjs'
 import { recover } from './jobs.mjs'
 import { Planner } from './plans.mjs'
 import { semanticRouter } from './semantic.mjs'
+import { bubbleGenerator } from './bubbles.mjs'
 import { listenFeishu } from './events.mjs'
 import { demoRunner } from './demo.mjs'
 import { attachDesktop, nativePath } from './desktop.mjs'
@@ -158,7 +159,7 @@ export function startDaemon(store, options = {}) {
     desktop?.close()
     stopFeed?.()
     try {
-      await Promise.all([workers.close(),planner.close(),semanticRouter(store).close()])
+      await Promise.all([workers.close(),planner.close(),semanticRouter(store).close(),bubbleGenerator(store).close()])
       try { syncVault(store) } catch (err) { warn('vault', err) }
       if (desktop) store.service('desktop','已停止')
       store.service('daemon', '已停止')

@@ -37,6 +37,122 @@ void (async () => {
     field.dispatchEvent(new Event('change',{bubbles:true}))
     await waitFor(()=>!$('#sendNow').disabled,'改派后刷新预览')
   }
+  const bubbleScenario = async () => {
+    assert(!state.smartBubbles.enabled && !state.bubble,'默认使用原有气泡')
+    const before = [state.jobs.length,state.unread,state.plans.length]
+    const ready = ()=>$('[data-action="saveBubbles"]') && !$('[data-action="saveBubbles"]').disabled
+    const scene = key=>{
+      $('#bubbleScene').value=key
+      $('#bubbleScene').dispatchEvent(new Event('change',{bubbles:true}))
+    }
+    await click('bubbleEdit')
+    await waitFor(ready,'内置气泡预览')
+    assert($('#bubbleScene').options.length===10 && $('#bubbleExample').textContent.includes('任务待确认'),'展示全部场景')
+    await take('small-bubbles')
+    assert($('#sheet .notice').getBoundingClientRect().bottom<=$('#sheet .foot').getBoundingClientRect().top,'最小窗口可见模型调用提示')
+    await click('generateBubbles')
+    await click('stopBubbles')
+    await waitFor(ready,'取消生成')
+    await click('bubbleTone/lively')
+    scene('success')
+    assert($('#bubbleExample').textContent.includes('收工啦'),'切换语气和场景')
+    await click('generateBubbles')
+    await click('dismiss')
+    await delay(800)
+    assert(!state.smartBubbles.enabled && !state.smartBubbles.packs.lively,'关闭弹窗后旧结果不生效')
+    await rpc('testSize',{compact:false})
+    await click('bubbleEdit')
+    await click('bubbleTone/lively')
+    await click('generateBubbles')
+    assert(!ready(),'生成期间不能误保存')
+    await waitFor(()=>ready() && $('#bubbleSource').textContent.includes('演示生成'),'离线生成气泡')
+    assert(!state.smartBubbles.enabled && !state.smartBubbles.packs.lively,'预览不自动保存')
+    scene('plan')
+    await take('bubbles')
+    $('#bubbleDetails summary').click()
+    assert($$('#bubbleList span').length===10,'可核对全部生成内容')
+    await take('bubble-lines')
+    await click('saveBubbles')
+    await waitFor(()=>state.bubble && state.smartBubbles.packs.lively?.lines.plan,'保存生成文案')
+    assert(String(before)===String([state.jobs.length,state.unread,state.plans.length]),'气泡不作为任务、消息或规划入库')
+    const plan=await rpc('requestPlan',{planner:'codex',spaces:['stream'],goal:'桌宠提醒集成测试'})
+    await waitFor(()=>state.plans.some(p=>p.id===plan.id && p.status==='ready') &&
+      state.bubble?.text?.includes('分工已就绪'),'新通知使用生成文案')
+    await take('pet-smart')
+    await click('compact')
+    await waitFor(()=>state.compact,'切换小号桌宠')
+    await take('pet-smart-small')
+    await click('quiet')
+    await waitFor(()=>!state.bubble && state.mood==='sleep','免打扰停止智能气泡')
+    await take('pet-smart-quiet')
+    await click('quiet')
+    await waitFor(()=>state.bubble,'恢复提醒')
+    await take('pet-smart-restored')
+    await click('toggleBubbles')
+    await waitFor(()=>!state.smartBubbles.enabled && !state.bubble,'关闭智能气泡')
+    await click('bubbleEdit')
+    await waitFor(()=>$('[data-action="resetBubbles"]'),'关闭保留已保存文案')
+    await click('bubbleTone/brief')
+    await click('saveBubbles')
+    await waitFor(()=>state.smartBubbles.tone==='brief' && state.smartBubbles.packs.lively,'切换语气后保留原有生成结果')
+    await click('bubbleEdit')
+    await click('bubbleTone/lively')
+    await waitFor(()=>$('#bubbleSource').textContent.includes('演示生成'),'切回旧语气无需再次生成')
+    await click('resetBubbles')
+    await click('saveBubbles')
+    await waitFor(()=>state.smartBubbles.enabled && !state.smartBubbles.packs.lively && state.bubble,'恢复内置语气')
+    const unread=state.unread
+    await rpc('testPet',{gesture:'touch'})
+    await take('pet-smart-touch')
+    assert(await rpc('testPet',{gesture:'open'}),'点击待确认气泡')
+    await waitFor(()=>page==='home' && category==='proposed','互动提示跳到对应任务列表')
+    assert(state.unread===unread && !modal.open,'查看待确认任务不会误读其他消息')
+    const next=await rpc('requestPlan',{planner:'codex',spaces:['stream'],goal:'点击通知查看分工'})
+    await waitFor(()=>state.plans.some(p=>p.id===next.id && p.status==='ready'),'收到新分工通知')
+    await delay(220)
+    assert(await rpc('testPet',{gesture:'open'}),'点击分工通知气泡')
+    await waitFor(()=>currentSheet?.kind==='plan' && currentSheet.id===next.id,'通知打开最新未读项')
+    await click('dismiss')
+  }
+  const bubbleProcessScenario = async () => {
+    for(const id of ['codex','claude','pi','dsh'])
+      assert(state.agents[id].path===state.home+'/'+id && state.home.includes('super-pokemon-bubbles-ui-'),'仅允许临时测试程序')
+    await click('page/settings')
+    $('[data-action="bubbleEdit"]').scrollIntoView({block:'center'})
+    await take('bubble-settings')
+    await rpc('testSize',{compact:true})
+    await waitFor(()=>innerWidth<=800,'切到最小窗口')
+    await click('bubbleEdit')
+    const generate=async agent=>{
+      $('#bubbleAgent').value=agent
+      await click('generateBubbles')
+    }
+    assert($('#sheet .notice').textContent.includes('可能产生费用') &&
+      $('#sheet .notice').getBoundingClientRect().bottom<=$('#sheet .foot').getBoundingClientRect().top,'最小窗口可见费用提示')
+    assert($$('#bubbleTones button').map(el=>el.textContent).join()==='温柔,活泼,简洁','语气顺序固定')
+    await generate('codex')
+    await waitFor(()=>$('#bubbleSource').textContent.includes('Codex') && !$('[data-action="saveBubbles"]').disabled,'正式模式生成')
+    await click('saveBubbles')
+    await waitFor(()=>state.smartBubbles.packs.warm && state.bubble,'保存文案')
+    await click('compact')
+    await waitFor(()=>state.compact,'小号桌宠')
+    await rpc('testPet',{gesture:'touch'})
+    await take('pet-smart-long')
+    await click('bubbleEdit')
+    const saved=$('#bubbleList').textContent
+    await generate('dsh')
+    await click('stopBubbles')
+    await waitFor(()=>$('[data-action="generateBubbles"]'),'终止进程')
+    for(const [agent,reason] of [['claude','文案不符合'],['pi','无法生成'],['dsh','超时']]) {
+      await generate(agent)
+      await waitFor(()=>$('#inline-error.on')?.textContent.includes(reason),'生成失败后提示'+reason)
+      assert(!$('#sheet').textContent.includes('private-') && $('#bubbleList').textContent===saved,'错误不暴露输出，不替换上次结果')
+      assert(!$('[data-action="saveBubbles"]').disabled && $('#bubbleSource').textContent.includes('Codex'),'生成失败后可以继续保存旧文案')
+    }
+    await take('bubble-error')
+    assert($('#sheet .notice').getBoundingClientRect().bottom<=$('#inline-error').getBoundingClientRect().top,'报错时仍能看到费用提示')
+    await click('dismiss')
+  }
   const semanticScenario = async () => {
     const input=text=>{
       $('#prompt').value=text
@@ -203,6 +319,11 @@ void (async () => {
     await click('dismiss')
   }
   try {
+    if(!state.demo) {
+      await bubbleProcessScenario()
+      await rpc('testDone')
+      return
+    }
     if(state.demo && state.spaces.length===0) {
       assert($('[data-action="useHint"]'),'显示 dsh 目录建议')
       await click('useHint')
@@ -240,11 +361,16 @@ void (async () => {
       await take('sources')
       await click('dismiss')
       await click('page/home')
+      await rpc('smartBubbles',{...state.smartBubbles,enabled:true})
       await click('newJob')
       await type('prompt','明确确认一条演示任务')
       await waitFor(()=>$('#sendNow')&&!$('#sendNow').disabled,'新任务预览就绪')
       await click('sendNow')
       await waitFor(()=>state.jobs[0]?.status==='running','无草稿时直接分发')
+      await rpc('testPet',{gesture:'hover'})
+      await take('pet-smart-running')
+      assert(await rpc('testPet',{gesture:'open'}),'点击执行中气泡')
+      await waitFor(()=>page==='monitor','悬停提示直接打开执行监控')
       await click('job/1')
       await click('cancel/1')
       await waitFor(()=>state.jobs[0]?.status==='cancelled','从工作台取消任务')
@@ -354,6 +480,7 @@ void (async () => {
     await click('dismiss')
     await click('page/settings')
     await take('small-settings')
+    await bubbleScenario()
     await rpc('testDone')
   } catch(error) {
     window.webkit.messageHandlers.superPokemon.postMessage({action:'testDone',data:{error:error.message+' '+error.stack}})

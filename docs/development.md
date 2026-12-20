@@ -9,6 +9,7 @@
 | `src/store.mjs`、`src/jobs.mjs` | SQLite WAL、状态迁移、原子认领、授权、反馈 |
 | `src/spaces.mjs`、`src/memory.mjs` | 目录边界、文档摘录、Markdown、索引和资料检查 |
 | `src/router.mjs`、`src/scheduler.mjs` | 工作区评分、执行器推荐、队列路径互斥 |
+| `src/bubbles.mjs`、`web/bubbles.js`、`web/pet.js` | 气泡场景与语气、离线组合、可选模型生成、预览、保存和展示 |
 | `src/records.mjs`、`src/monitor.mjs` | 执行时间、并发占用、排队原因、近期结果及详情查询 |
 | `web/monitor.js`、`web/monitor.css` | 监控页面、分发记录、计时与异常筛选 |
 | `src/plans.mjs` | 在独立临时目录规划，校验结构化回复，事务性创建提议 |
@@ -36,7 +37,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 可在数据目录的 `config.json` 中增加新的 ID，见 [示例配置](../examples/config.json)。示例里的 `my-agent-cli` 是占位程序，需要换成真实命令。`bin` 为程序名或绝对路径。`args` 是固定字符串数组，不提供 shell 模板。任务和上下文写入 stdin，读取 stdout 文本，非零退出码或空正文均记为失败。`passEnv` 只列额外放行的本地环境变量名，实际凭据仍交给运行时管理。远端不传送这批本机变量。
 
-同名自定义项会覆盖内置适配器，变更后的排队任务退回重审。自定义程序自行实现读写约束，不能用于内置规划入口。需要特定工作模式、输出解码或特殊协议时，扩展 `adapter`、`launchSpec` 及对应的测试。
+同名自定义项会覆盖内置适配器，变更后的排队任务退回重审。自定义程序自行实现读写约束，不能用于内置规划、语义路由和智能气泡生成。需要特定工作模式、输出解码或特殊协议时，扩展 `adapter`、`launchSpec` 及对应的测试。
 
 | Agent | 分析模式 | 允许工作区改动 | 核对入口 |
 | --- | --- | --- | --- |
@@ -48,6 +49,12 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 | Qoder | 只指定 `Read Grep Glob` | 追加 `Edit Write`，`accept_edits` | [脚本调用](https://docs.qoder.com/cli/run-in-scripts) 和 [工具选择](https://docs.qoder.com/cli/tools) |
 
 各 CLI 的能力并不等价。请用目标机的帮助、授权策略与隔离机制复核。ZCode 需要把任务和上下文放入目标机的程序参数，其他本机用户或诊断工具可能看到。SSH 和 Docker 的传输层仍通过 stdin 携带任务，ZCode 在目标端由固定脚本转换。Agent 可能加载自己的插件、全局规则或连接外部服务。分析模式是参数及指令层的约束，涉及不可信输入时应使用独立账号或隔离执行环境。
+
+## 气泡生成协议
+
+`previewBubbles` 在本机生成预览。`generateBubbles` 接受 `tone`、`agent` 和用于取消的 `request`，只有所选语气参与构造固定提示。每个工作台同时只运行一次，超时取 `timeoutSeconds` 和 30 秒中的较小值。切换语气、取消、关闭面板或退出会中止进行中的生成。超时和无效输出不会回显原文或自动重试。
+
+回复为一个扁平 JSON 对象，含 `proposal`、`attention`、`success`、`error`、`message`、`note`、`plan`、`busy`、`queued`、`idle` 十个键，各出现一次。每个值须为含汉字的 2 至 11 字短句。生成、保存和读取时均校验字段、字符、长度和敏感用词。只在 `smartBubbles` 操作中保存显示偏好，生成不经过任务调度或事件入库。可用 `node --test test/bubbles.test.mjs` 和 `node scripts/smoke-agents.mjs --bubbles` 验证。
 
 ## 调度与存储
 
@@ -84,9 +91,9 @@ npm run test:release
 
 - `npm test` 使用临时目录和 Node 自带测试器，覆盖消息格式、重连和重放、反馈、索引与迁移、任务状态、路由追踪、并发与排队原因、旧库兼容、子进程、规划和独立后台的完整循环。
 - `test:dsh` 用本机终端 dsh 临时 profile 离线安装并加载插件。`test:desktop` 用 Desktop 自带的 CLI 与临时 profile，检查正式 tgz 的命令、工具、图标、会话事件与 `/spm open`。不调用真实模型。
-- `test:ui` 在 macOS 依次打开三个临时实例，覆盖首次使用、监控与改派、完整演示流程。实际点击 WKWebView 页面，检查最小窗口，保存 `.build/screens` 截图。测试结束会关闭窗口。
-- `test:agents` 使用本机 CLI、临时 HOME、假登录信息和只允许本机回环端口的固定响应服务器。检查普通任务和规划两种调用。未安装的 CLI 会标注跳过。Qoder 另用 `npm run test:qoder -- /path/to/qoder` 在禁网环境核对参数，预期止于登录。
-- `test:release` 检查校验和与可执行入口，用空白的临时 desktop 配置验证官方安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
+- `test:ui` 在 macOS 依次打开四个临时实例。第一个实例使用仅含测试程序的 PATH，走正式模式的气泡生成、超时和异常回退。三个演示实例覆盖首次使用、监控与改派、气泡生成和点击跳转。实际点击 WKWebView 页面，检查最小窗口和两种桌宠尺寸，保存 `.build/screens` 截图。测试结束会关闭窗口。
+- `test:agents` 使用本机 CLI、临时 HOME、假登录信息和只允许本机回环端口的固定响应服务器。检查普通任务、规划、语义路由和气泡生成四种调用。未安装的 CLI 会标注跳过。Qoder 另用 `npm run test:qoder -- /path/to/qoder` 在禁网环境核对参数，预期止于登录。
+- `test:release` 检查校验和与可执行入口，从解包后的插件和应用分别离线验证智能气泡生成与保存。用空白的临时 desktop 配置验证安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
 
 选择性运行以下两项集成测试。SSH 测试单独的开发依赖不会进入生产包。Docker 测试使用本机已经存在的 `alpine:latest`，不拉取镜像，不挂载目录，完成后关闭临时容器。
 

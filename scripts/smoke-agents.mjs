@@ -13,16 +13,19 @@ import { defaults, which } from '../src/common.mjs'
 import { advisorySpec, launchSpec, runProcess } from '../src/execution.mjs'
 import { plannerSpec,parseSteps } from '../src/plans.mjs'
 import { routingPrompt,parseRoute } from '../src/semantic.mjs'
+import { bubblePrompt,parseBubbleLines,previewBubbles } from '../src/bubbles.mjs'
 
 assert.equal(process.platform,'darwin','本机命令测试使用 macOS 的进程隔离')
 const temp=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-model-')))
-const input='SuperPokemon回环测试 '+randomUUID()
+const bubbles=process.argv.includes('--bubbles')
+const input=bubbles?bubblePrompt('warm').split('\n')[0]:'SuperPokemon回环测试 '+randomUUID()
 const planning=process.argv.includes('--plan')
 const routing=process.argv.includes('--route')
 const catalog=[{id:'sample',label:'示例工作区',summary:'用于回环验证',keywords:'示例'}]
 if (planning) catalog[0].agent='pi'
 const token='SUPER_POKEMON_OK_'+randomUUID().slice(0,8)
-const answer=routing?JSON.stringify({space:'sample',confidence:0.91,reason:token}):
+const lines=Object.fromEntries(previewBubbles({tone:'warm'}).map(({key,text})=>[key,text.split('\n')[1]]))
+const answer=bubbles?JSON.stringify(lines):routing?JSON.stringify({space:'sample',confidence:0.91,reason:token}):
   planning?JSON.stringify({steps:[{space:'sample',prompt:token,why:'示例',acceptance:'提供结果'}]}):token
 const message={id:'msg_super-pokemon',role:'assistant',type:'message',model:'deepseek-v4-pro',content:[],stop_reason:null,
   stop_sequence:null,usage:{input_tokens:11,output_tokens:1,cache_creation_input_tokens:0,cache_read_input_tokens:0}}
@@ -76,10 +79,11 @@ const port=server.address().port
 const url='http://127.0.0.1:'+port
 const policy='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:'+port+'"))'
 const write=(path,obj)=>writeFileSync(path,typeof obj==='string'?obj:JSON.stringify(obj),{mode:0o600})
-const agents=process.argv.slice(2).filter(a=>!['--plan','--route'].includes(a))
+const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles'].includes(a))
 try {
   for(const agent of agents.length?agents:['codex','claude','pi','dsh','zcode']) {
-    const spec=routing?advisorySpec(defaults(),agent,temp,routingPrompt(input,catalog)):
+    const spec=bubbles?advisorySpec(defaults(),agent,temp,bubblePrompt('warm')):
+      routing?advisorySpec(defaults(),agent,temp,routingPrompt(input,catalog)):
       planning?plannerSpec(defaults(),{planner:agent,goal:input,catalog},temp):
       launchSpec(defaults(),{kind:'local',root:temp,mode:'plan'},agent,input)
     if(!which(spec.bin)) { console.log('跳过未安装的 '+agent);continue }
@@ -125,7 +129,8 @@ try {
       assert.ok(result.includes(answer),'缺少测试回复')
       if (planning) assert.match(parseSteps(result,catalog)[0].prompt,new RegExp(token))
       if (routing) assert.equal(parseRoute(result,catalog).reason,token)
-      console.log('✓ '+agent+' 真实 CLI · '+(routing?'语义分类与结构化回复验证成功':planning?'规划参数和结构化任务验证成功':'收到任务并返回固定响应'))
+      if (bubbles) assert.deepEqual(parseBubbleLines(result),lines)
+      console.log('✓ '+agent+' 真实 CLI · '+(bubbles?'智能气泡生成与回复校验成功':routing?'语义分类与结构化回复验证成功':planning?'规划参数和结构化任务验证成功':'收到任务并返回固定响应'))
     } catch(error) {
       console.error('✗ '+agent+' · '+error.message+' · 任务到达 '+seen.has(agent)+'\n'+diag.replaceAll(temp,'<temp>'))
       process.exitCode=1

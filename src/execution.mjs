@@ -67,7 +67,7 @@ export function launchSpec(config, space, agent, prompt) {
     ...assignments.flatMap(pair => ['--env', pair]), space.target, ...words], input: prompt }
 }
 
-// Planning and routing share the most restrictive local analysis mode of each CLI.
+// Planning, routing and bubble generation share the local analysis mode of each CLI.
 export function advisorySpec(config, agent, root, prompt) {
   check(agentIds.includes(agent) && !Object.hasOwn(config.agents, agent), '请选择未被覆盖的内置 Agent')
   const spec=launchSpec(config,{kind:'local',root,mode:'plan'},agent,prompt)

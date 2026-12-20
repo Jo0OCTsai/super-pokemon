@@ -2,6 +2,7 @@ import { spawnSync, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, realpathSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { root, cli } from '../src/common.mjs'
 import { Store } from '../src/store.mjs'
@@ -16,8 +17,9 @@ const env={HOME:dir,PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh
 const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
-function verifyWorkbench(folder) {
-  for(const file of ['src/monitor.mjs','src/records.mjs','src/semantic.mjs','web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
+async function verifyWorkbench(folder) {
+  for(const file of ['src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
+    'web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
     ...['idle','waiting','busy','happy','sleep','success','error'].map(name=>'web/pikachu/'+name+'.gif')]) {
     assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
   }
@@ -25,15 +27,33 @@ function verifyWorkbench(folder) {
   assert.deepEqual(load,{online:false,blocked:false,paused:false,limit:2,running:[],queued:[],recent:[]})
   const routing=JSON.parse(quiet(process.execPath,[join(folder,'bin/super-pokemon.mjs'),'routing','status','--home',join(dir,'monitor-check')]))
   assert.deepEqual(routing,{enabled:false,agent:'codex',spaces:[]})
+
+  // Exercise the extracted code in a fresh offline store for each package.
+  const bundled=name=>import(pathToFileURL(join(folder,'src',name+'.mjs')).href)
+  const {Store}=await bundled('store')
+  const {seedDemo}=await bundled('demo')
+  const {perform,snapshot}=await bundled('app')
+  const store=new Store(mkdtempSync(join(dir,'bubble-check-')))
+  try {
+    seedDemo(store)
+    assert.equal(snapshot(store).bubble,null)
+    const tone='lively', agent='codex'
+    const lines=await perform(store,'generateBubbles',{tone,agent,request:'release'})
+    assert.equal(perform(store,'previewBubbles',{tone,lines}).length,10)
+    assert.equal(snapshot(store).bubble,null)
+    perform(store,'smartBubbles',{enabled:true,tone,agent,packs:{[tone]:{agent,lines}}})
+    assert.equal(snapshot(store).bubble.text,'2 个任务待确认\n'+lines.proposal)
+    assert.equal(snapshot(store).jobs.length,4)
+  } finally { store.close() }
 }
 try {
   quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
   quiet('tar',['-xzf',archive])
   const pkg=join(dir,'package')
-  verifyWorkbench(pkg)
+  await verifyWorkbench(pkg)
   assert.match(quiet(process.execPath,[join(pkg,'bin/super-pokemon.mjs'),'--help']),/spm start/)
   assert.equal(readFileSync(join(pkg,'web/pikatail.png'),'base64'),readFileSync(join(root,'web/pikatail.png'),'base64'))
-  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包、命令行监控与语义路由默认配置')
+  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包、智能气泡生成与保存、命令行监控与语义路由默认配置')
   if(existsSync(desktop)) {
     const target=join(env.DSH_HOME,'profiles','desktop')
     mkdirSync(target,{recursive:true})
@@ -59,7 +79,7 @@ try {
       if(file.endsWith('.command')) quiet('/bin/zsh',['-n',join(dir,file)])
     }
     const bundle=join(dir,'super-pokemon.app')
-    verifyWorkbench(join(bundle,'Contents/Resources'))
+    await verifyWorkbench(join(bundle,'Contents/Resources'))
     for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png','docs/screens/semantic.png']) {
       for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
     }

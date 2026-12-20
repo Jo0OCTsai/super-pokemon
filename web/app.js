@@ -21,7 +21,7 @@ const area = (label,id,text='',placeholder='',limit=6000) => `<label>${esc(label
 const notice = (html, ic='leaf', tone='') => `<div class="notice ${tone}">${icon(ic,16)}<span>${html}</span></div>`
 const hint = text => `<small>${esc(text)}</small>`
 const query = (placeholder,text='') => `<label class="query">${icon('search',15)}<input type="search" id="search" autocomplete="off" value="${esc(text)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></label>`
-const toggle = (cmd, label, desc, on) => `<div class="row"><div class="grow"><h3>${esc(label)}</h3>${hint(desc)}</div><button class="toggle ${on?'on':''}" data-action="${esc(cmd)}" role="switch" aria-label="${esc(label)}" aria-checked="${on}"><i></i></button></div>`
+const toggle = (cmd, label, desc, on, extra='') => `<div class="row"><div class="grow"><h3>${esc(label)}</h3>${hint(desc)}</div>${extra}<button class="toggle ${on?'on':''}" data-action="${esc(cmd)}" role="switch" aria-label="${esc(label)}" aria-checked="${on}"><i></i></button></div>`
 const modal = $('#sheet')
 let state, frames, page='home', category='all', focusSpace='', search='', noteScope='', noteStatus='pending', onlyUnread=false
 let seq = 0, currentSheet, toastTimer, composing=false, revision=0, viewKey='', draft=null
@@ -50,7 +50,7 @@ function rpc(action,data={}) {
   return new Promise((resolve,reject) => {
     const id = String(++seq)
     const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) },
-      action === 'choose' ? 300000 : action === 'semanticSuggest' ? 40000 : 20000)
+      action === 'choose' ? 300000 : ['semanticSuggest','generateBubbles'].includes(action) ? 40000 : 20000)
     pending.set(id,{resolve,reject,wait})
     window.webkit.messageHandlers.superPokemon.postMessage({ id,action,data })
   })
@@ -109,7 +109,13 @@ window.receive = message => {
         if (loadChanged(before,'job',currentSheet.id) || item && prior?.status !== item.status) showJob(currentSheet.id,currentSheet).catch(report)
       }
     }
+  } else if(message.type === 'boardClosed') {
+    stopBubbles()
   } else if(message.type === 'latest' && !modal.open) {
+    if(message.tip && !state.bubble) return
+    const target = message.tip && state.bubble?.target
+    if(target==='proposed') return navigate('home','','proposed')
+    if(['home','monitor','notes'].includes(target)) return navigate(target)
     const e = state.events.find(event=>!event.seen)
     if(e) showEvent(e.id).catch(report)
   }
@@ -159,12 +165,12 @@ function render() {
   $('#main').scrollTop = scroll
   if(preserveSearch && $('#search')) { $('#search').focus(); $('#search').setSelectionRange(start,end) }
 }
-function navigate(target,focus='') {
+function navigate(target,focus='',filter='all') {
   if(modal.open) dismiss()
   page = target
   focusSpace=focus
   search=''
-  category='all'
+  category=filter
   onlyUnread=false
   noteScope=''
   noteStatus=state.counts.pending?'pending':'saved'
@@ -242,7 +248,8 @@ function homePage() {
     <button class="row" data-action="newNote"><span class="round">2</span><div class="grow"><h3>记下一个偏好</h3>${hint('例如希望报告里附上验证命令。由你决定在哪些工作区使用。')}</div>${icon('next')}</button>
     <button class="row" data-action="page/settings"><span class="round">3</span><div class="grow"><h3>检查值守环境</h3>${hint('查看本机 Agent、飞书和记忆库的连接情况。')}</div>${icon('next')}</button></section>`
   const attention=state.sessions.filter(item=>item.phase!=='busy').length
-  return hero + directoryPrompt() + (attention?notice(`有 ${attention} 个 dsh 会话需要你的回应，请回到原会话处理。`,'bell','warm'):'')+(first ? setup : jobsPane())
+  return hero + directoryPrompt() + (attention?notice(`有 ${attention} 个 dsh 会话需要你的回应，请回到原会话处理。`,'bell','warm'):'')+
+    (first && !todo ? '' : jobsPane()) + (first ? setup : '')
 }
 
 
@@ -455,6 +462,7 @@ function settingsPage() {
         notice('演示模式不会更改登录项。','shield')}
         ${toggle('paused','允许分发','暂停时保留排队任务，进行中的任务继续执行。',!state.paused)}
         ${toggle('quiet','免打扰 1 小时',quiet()?'将在 '+formatTime(state.quiet)+' 恢复提醒。':'关闭气泡提醒，消息仍会写入收件箱。',quiet())}
+        ${bubbleRow()}
         <div class="row"><div class="grow"><h3>dsh 会话</h3>${hint(status('dsh','等待插件事件 · 在 dsh 中输入 /spm status'))}</div>${action('dshHelp','查看用法','small-btn','terminal')}</div>
         <div class="row"><div class="grow"><h3>飞书消息</h3>${hint(status('feishu','未启用'))}</div>${action('feishuEdit','配置','small-btn','settings')}</div></div>
     </section>
@@ -479,6 +487,7 @@ function sheet(kind,title,body,footer,info={}) {
 }
 function dismiss() {
   const resume=currentSheet?.resume
+  stopBubbles()
   resetRouting()
   revision++
   clearTimeout(updateTimer)
@@ -780,6 +789,13 @@ async function handle(cmd) {
     case 'feishuEdit': return feishuSheet()
     case 'saveFeed': await rpc('feishu',{enabled:checked('enabled'),users:val('users'),chats:val('chats')});dismiss();toast('飞书设置已更新');break
     case 'dshHelp': return dshSheet()
+    case 'toggleBubbles': return rpc('smartBubbles',{...state.smartBubbles,enabled:!state.smartBubbles.enabled})
+    case 'bubbleEdit': return bubbleSheet()
+    case 'bubbleTone': stopBubbles(); currentSheet.tone=arg; return refreshBubbles()
+    case 'resetBubbles': stopBubbles(); delete currentSheet.packs[currentSheet.tone]; return refreshBubbles()
+    case 'generateBubbles': return generateBubbles()
+    case 'stopBubbles': return stopBubbles()
+    case 'saveBubbles': return saveBubbles()
     case 'pet': {
       happyUntil=Date.now()+1800
       clearTimeout(moodTimer)
@@ -787,7 +803,7 @@ async function handle(cmd) {
       const el=$('.hero-pet .sprite')
       if(el) SuperPokemonArt.avatar(el,state.skin,'happy',frames,state.reduced)
       const sayings=['我在呢！','今天也一起加油。','今天也记得喝水。','嗯，能量满格。']
-      toast(sayings[Math.floor(Math.random()*sayings.length)]);break
+      toast(state.bubble?.touch || sayings[Math.floor(Math.random()*sayings.length)]);break
     }
     case 'login': {
       const on=!state.login.enabled
@@ -830,6 +846,7 @@ document.addEventListener('click',async event=>{
 })
 document.addEventListener('change',event=>{
   const id=event.target.id
+  if(id==='bubbleScene') showBubbleScene()
   if(id==='lookupScope') refreshSources().catch(report)
   if(id==='kind') showSpace('',{kind:val('kind')})
   if(id==='policy') $('#refBox').hidden=val('policy')==='vault'
