@@ -1,0 +1,97 @@
+# super-pokemon · SuperAgent
+
+[产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md)
+
+新旧命令 `/spm` 和 `/sprout` 共用原数据目录。
+
+独立运行的 SuperAgent 工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
+
+![super-pokemon工作台，含演示数据](docs/screens/home.png)
+
+## 先用 30 秒体验
+
+- **使用整套 ZIP** 时，解压后保留整个目录。里面有「开始使用.md」、应用、演示入口、dsh 插件和安装脚本。双击「启动演示.command」即可在临时库中试用。
+- **已有构建产物** 时，打开 `dist/super-pokemon.app`。可先登记目录，预览首个任务。打开工作台本身不需要模型账号。
+- **只想试用** 时，在仓库根目录执行 `npm run demo`。演示有三个模拟工作区，可试分工、分发、反馈、审核和换装。不会连接真实模型、SSH、Docker 或飞书。退出后自动清理临时资料。
+- **从源码启动** 时，使用 Node.js 24 或更高版本，执行 `npm start -- --show`。macOS 首次运行源码需要 Swift 编译器和 Command Line Tools。核心、命令行和插件没有生产 npm 依赖。
+
+桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出super-pokemon与后台」。
+
+## 安装到 dsh Desktop
+
+1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
+2. 保留 `dist` 目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
+3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开super-pokemon。两种入口共用同一个本地值守进程。
+
+对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
+
+```sh
+harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.1.0.tgz"
+```
+
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.1.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+
+本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/sprout.mjs start --headless`。
+
+## 冷启动建议
+
+第一次只登记**一个你熟悉、容易核对的项目**。在「工作区 → 添加工作区」选择目录，检查用途、关键词、文档路径和默认 Agent。默认使用分析模式，个人资料默认关闭。识别只读一小组常见说明文件的开头，不遍历主目录、聊天记录或整个 Obsidian 库。
+
+从尚未登记的目录执行 `/spm open` 时，工作台会提供 10 分钟有效的目录建议。点「预览并添加」才开始识别。忽略这条建议不会创建工作区。
+
+![新建工作区后的起步引导](docs/screens/starter.png)
+
+1. 先填一句职责和几个常用词，例如「搜索后端，负责离线缓存和分页」。角色、服务边界、交付物比目录名更利于推荐。
+2. 点「预览首个任务」，展开资料摘录。这里不调用模型。如果你只想试流程，用演示工作区即可。
+3. 首次确认时要求返回文件依据和一个可验收的小任务。核对原文，给有用的结果点「有帮助」，不准确的结果点「补充要求」。
+4. 在「记忆库」审核一条真正能复用的结论。第二次提交相似任务，检查路由理由、引用来源和实际效果。再增加第二个工作区，尝试「智能分工」。
+
+**智能分工** 会调用你选中的本机 Agent，可能产生模型费用。只向规划提示添加目标和你勾选的工作区名片。生成 1 至 6 步，每步有理由和验收条件。前置关系用于提示，可查看前一步结果，自行摘录跨工作区所需的结论。不会自动提交步骤或跨区转发结果。
+
+## dsh 内能做什么
+
+| 命令 | 效果 |
+| --- | --- |
+| `/spm open` | 启动或唤起工作台和桌宠 |
+| `/spm status` | 检查值守状态及当前工作区的近期任务 |
+| `/spm send #api @codex 排查重复请求` | 创建待确认任务，工作区和 Agent 可省略 |
+| `/spm recall 分页` | 只查会话所属工作区的笔记和文档 |
+| `/spm remember 提交前保留失败用例` | 暂存工作区记忆候选 |
+| `/spm result 12` | 查看本工作区的任务结果 |
+
+dsh Agent 还可调用 `spm_recall` 和 `spm_propose`。两个工具按会话目录限定工作区，不提供个人库检索或批准执行能力。会话开始、需要批准、提问、完成和失败会影响桌宠状态。审批与回答仍在原 dsh 会话里处理。
+
+## 工作区、Agent 和消息
+
+- 支持本地目录、已有 SSH 别名和本地 Docker 运行中的容器。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
+- 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。以 `/sprout` 开头的消息会变成待确认任务。插件不向飞书回发内容。
+- 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制super-pokemon管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
+- 「设置 → 登录时启动」可启用下次登录值守。默认关闭。机器休眠、退出登录或关机期间不会运行。后台不会自动重放中断的任务。
+
+## 命令行
+
+在下方示例中用 `node bin/sprout.mjs` 调用本地 CLI。将示例目录、主机名、容器名和任务号换成你自己的值。
+
+```sh
+node bin/sprout.mjs --help
+node bin/sprout.mjs doctor
+node bin/sprout.mjs inspect ./my-api
+node bin/sprout.mjs space add api ./my-api --keywords '接口,搜索,分页' --agent codex
+node bin/sprout.mjs space add handbook /srv/docs --ssh devbox --agent claude
+node bin/sprout.mjs space add lab /work --docker lab-dev --agent pi --policy vault
+node bin/sprout.mjs atlas 搜索
+node bin/sprout.mjs preview api '检查分页游标'
+node bin/sprout.mjs ask '检查分页游标' --space api
+node bin/sprout.mjs jobs
+```
+
+`ask` 默认仅创建提议。用 `node bin/sprout.mjs approve 1` 确认指定任务。也可通过显式指定 `--space api --run` 直接授权该次命令入队。执行、飞书监听和自动同步需要后台运行。
+
+## 资料与边界
+
+- [使用手册](docs/guide.md)涵盖飞书、远程目标、权限、Obsidian、外观、后台和卸载。
+- [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
+- [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
+- [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.sprout-agent`，可以用 `SPROUT_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
+- 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。内置桌宠为原创像素形象青柚、杏仁与星莓。未打包或自动下载宝可梦角色动画。导入本地素材时请确认你具有使用权限。

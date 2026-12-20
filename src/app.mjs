@@ -1,0 +1,154 @@
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { now, line, check, clean, redact, configAt } from './common.mjs'
+import { saveSpace, suggest, inspectLocal } from './spaces.mjs'
+import { submit, approve, retry, feedback, cancel, planOf } from './jobs.mjs'
+import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
+import { availability } from './execution.mjs'
+import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
+import { loginStatus, setLogin } from './login.mjs'
+import { skins, addSkin, setFeishu, switchVault, getSkin, currentSkin } from './settings.mjs'
+
+const jobFields = 'id,space,agent,substr(prompt,1,160) AS prompt,origin,status,reason,created,updated,started,stop,feedback,parent'
+export function snapshot(store) {
+  const spaces = store.spaces()
+  const jobs = store.many('SELECT ' + jobFields + " FROM jobs ORDER BY (status IN ('queued','running','proposed')) DESC,id DESC LIMIT 200")
+  const notes = recentNotes(store)
+  const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
+  const sessions = store.many("SELECT * FROM sessions WHERE phase<>'idle' AND touched>? ORDER BY touched DESC", now() - 3600_000)
+  const unread = store.one('SELECT count(*) AS count FROM events WHERE seen=0').count
+  const plans = store.many("SELECT p.id,p.goal,p.planner,p.status,p.updated,p.error,count(i.job) AS total," +
+    "sum(CASE WHEN j.feedback='useful' THEN 1 ELSE 0 END) AS accepted FROM plans p LEFT JOIN plan_items i ON i.plan=p.id " +
+    "LEFT JOIN jobs j ON j.id=i.job GROUP BY p.id ORDER BY p.id DESC LIMIT 50")
+  const counts = Object.fromEntries(store.many('SELECT status,count(*) AS n FROM jobs GROUP BY status').map(r => [r.status, r.n]))
+  counts.pending = store.one("SELECT count(*) AS n FROM notes WHERE status='pending'").n
+  counts.saved = store.one("SELECT count(*) AS n FROM notes WHERE status='saved'").n
+  counts.useful = store.one("SELECT count(*) AS n FROM jobs WHERE feedback='useful'").n
+  counts.hits = store.one('SELECT coalesce(sum(hits),0) AS n FROM notes').n
+  const paused = store.get('paused', false)
+  const hint=store.get('directoryHint')
+  const quiet = store.get('quiet', 0)
+  const waiting = sessions.some(s => s.phase !== 'busy')
+  const activity = counts.running || sessions.length || plans.some(p=>p.status==='running')
+  const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
+    counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
+  return {
+    spaces, jobs, plans, notes, events, sessions, unread, counts, paused, quiet, mood, demo: store.demo === true,
+    directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
+    agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store), skinCycle:store.get('skinCycle',false),
+    hidden: store.get('hidden', false), compact: store.get('compact', false), reduced: store.get('reduced', false),
+    login: loginStatus(store),
+    position: store.get('position'), open: store.get('openRequested', 0), nickname: store.get('nickname', '') || currentSkin(store),
+    vault: join(store.config.vault || join(store.home, 'vault'), '芽巡'),
+    vaultCustom: !!store.config.vault, home: store.home, feishu: store.config.feishu, parallel: store.config.parallel,
+    configPath: join(store.home, 'config.json'), now: now(),
+  }
+}
+
+function preview(store,data) {
+  const space=store.requireSpace(data.space)
+  const prompt=clean(data.prompt,6000)
+  const agent=data.agent||space.agent
+  check(store.agents.includes(agent),'请选择可用的 Agent')
+  const payload=contextFor(store,space,prompt).payload
+  const stamp=createHash('sha256').update(JSON.stringify([planOf(store,space,agent),prompt,payload])).digest('hex')
+  return {...payload,stamp,space,agentInfo:availability(store)[agent]}
+}
+
+// All local clients use these operations. There is no shell or arbitrary file-read RPC.
+export function perform(store, action, data = {}) {
+  const id = data.id
+  switch (action) {
+    case 'inspect': return inspectLocal(data.path)
+    case 'dismissHint': return store.set('directoryHint',null)
+    case 'space': {
+      const item=saveSpace(store, data.space, data.edit === true)
+      if (item.kind==='local' && item.root===store.get('directoryHint')?.path) store.set('directoryHint',null)
+      return item
+    }
+    case 'suggest': return suggest(store, clean(data.prompt))
+    case 'plan': return getPlan(store,id)
+    case 'requestPlan': return requestPlan(store,data)
+    case 'cancelPlan': return cancelPlan(store,id)
+    case 'propose': return submit(store, { space: data.space, agent: data.agent, prompt: data.prompt })
+    case 'dispatch': {
+      if (!store.demo) store.config=configAt(store.home)
+      return store.tx(()=>{
+        const current=preview(store,data)
+        check(data.stamp===current.stamp,'工作区、资料或程序配置有变化。请核对更新后的预览再确认。')
+        const job=id?store.job(id):submit(store,{space:data.space,agent:data.agent,prompt:data.prompt})
+        return approve(store,job.id,data)
+      })
+    }
+    case 'cancel': return cancel(store, id)
+    case 'retry': return retry(store, id, data.correction)
+    case 'feedback': return feedback(store, id, data.value)
+    case 'job': {
+      const item=store.one("SELECT i.plan,i.position,i.after_job AS afterJob,p.goal,j.feedback AS priorFeedback " +
+        "FROM plan_items i JOIN plans p ON p.id=i.plan LEFT JOIN jobs j ON j.id=i.after_job WHERE i.job=?",id)
+      return {...store.job(id),item}
+    }
+    case 'context': return preview(store,data)
+    case 'recall': return recall(store, data.scope, clean(data.query), { workspaceOnly: true })
+    case 'atlas': return workspaceIndex(store,clean(data.query))
+    case 'audit': return auditMemory(store,data.scope)
+    case 'login': return setLogin(store,!!data.on)
+    case 'getNote': {
+      const n=check(store.one("SELECT * FROM notes WHERE id=? AND status IN ('pending','saved')",id),'笔记已移除或归档')
+      return readNote(store,n)
+    }
+    case 'note': {
+      const job = data.job ? store.job(data.job) : null
+      const note = proposeNote(store, { scope: data.scope, kind: data.kind, body: data.body,
+        job: job?.id ?? null, origin: job?.agent || 'manual' })
+      if (note.status === 'pending' && data.save === true) return reviewNote(store, note.id, 'save')
+      return note
+    }
+    case 'review': return reviewNote(store, id, data.decision, data)
+    case 'event': return check(store.one('SELECT * FROM events WHERE id=?', id), '未找到消息')
+    case 'convert': {
+      const event = check(store.one('SELECT * FROM events WHERE id=?', id), '未找到消息')
+      check(event.kind === 'message' && event.body, '请选择可转换的消息')
+      return submit(store, { prompt: event.body, origin: event.source, event: id })
+    }
+    case 'seen':
+      if (id === 'all') store.run('UPDATE events SET seen=1 WHERE seen=0')
+      else store.run('UPDATE events SET seen=1 WHERE id=?', id)
+      return
+    case 'quiet':
+      store.set('quiet', data.on ? now() + 60 * 60 * 1000 : 0)
+      return
+    case 'paused': case 'hidden': case 'compact': case 'reduced': case 'skinCycle':
+      store.set(action, !!data.on)
+      return
+    case 'position':
+      if (Number.isFinite(data.x) && Number.isFinite(data.y)) store.set('position', { x: data.x, y: data.y })
+      return
+    case 'touch':
+      // Older desktop clients still send this action.
+      return
+    case 'nickname':
+      store.set('nickname', line(data.name, 12))
+      return
+    case 'skin':
+      getSkin(store, data.name)
+      store.set('skinCycle',false)
+      store.set('skin', data.name)
+      return
+    case 'importSkin': return addSkin(store, data.path)
+    case 'switchVault':
+      check(!store.demo, '演示模式不写入其他资料库')
+      return switchVault(store, data.path)
+    case 'sync':
+      for (const s of store.spaces()) store.markDirty(s.id)
+      syncVault(store)
+      return vault(store)
+    case 'feishu':
+      check(!store.demo, '演示模式不会连接飞书')
+      return setFeishu(store, data)
+    case 'open':
+      store.set('openRequested', now())
+      return
+    default: throw new Error('未知操作 ' + line(redact(action)))
+  }
+}

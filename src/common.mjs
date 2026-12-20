@@ -1,0 +1,102 @@
+import { existsSync, mkdirSync, realpathSync, statSync, chmodSync, renameSync, writeFileSync, readFileSync, lstatSync, accessSync, unlinkSync, constants } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve, isAbsolute, relative, delimiter } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { randomUUID } from 'node:crypto'
+
+export const root = fileURLToPath(new URL('../', import.meta.url))
+export const cli = join(root, 'bin/sprout.mjs')
+export const agentIds = ['codex', 'claude', 'pi', 'dsh', 'zcode', 'qoder']
+export const defaultHome = () => resolve(process.env.SPROUT_HOME || join(homedir(), '.sprout-agent'))
+export const defaults = () => ({
+  vault: '', parallel: 2, timeoutSeconds: 1200, agents: {},
+  feishu: { enabled: false, users: [], chats: [] },
+})
+export const now = () => Date.now()
+export function check(value, message) {
+  if (!value) throw new Error(message)
+  return value
+}
+
+export function clean(text, max = 4000) {
+  return typeof text === 'string' ? text.replace(/[\x00-\x08\x0B-\x1F\x7F]/g, '').trim().slice(0, max) : ''
+}
+export function line(text, max = 120) {
+  return clean(text, max * 2).replace(/\s+/gu, ' ').slice(0, max)
+}
+export function redact(input) {
+  return String(input ?? '')
+    .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[私钥已隐藏]')
+    .replace(/(\b(?:[\w-]+[_-])?(?:api[_-]?key|access[_-]?token|password|secret|authorization|token)\s*["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s"',}]+/gi, '$1[已隐藏]')
+    .replace(/(\bhttps?:\/\/[^/\s@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@')
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_\w{15,}|xox[bapr]-[\w-]{12,}|Bearer\s+\S+)/gi, '[凭据已隐藏]')
+}
+export function privateDir(path) {
+  if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 })
+  const info = lstatSync(path)
+  check(info.isDirectory() && (!process.getuid || info.uid === process.getuid()), '数据目录必须为当前用户拥有的普通目录')
+  check((info.mode & 0o077) === 0 || process.platform === 'win32', '请为super-pokemon指定独立的私有目录，权限为 700')
+  return realpathSync(path)
+}
+export function atomicWrite(path, body) {
+  const tmp = path + '.' + randomUUID() + '.tmp'
+  writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 })
+  try { renameSync(tmp, path) }
+  catch (error) { try { unlinkSync(tmp) } catch { /* keep original error */ } throw error }
+}
+export function configAt(home) {
+  const path = join(home, 'config.json')
+  const initial = defaults()
+  if (!existsSync(path)) {
+    try { writeFileSync(path, JSON.stringify(initial, null, 2) + '\n', { flag: 'wx', mode: 0o600 }) }
+    catch (error) { if (error.code !== 'EEXIST') throw error }
+  }
+  check(lstatSync(path).isFile() && statSync(path).size <= 1024 * 1024, 'config.json 应为 1 MB 以内的普通文件')
+  let raw
+  try { raw = JSON.parse(readFileSync(path, 'utf8')) }
+  catch { throw new Error('config.json 格式有误或不可读，请检查 JSON 语法和权限') }
+  check(raw && typeof raw === 'object' && !Array.isArray(raw), 'config.json 顶层必须是对象')
+  const config = { ...initial, ...raw, feishu: { ...initial.feishu, ...raw.feishu } }
+  for (const [key, min, max] of [['parallel', 1, 8], ['timeoutSeconds', 1, 86400]]) {
+    check(Number.isInteger(config[key]) && config[key] >= min && config[key] <= max, 'config.json 的 ' + key + ' 超出范围')
+  }
+  check(typeof config.feishu.enabled === 'boolean', '飞书开关无效')
+  for (const field of ['users', 'chats']) check(Array.isArray(config.feishu[field]) &&
+    config.feishu[field].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,150}$/.test(id)), '飞书白名单无效')
+  if (config.feishu.enabled) check(config.feishu.users.length, '启用飞书前请填写 users 白名单')
+  check(typeof config.vault === 'string' && (!config.vault || isAbsolute(config.vault)), 'vault 需为绝对路径')
+  check(config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents), 'agents 无效')
+  for (const [id, agent] of Object.entries(config.agents)) {
+    check(/^[a-z][a-z0-9_-]{0,24}$/.test(id) && !Object.hasOwn(Object.prototype,id) && validBin(agent?.bin), 'Agent 名称或可执行文件无效')
+    check(Array.isArray(agent.args) && agent.args.every(arg => typeof arg === 'string' && !arg.includes('\0')), 'Agent args 必须是静态字符串数组')
+    check(!Object.hasOwn(agent,'passEnv') || Array.isArray(agent.passEnv) && agent.passEnv.every(k=>
+      typeof k === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)), 'Agent passEnv 只能列出需要传给本机程序的环境变量名')
+  }
+  return config
+}
+export const validBin = bin => typeof bin === 'string' && /^(?:[a-zA-Z0-9_.-]+|\/[^\x00-\x1f]+)$/.test(bin) && !bin.startsWith('-')
+export function which(bin) {
+  if (!validBin(bin)) return
+  for (const dir of isAbsolute(bin) ? [''] : (process.env.PATH || '').split(delimiter).filter(isAbsolute)) {
+    const path = dir ? join(dir, bin) : bin
+    try {
+      accessSync(path, constants.X_OK)
+      if (statSync(path).isFile()) return path
+    } catch { /* try the next PATH entry */ }
+  }
+}
+export const contains = (root, path) => {
+  const sub = relative(root, path)
+  return sub !== '..' && !sub.startsWith('../') && !sub.startsWith('..\\') && !isAbsolute(sub)
+}
+export function folder(path) {
+  check(typeof path === 'string' && isAbsolute(path) && !/[\x00-\x1f]/.test(path), '请选择绝对路径')
+  const real = realpathSync(path)
+  check(statSync(real).isDirectory(), '工作区必须是目录')
+  return real
+}
+export function bound(tag, id) {
+  check(typeof id === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(id) && id !== 'personal', tag + ' 需以小写字母开头，仅含小写字母、数字、-、_，且不能是 personal')
+  return id
+}
+export function mode600(path) { chmodSync(path, 0o600) }

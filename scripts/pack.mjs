@@ -1,0 +1,95 @@
+import { mkdirSync, existsSync, mkdtempSync, cpSync, copyFileSync, readFileSync, writeFileSync, renameSync, rmSync, readdirSync, lstatSync } from 'node:fs'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { root, check } from '../src/common.mjs'
+import { buildNative } from './build-native.mjs'
+
+const dist=join(root,'dist')
+const build=join(root,'.build')
+for(const dir of [dist,build]) {
+  mkdirSync(dir,{recursive:true})
+  check(lstatSync(dir).isDirectory(),'构建目录必须是普通目录')
+}
+const stage=mkdtempSync(join(build,'package-'))
+const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
+const run=(bin,args,cwd=root)=>execFileSync(bin,args,{cwd,encoding:'utf8',timeout:90000})
+const checksum=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
+try {
+  if(process.platform==='darwin') await import('./icons.mjs')
+  const content=join(stage,'source')
+  mkdirSync(content)
+  const manifest=JSON.parse(run('npm',['pack','--ignore-scripts','--dry-run','--json']))[0]
+  for(const file of manifest.files) cpSync(join(root,file.path),join(content,file.path))
+  const helper='native/Sprout-'+process.platform+'-'+process.arch
+  if (process.platform==='darwin') {
+    copyFileSync(buildNative(),join(content,helper))
+    run('/usr/bin/codesign',['--force','--sign','-','--timestamp=none','--identifier','local.sprout.helper',join(content,helper)])
+  }
+  const pack=JSON.parse(run('npm',['pack','--ignore-scripts','--json','--pack-destination',stage],content))[0]
+  rmSync(content,{recursive:true})
+  if (process.platform==='darwin') check(pack.files.some(f=>f.path===helper && (f.mode&0o111)),'插件预编译组件不可执行')
+  const archive=pack.filename
+  check(archive===meta.name+'-'+meta.version+'.tgz','压缩包名称无效')
+  check(pack.files.every(f=>!/(^|\/)(node_modules|\.build|\.env|\.git|dist|state.sqlite|test)(\/|$)/.test(f.path)),'包中包含构建数据')
+  for (const name of ['bin/sprout.mjs','scripts/build-native.mjs','native/Sprout.swift','src/plugin.mjs','web/pikatail-256.png','locale/zh.json','cordis.patch.yml'])
+    check(pack.files.some(f=>f.path===name),'缺少 '+name)
+  const files=[archive]
+  if(process.platform==='darwin') {
+    const bundle=join(stage,'super-pokemon.app','Contents')
+    const res=join(bundle,'Resources')
+    const exe=join(bundle,'MacOS')
+    mkdirSync(res,{recursive:true})
+    mkdirSync(exe,{recursive:true})
+    copyFileSync(buildNative(),join(exe,'Sprout'))
+    copyFileSync(join(build,'Sprout.icns'),join(res,'Sprout.icns'))
+    for (const file of pack.files) {
+      if (file.path===helper) continue
+      if (!/^(bin|src|native|web|scripts)\//.test(file.path) && file.path!=='package.json') continue
+      cpSync(join(root,file.path),join(res,file.path))
+    }
+    const plist=join(bundle,'Info.plist')
+    const props={
+      CFBundleName:'super-pokemon',CFBundleDisplayName:'super-pokemon · SuperAgent',CFBundleIdentifier:'local.sprout.desktop',
+      CFBundlePackageType:'APPL',CFBundleInfoDictionaryVersion:'6.0',CFBundleExecutable:'Sprout',
+      CFBundleVersion:meta.version,CFBundleShortVersionString:meta.version,CFBundleIconFile:'Sprout',
+      CFBundleDevelopmentRegion:'zh_CN',NSPrincipalClass:'NSApplication',LSMinimumSystemVersion:'13.0',
+    }
+    writeFileSync(plist,[
+      '<?xml version="1.0" encoding="UTF-8"?>','<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0"><dict>',
+      ...Object.entries(props).map(([k,v])=>'<key>'+k+'</key><string>'+v+'</string>'),
+      '<key>LSUIElement</key><true/>','<key>NSHighResolutionCapable</key><true/>','</dict></plist>','',
+    ].join('\n'))
+    const app=join(stage,'super-pokemon.app')
+    run('/usr/bin/plutil',['-lint',plist])
+    run('/usr/bin/codesign',['--force','--sign','-','--timestamp=none',app])
+    run('/usr/bin/codesign',['--verify','--strict',app])
+    const zip='super-pokemon-'+meta.version+'-macOS-'+process.arch+'.zip'
+    const command='安装到 dsh Desktop.command'
+    writeFileSync(join(stage,command),readFileSync(join(root,'scripts/desktop.command'),'utf8').replace('__SPROUT_ARCHIVE__',archive),{mode:0o755})
+    const demo='启动演示.command'
+    writeFileSync(join(stage,demo),'#!/bin/zsh -f\nset -eu\ncd -- "$(dirname -- "$0")"\nexec "./super-pokemon.app/Contents/MacOS/Sprout" --demo\n',{mode:0o755})
+    const kit=join(stage,'kit')
+    mkdirSync(kit)
+    for (const name of [archive,command,demo,'super-pokemon.app']) cpSync(join(stage,name),join(kit,name),{recursive:true})
+    for (const name of ['docs','examples']) cpSync(join(root,name),join(kit,name),{recursive:true,filter:p=>!p.endsWith('.DS_Store')})
+    copyFileSync(join(root,'scripts/quick-start.md'),join(kit,'开始使用.md'))
+    run('/usr/bin/ditto',['-c','-k','--noextattr',kit,join(stage,zip)])
+    rmSync(kit,{recursive:true})
+    files.push(zip,command,demo)
+  }
+  writeFileSync(join(stage,'SHA256SUMS'),files.map(name=>checksum(join(stage,name))+'  '+name+'\n').join(''))
+  for(const name of readdirSync(stage)) {
+    const dest=join(dist,name)
+    const src=join(stage,name)
+    if(existsSync(dest) && lstatSync(dest).isDirectory()) {
+      const info=join(dest,'Contents/Info.plist')
+      check(name==='super-pokemon.app' && existsSync(info) && readFileSync(info,'utf8').includes('local.sprout.desktop'),'已有其他同名文件夹，请选择不同输出目录')
+      const old=join(stage,'previous.app')
+      renameSync(dest,old)
+      try { renameSync(src,dest) } catch (e) { renameSync(old,dest);throw e }
+    } else renameSync(src,dest)
+    console.log('✓ '+dest)
+  }
+} finally { rmSync(stage,{recursive:true,force:true}) }

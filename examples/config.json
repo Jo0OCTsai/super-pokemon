@@ -1,0 +1,17 @@
+{
+  "vault": "",
+  "parallel": 2,
+  "timeoutSeconds": 1200,
+  "agents": {
+    "studio": {
+      "bin": "my-agent-cli",
+      "args": ["--print"],
+      "passEnv": ["STUDIO_MODEL_TOKEN"]
+    }
+  },
+  "feishu": {
+    "enabled": false,
+    "users": [],
+    "chats": []
+  }
+}

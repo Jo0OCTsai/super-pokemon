@@ -1,0 +1,18 @@
+# super-pokemon · 先从这里开始
+
+请把解压后的文件夹放在打算长期保留的位置。可以先运行演示，也可以直接安装插件。
+
+1. **先体验**。双击「启动演示.command」。演示使用临时资料和模拟执行，不连接你的模型或飞书。右键桌宠选择「退出super-pokemon与后台」后会清理演示数据。
+2. **日常使用**。打开「super-pokemon.app」。点击「添加工作区」，用一个熟悉的目录试试「预览首个任务」。实际分发和智能分工会使用你选择的 Agent 与账号。
+3. **接入 dsh**。第一次先运行一次 DeepSeek Harness，然后用 ⌘Q 完全退出。双击「安装到 dsh Desktop.command」。安装后保留同目录的 `super-pokemon-dsh` 插件包。重新打开 dsh 输入 `/spm status` 和 `/spm open`。
+4. **值守**。关掉工作台窗口后仍在后台运行。点击菜单栏的闪电尾巴图标可以重新打开或退出。在「设置」中可选登录时启动、飞书长连接、个人 Obsidian 库和外观。
+
+此包供 Apple Silicon Mac 本机使用，采用临时签名，未经公证。应用需要 Node.js 24+，支持常见安装位置和兼容的 DeepSeek Harness 运行时。桌宠形象为原创，支持导入本地 PNG / GIF。
+
+独立应用里的 CLI 入口为 `super-pokemon.app/Contents/Resources/bin/sprout.mjs`。安装 Node 24 后，可在这个文件夹里运行以下命令。
+
+```sh
+node "./super-pokemon.app/Contents/Resources/bin/sprout.mjs" doctor
+```
+
+[使用手册](docs/guide.md)　[记忆设计](docs/memory.md)　[扩展与验证](docs/development.md)

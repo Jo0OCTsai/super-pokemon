@@ -1,0 +1,55 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { saveSpace } from './spaces.mjs'
+import { now } from './common.mjs'
+import { receive } from './events.mjs'
+import { proposeNote, reviewNote, syncVault } from './memory.mjs'
+import { submit, approve, claim, settle, feedback } from './jobs.mjs'
+
+// An actual temporary store, with the model and event stream replaced. Never contacts an account.
+export function seedDemo(store) {
+  store.demo = true
+  const api = join(store.home, 'sample', 'stream-api')
+  mkdirSync(api, { recursive: true })
+  writeFileSync(join(api, 'README.md'), '# 溪流 API\n\n用于移动端的内容服务，提供搜索、同步和健康检查。\n')
+  writeFileSync(join(api, 'AGENTS.md'), '# 开发约定\n\n提交前检查请求是否幂等，接口变更需附兼容性说明。\n')
+  saveSpace(store, { id: 'notes', label: '山野手册', kind: 'ssh', root: '/work/field-notes', target: 'studio',
+    agent: 'claude', keywords: '手册 文档 选题', summary: '团队的产品手册与发布记录', refs: ['README.md', 'docs/index.md'] })
+  saveSpace(store, { id: 'lab', label: '数据实验室', kind: 'docker', target: 'lab-dev', root: '/work',
+    agent: 'pi', keywords: '数据 分析', summary: '数据清洗和可视化实验', policy: 'vault' })
+  saveSpace(store, { id: 'stream', label: '溪流 API', root: api, agent: 'codex', personal: true,
+    keywords: '溪流 搜索 接口 缓存', summary: '移动端内容服务，负责搜索、同步与离线缓存' })
+  store.run("UPDATE spaces SET touched=? - CASE id WHEN 'stream' THEN 0 WHEN 'lab' THEN 1 ELSE 2 END",now())
+  const preference = proposeNote(store, { scope: 'personal', kind: 'memory', body: '汇报先说结论，再列验证命令和风险。' })
+  reviewNote(store, preference.id, 'save')
+  const detail = proposeNote(store, { scope: 'stream', kind: 'knowledge', body: '搜索接口的分页游标由服务端返回，客户端只负责透传。' })
+  reviewNote(store, detail.id, 'save')
+  for (const [space, prompt, output] of [
+    ['lab', '整理本周数据质量报告', '已按缺失率和异常值分类，建议优先处理来源字段。'],
+    ['stream', '检查搜索接口的缓存策略', '缓存命中时仍会校验权限，建议补充离线用例。\nSPROUT_NOTE {"kind":"knowledge","body":"接口缓存按用户分区，离线读取前仍需校验权限。"}'],
+  ]) {
+    const j = submit(store, { space, prompt })
+    approve(store, j.id)
+    claim(store)
+    settle(store, j.id, 'succeeded', output)
+    if (j.id === 1) feedback(store, j.id, 'useful')
+    const old = now() - (3 - j.id) * 1300_000
+    store.run('UPDATE jobs SET created=?,started=?,updated=? WHERE id=?', old - 80000, old - 60000, old, j.id)
+    store.run('UPDATE events SET created=?,seen=1 WHERE job=?', old, j.id)
+  }
+  receive(store, 'feishu', { key: 'demo-1', title: '飞书 · 新任务待确认', body: '整理发布手册，列出上线前的检查项',
+    task: { prompt: '整理发布手册，列出上线前的检查项' } })
+  submit(store, { origin: 'dsh', space: 'stream', prompt: '排查移动端搜索结果重复的问题，给出修复建议' })
+  store.run('UPDATE events SET created=created-180000 WHERE job=3')
+  store.run('UPDATE jobs SET created=created-180000 WHERE id=3')
+  store.service('dsh', '演示数据')
+  store.service('feishu', '演示数据')
+  syncVault(store)
+}
+export async function demoRunner(spec, { agent, signal }) {
+  await delay(3500, undefined, { signal })
+  return '演示任务已走完分发流程。\n\n本次选择 ' + agent + '，可在下方核对所用资料。演示模式未连接外部服务，也没有执行实际任务。' +
+    '\n\n你可以点击「有帮助」记录反馈，或去记忆库审核下面这条演示笔记。' +
+    '\nSPROUT_NOTE {"kind":"memory","body":"排查问题先保留最小复现步骤，再对照工作区规范列出验证项。"}'
+}

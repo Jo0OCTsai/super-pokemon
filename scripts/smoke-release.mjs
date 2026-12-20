@@ -1,0 +1,106 @@
+import { spawnSync, execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, realpathSync, writeFileSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { root, cli } from '../src/common.mjs'
+import { Store } from '../src/store.mjs'
+import { until } from '../test/fixture.mjs'
+
+const dir=realpathSync(mkdtempSync(join(tmpdir(),'sprout-release 中文 ')))
+const home=join(dir,'private')
+const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
+const dist=join(root,'dist')
+const env={HOME:dir,PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh'),
+  DSH_TELEMETRY_MODE:'DISABLED',SPROUT_HOME:home,TMPDIR:dir}
+const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
+const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
+try {
+  quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
+  quiet('tar',['-xzf',archive])
+  const pkg=join(dir,'package')
+  assert.match(quiet(process.execPath,[join(pkg,'bin/sprout.mjs'),'--help']),/spm start/)
+  assert.equal(readFileSync(join(pkg,'web/pikatail.png'),'base64'),readFileSync(join(root,'web/pikatail.png'),'base64'))
+  console.log('✓ 压缩包校验和、原始图标、独立解包与命令行加载')
+  if(existsSync(desktop)) {
+    const target=join(env.DSH_HOME,'profiles','desktop')
+    mkdirSync(target,{recursive:true})
+    const profile=join(target,'package.json')
+    const initial={name:'test-desktop',private:true,version:'0.0.0',dependencies:{}}
+    writeFileSync(profile,JSON.stringify(initial))
+    const dsh=(...args)=>quiet(desktop,['plugin','--profile','desktop',...args])
+    dsh('add','--ignore-scripts','--offline','file:'+archive)
+    assert.ok(JSON.parse(readFileSync(profile,'utf8')).dependencies[meta.name])
+    const installed=join(target,'node_modules',meta.name)
+    assert.equal(JSON.parse(readFileSync(join(installed,'package.json'),'utf8')).version,meta.version)
+    assert.match(quiet(process.execPath,[join(installed,'bin/sprout.mjs'),'--help']),/spm open/)
+    dsh('remove',meta.name)
+    assert.equal(JSON.parse(readFileSync(profile,'utf8')).dependencies?.[meta.name],undefined)
+    console.log('✓ Desktop 自带 CLI 在空白的临时 desktop 配置中成功安装和卸载插件')
+  }
+  if(process.platform==='darwin') {
+    quiet('/bin/zsh',['-n',join(dist,'安装到 dsh Desktop.command')])
+    quiet('/usr/bin/ditto',['-x','-k',join(dist,'super-pokemon-'+meta.version+'-macOS-'+process.arch+'.zip'),dir])
+    assert.ok(readFileSync(join(dir,meta.name+'-'+meta.version+'.tgz')).equals(readFileSync(archive)))
+    for(const file of ['开始使用.md','docs/product.md','docs/architecture.md','docs/guide.md','docs/memory.md','docs/development.md','安装到 dsh Desktop.command','启动演示.command']) {
+      assert.ok(existsSync(join(dir,file)))
+      if(file.endsWith('.command')) quiet('/bin/zsh',['-n',join(dir,file)])
+    }
+    const bundle=join(dir,'super-pokemon.app')
+    quiet('/usr/bin/codesign',['--verify','--strict',bundle])
+    const exe=join(bundle,'Contents/MacOS/Sprout')
+    const uiOptions={env:{...env,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',CFFIXED_USER_HOME:dir},
+      cwd:dir,stdio:'ignore',timeout:18000}
+    if(existsSync(desktop)) {
+      const installer=spawnSync(join(dir,'安装到 dsh Desktop.command'),[],{...uiOptions,stdio:'pipe',encoding:'utf8',timeout:50000})
+      const pkg=join(env.DSH_HOME,'profiles/desktop/package.json')
+      const installed=()=>JSON.parse(readFileSync(pkg,'utf8')).dependencies?.[meta.name]
+      if(installer.status===0) {
+        assert.ok(installed())
+        quiet(desktop,['plugin','--profile','desktop','remove',meta.name])
+        console.log('✓ 双击安装脚本在隔离配置下完成安装')
+      } else {
+        assert.match(installer.stderr,/完全退出/,installer.stderr)
+        assert.equal(installed(),undefined)
+        console.log('✓ 安装脚本检测到使用中的 Desktop，未触碰任何配置')
+      }
+    }
+    assert.equal(spawnSync(join(dir,'启动演示.command'),[],uiOptions).status,0)
+    const demoHome=await until(()=>{
+      const folder=readdirSync(dir).find(name=>name.startsWith('sprout-demo-'))
+      if (folder && existsSync(join(dir,folder,'state.sqlite'))) return join(dir,folder)
+    },15000)
+    const demo=new Store(demoHome)
+    try {
+      await until(()=>demo.services().desktop?.state==='已就绪',15000)
+      assert.equal(demo.services().feishu?.state,'演示数据')
+      assert.equal(demo.spaces().length,3)
+    } finally {
+      if (demo.services().daemon?.owner) demo.set('stopRequested',demo.services().daemon.owner)
+      demo.close()
+      await until(()=>!existsSync(demoHome),8000)
+    }
+    assert.equal(existsSync(join(home,'state.sqlite')),false)
+    console.log('✓ 演示脚本在独立临时资料库运行，退出后清理完毕')
+    const store=new Store(home)
+    try {
+      const launch=()=>spawnSync(exe,[],uiOptions)
+      assert.equal(launch().status,0)
+      await until(()=>store.services().desktop?.state==='已就绪',15000)
+      const first=store.services().daemon.owner
+      assert.ok(first)
+      assert.equal(launch().status,0)
+      await until(()=>store.get('openRequested',0)>0,10000)
+      assert.equal(store.services().daemon.owner,first)
+      console.log('✓ ZIP 内应用签名、精简 PATH 下的启动、双窗口就绪、重复启动只有一个值守进程')
+    } finally {
+      if(store.services().daemon?.owner) {
+        quiet(process.execPath,[cli,'stop'])
+        await until(()=>store.services().daemon?.state==='已停止',8000)
+      }
+      store.close()
+    }
+    console.log('✓ 独立应用收到退出请求后停止，未改动登录项')
+  }
+} finally { rmSync(dir,{recursive:true,force:true}) }

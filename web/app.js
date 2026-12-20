@@ -1,0 +1,822 @@
+'use strict'
+const $ = selector => document.querySelector(selector)
+const $$ = selector => [...document.querySelectorAll(selector)]
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]))
+const val = id => $('#'+id)?.value ?? ''
+const checked = id => !!$('#'+id)?.checked
+const agentLabel = id => ({__proto__:null,codex:'Codex', claude:'Claude Code', dsh:'dsh', pi:'pi', zcode:'ZCode', qoder:'Qoder'})[id] || id || '待选择'
+const sourceLabel = id => ({ __proto__:null,planner:'智能分工', feishu:'飞书', dsh:'dsh', manual:'工作台', system:'值守', agent:'Agent' })[id] || id
+const kindLabel = kind => ({ local:'本地', ssh:'SSH', docker:'Docker' })[kind]
+const action = (cmd, text, cls='ghost', ic='', extra='') =>
+  `<button type="button" data-action="${cmd}" class="${cls}" ${extra}>${ic ? icon(ic,16) : ''}${text}</button>`
+const square = (cmd, ic, title, cls = '') => action(cmd, '', 'square ' + cls, ic, `title="${esc(title)}" aria-label="${esc(title)}"`)
+const chip = (text, tone = '') => `<span class="chip ${tone}">${esc(text)}</span>`
+const round = (ic, tone = '') => `<span class="round ${tone}">${icon(ic,19)}</span>`
+const options = (list, current) => list.map(([id, name]) =>
+  `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(name)}</option>`).join('')
+const group = (...items) => `<div class="group">${items.join('')}</div>`
+const field = (label,id,text='',placeholder='',extra='') => `<label>${esc(label)}<input autocomplete="off" id="${id}" value="${esc(text)}" placeholder="${esc(placeholder)}" ${extra}></label>`
+const select = (label,id,list,current) => `<label>${esc(label)}<select id="${id}">${options(list,current)}</select></label>`
+const area = (label,id,text='',placeholder='',limit=6000) => `<label>${esc(label)}<textarea id="${id}" maxlength="${limit}" placeholder="${esc(placeholder)}">${esc(text)}</textarea></label>`
+const notice = (html, ic='leaf', tone='') => `<div class="notice ${tone}">${icon(ic,16)}<span>${html}</span></div>`
+const hint = text => `<small>${esc(text)}</small>`
+const query = (placeholder,text='') => `<label class="query">${icon('search',15)}<input type="search" id="search" autocomplete="off" value="${esc(text)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></label>`
+const toggle = (cmd, label, desc, on) => `<div class="row"><div class="grow"><h3>${esc(label)}</h3>${hint(desc)}</div><button class="toggle ${on?'on':''}" data-action="${esc(cmd)}" role="switch" aria-label="${esc(label)}" aria-checked="${on}"><i></i></button></div>`
+const modal = $('#sheet')
+let state, frames, page='home', category='all', focusSpace='', search='', noteScope='', noteStatus='pending', onlyUnread=false
+let seq = 0, currentSheet, toastTimer, composing=false, revision=0, viewKey='', draft=null
+let happyUntil=0, moodTimer
+const pending = new Map()
+const tabs = {home:'工作台', inbox:'消息', plans:'智能分工', spaces:'工作区', notes:'记忆库', settings:'设置'}
+const space = id => state.spaces.find(s => s.id === id)
+const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
+const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + kindLabel(s.kind)])
+const showPath = s => state.demo && s.root.startsWith(state.home+'/sample/') ? s.root.replace(state.home+'/sample/','~/super-pokemon示例/') : (s.target?s.target+' → ':'')+s.root
+const noteScopes = () => [['personal','个人'], ...spaceOptions()]
+const modes = { plan:'分析模式', work:'允许工作区改动' }
+const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key, agentLabel(key) + (info.custom ? ' · 自定义' : s?.kind === 'local' && !info.path ? ' · 未检测到' : '')])
+const quiet = () => state.quiet > Date.now()
+const sprite = (mood='idle') => `<div class="sprite" data-pose="${mood}"></div>`
+const formatTime = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+function relative(t) {
+  const seconds = Math.floor((Date.now() - t) / 1000)
+  if(seconds < 60) return '刚刚'
+  if(seconds < 3600) return Math.floor(seconds/60)+' 分钟前'
+  if(seconds < 86400) return Math.floor(seconds/3600)+' 小时前'
+  return new Date(t).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})
+}
+function rpc(action,data={}) {
+  return new Promise((resolve,reject) => {
+    const id = String(++seq)
+    const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) }, action === 'choose' ? 300000 : 20000)
+    pending.set(id,{resolve,reject,wait})
+    window.webkit.messageHandlers.sprout.postMessage({ id,action,data })
+  })
+}
+function toast(message,error=false) {
+  if (modal.open && error) {
+    $('#inline-error').textContent = message
+    $('#inline-error').classList.add('on')
+    return
+  }
+  const el = $('#toast')
+  el.textContent = message
+  el.className = 'on' + (error?' bad':'')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => el.className='', 2800)
+}
+function drawArt(root=document) {
+  root.querySelectorAll('.sprite').forEach(el => {
+    const name=el.dataset.skin || state.skin
+    SproutArt.avatar(el, name, el.dataset.pose || 'idle', name === state.skin ? frames : null, state.reduced || !!el.dataset.skin)
+  })
+  const picture = root.querySelector('.hero canvas.view')
+  if(picture) SproutWorld(picture, state.skin)
+}
+window.receive = message => {
+  if(message.type === 'reply') {
+    const call = pending.get(message.id)
+    if (!call) return
+    clearTimeout(call.wait)
+    pending.delete(message.id)
+    if(message.error) call.reject(new Error(message.error))
+    else call.resolve(message.value)
+  } else if(message.type === 'skin') {
+    frames = message.images
+    if(state) drawArt()
+  } else if(message.type === 'state') {
+    const before = state
+    state = message.state
+    const key = JSON.stringify({...state, now:undefined,services:Object.entries(state.services).map(([k,s])=>[k,s.state]),
+      quietNow:quiet(), minute:Math.floor(Date.now()/60000)})
+    if(viewKey !== key) {
+      viewKey = key
+      render()
+      if (modal.open && currentSheet?.kind === 'plan') {
+        const item=state.plans.find(p=>p.id===currentSheet.id)
+        const prior=before?.plans.find(p=>p.id===currentSheet.id)
+        if(item && (prior?.status!==item.status || item.status==='ready' && before?.jobs.some(j=>j.status!==state.jobs.find(i=>j.id===i.id)?.status))) showPlan(item.id).catch(report)
+      }
+      if (modal.open && currentSheet?.kind === 'result') {
+        const item=state.jobs.find(j => j.id===currentSheet.id)
+        const prior=before?.jobs.find(j => j.id===currentSheet.id)
+        if (item && prior?.status !== item.status) showJob(item.id).catch(report)
+      }
+    }
+  } else if(message.type === 'latest' && !modal.open) {
+    const e = state.events.find(event=>!event.seen)
+    if(e) showEvent(e.id).catch(report)
+  }
+}
+function report(error) { toast(error.message || String(error),true) }
+function navRow(id,ic,label,n=0) {
+  return `<button class="nav-row ${page===id && !focusSpace?'selected':''}" data-action="page/${id}">${icon(ic,18)}${esc(label)}${n ? `<span class="nav-count">${n}</span>` : ''}</button>`
+}
+function renderRail() {
+  const oldScroll = $('.space-nav')?.scrollTop || 0
+  const spaces = state.spaces.map(s =>
+    `<button class="nav-row ${focusSpace===s.id?'selected':''}" data-action="focus/${s.id}" title="${esc(s.label)}">${icon(s.kind,16)}<span class="ell">${esc(s.label)}</span></button>`).join('')
+  const blocked = state.services.daemon?.state?.includes('异常')
+  $('#rail').innerHTML = `<div class="brand"><img src="pikatail.png" alt=""><div><h2>SuperAgent</h2><small>super-pokemon</small></div></div>
+    <nav class="nav">
+      ${navRow('home','home','工作台')}
+      ${navRow('inbox','inbox','消息',state.unread)}
+      ${navRow('plans','branch','智能分工',state.plans.filter(p=>['running','queued'].includes(p.status)).length)}
+      ${navRow('spaces','grid','工作区')}
+      ${navRow('notes','book','记忆库',state.counts.pending)}
+    </nav>
+    <div class="between space-heading"><span>我的工作区</span>${square('spaceNew','plus','添加工作区')}</div>
+    <div class="space-nav">${spaces || action('spaceNew','添加第一个工作区','nav-row','plus')}</div>
+    <div class="rail-foot">${navRow('settings','settings','设置')}
+      <div class="between live"><span class="group"><i class="dot ${blocked?'error':state.paused?'warm':''}"></i>${blocked?'配置异常':state.paused?'分发已暂停':'后台值守中'}</span>
+      ${square('paused',state.paused?'play':'pause',state.paused?'恢复分发':'暂停分发')}</div>
+    </div>`
+  $('.space-nav').scrollTop=oldScroll
+  const title = focusSpace ? labelOf(focusSpace) : tabs[page]
+  $('#top').innerHTML = `<div class="flex"><h1 class="ell">${esc(title)}</h1>
+    ${page==='home'&&!focusSpace ? `<small class="date">${new Date().toLocaleDateString('zh-CN',{month:'short',day:'numeric',weekday:'short'})}</small>` : ''}</div>
+    <div class="group">${state.demo?chip('演示模式'):''}
+    ${square('quiet','moon',quiet()?'恢复提醒':'免打扰 1 小时',quiet()?'active':'')}
+    ${action('page/inbox',icon('bell',17)+(state.unread?'<i class="dot warm"></i>':''),'square','','title="查看消息" aria-label="查看消息"')}</div>`
+}
+function render() {
+  if(!state) return
+  const selected = document.activeElement
+  const preserveSearch=selected?.id==='search', start=selected?.selectionStart, end=selected?.selectionEnd
+  if (composing && preserveSearch) return
+  const scroll = $('#main').scrollTop
+  renderRail()
+  $('#page').innerHTML = ({home:homePage,inbox:inboxPage,plans:plansPage,spaces:spacePage,notes:notesPage,settings:settingsPage})[page]()
+  drawArt($('#page'))
+  $('#main').scrollTop = scroll
+  if(preserveSearch && $('#search')) { $('#search').focus(); $('#search').setSelectionRange(start,end) }
+}
+function navigate(target,focus='') {
+  if(modal.open) dismiss()
+  page = target
+  focusSpace=focus
+  search=''
+  category='all'
+  onlyUnread=false
+  noteScope=''
+  noteStatus=state.counts.pending?'pending':'saved'
+  render()
+  $('#main').scrollTop=0
+}
+function empty(title,desc,button='') {
+  return `<div class="empty">${sprite('idle')}<h3>${esc(title)}</h3>${hint(desc)}${button}</div>`
+}
+function jobTheme(job) {
+  if(job.status==='succeeded' && !job.feedback) return ['done','sky','待验收']
+  if(job.feedback==='revise') return ['retry','warm','需改进']
+  return ({
+    proposed:['wait','warm','待确认'], queued:['wait','','排队中'], running:['busy','good',job.stop?'取消中':'执行中'],
+    failed:['error','bad','失败'], interrupted:['error','bad','已中断'], cancelled:['stop','','已取消'], succeeded:['done','good','已验收'],
+  })[job.status]
+}
+function statusChip(job) {
+  const [,tone,label]=jobTheme(job)
+  return chip(label,'status '+tone)
+}
+function jobRow(j) {
+  const [ic,tone]=jobTheme(j)
+  const s = space(j.space)
+  return `<button class="row job" data-action="job/${j.id}">
+    ${round(ic,tone)}
+    <div class="grow"><div class="ell title">${esc(j.prompt)}</div>
+      <div class="flex meta"><span class="ell">${icon(s?.kind || 'grid',13)}${esc(labelOf(j.space))}</span>
+      <span class="mid ell">${esc(agentLabel(j.agent))}</span>
+      <span class="mid ell">${esc(sourceLabel(j.origin))}</span></div>
+    </div>${statusChip(j)}<span class="stamp sub">${relative(j.updated)}</span>${icon('next',14)}</button>`
+}
+function filterTab(cmd,id,label,count,current) {
+  return action(cmd+'/'+id,esc(label)+(count?`<i>${count}</i>`:''),'tab '+(current===id?'active':''))
+}
+const matches = (...texts) => !search || texts.join(' ').toLowerCase().includes(search.trim().toLowerCase())
+function jobsPane() {
+  const jobs = state.jobs.filter(j => (!focusSpace || j.space === focusSpace) && matches(j.prompt,j.agent,j.id,labelOf(j.space)))
+  const filters = [
+    ['all','全部',()=>true],['proposed','待确认',j=>j.status==='proposed'],
+    ['live','执行中',j=>['running','queued'].includes(j.status)],
+    ['verify','待验收',j=>j.status==='succeeded'&&!j.feedback],
+    ['end','已结束',j=>!!j.feedback||['failed','interrupted','cancelled'].includes(j.status)],
+  ]
+  const list = jobs.filter(filters.find(row=>row[0]===category)[2])
+  const filter = filters.map(([id,name,pred])=>filterTab('filter',id,name,id==='all'||id==='end'?null:jobs.filter(pred).length,category)).join('')
+  return `<section><div class="filters"><div class="tabbar">${filter}</div>${query('搜索任务')}</div>
+    <div class="rows" id="jobs">${list.map(jobRow).join('') || empty('这里暂时没有任务',search?'换一个关键词试试。':'分发任务后，可以在这里查看进度和结果。')}</div></section>`
+}
+function directoryPrompt() {
+  const dir=state.directoryHint
+  if(!dir || dir.until<=Date.now()) return ''
+  return `<div class="panel between"><div class="group grow">${round('terminal','good')}
+    <div class="grow"><h3 class="ell">当前 dsh 目录 · ${esc(dir.label)}</h3>
+    <p class="ell sub selectable" title="${esc(dir.path)}">${esc(dir.path)}</p></div></div>
+    ${group(action('useHint','预览并添加','ghost','eye'),square('dismissHint','close','忽略这条建议'))}</div>`
+}
+function homePage() {
+  const s = space(focusSpace)
+  if (s) return `<div class="panel col"><div class="between"><span class="group">${icon(s.kind)}${kindLabel(s.kind)} · ${esc(agentLabel(s.agent))}${chip(modes[s.mode])}</span>
+    ${group(action('sources/'+s.id,'原文','ghost','search'),action('editSpace/'+s.id,'修改','ghost','edit'),action('newJob','新建任务','btn','plus'))}</div>
+    <p class="selectable">${esc(s.summary || s.root)}</p>${hint(s.refs.length+' 个文档引用 · '+(s.personal?'个人上下文已授权':'个人上下文关闭'))}</div>${jobsPane()}`
+  const counts=state.counts, todo=counts.proposed||0, busy=counts.running||0, dsh=state.sessions.length
+  const first=!state.spaces.length
+  const greeting=first?'欢迎使用 SuperAgent' : state.paused?'已暂停任务分发':todo?`有 ${todo} 个任务等你确认`:busy?`正在处理 ${busy} 个任务`:'SuperAgent 正在值守'
+  const subtitle=first?'添加工作区，预览第一项任务。':state.paused?'继续接收消息，恢复后再执行排队的任务。':
+    `${state.spaces.length} 个工作区　·　${busy} 项执行中 · ${counts.queued||0} 项排队 · ${dsh} 个 dsh 会话　·　${counts.pending?counts.pending+' 条记忆待审核':counts.saved+' 条已确认笔记'}`
+  const primary=first?action('spaceNew','添加工作区','btn','plus'):action('newJob','新建任务','btn','plus')
+  const secondary=first?action('newNote','记录偏好','ghost','leaf'):counts.pending?action('page/notes','审核记忆','ghost','book'):state.spaces.length>1?action('planNew','拆分目标','ghost','branch'):''
+  const hero=`<section class="hero"><canvas aria-hidden="true" class="view"></canvas>
+    <div class="hero-copy"><h1>${esc(greeting)}</h1><p>${esc(subtitle)}</p>${group(primary,secondary)}</div>
+    ${action('pet', sprite(Date.now()<happyUntil?'happy':state.mood),'hero-pet','','aria-label="和桌宠互动" title="摸摸我"')}</section>`
+  const setup=`<section class="panel steps"><h2>开始值守</h2>
+    <button class="row" data-action="spaceNew"><span class="round good">1</span><div class="grow"><h3>选择常用目录</h3>${hint('预览说明文件，确认名称、用途和默认 Agent。')}</div>${icon('next')}</button>
+    <button class="row" data-action="newNote"><span class="round">2</span><div class="grow"><h3>记下一个偏好</h3>${hint('例如希望报告里附上验证命令。由你决定在哪些工作区使用。')}</div>${icon('next')}</button>
+    <button class="row" data-action="page/settings"><span class="round">3</span><div class="grow"><h3>检查值守环境</h3>${hint('查看本机 Agent、飞书和记忆库的连接情况。')}</div>${icon('next')}</button></section>`
+  const attention=state.sessions.filter(item=>item.phase!=='busy').length
+  return hero + directoryPrompt() + (attention?notice(`有 ${attention} 个 dsh 会话需要你的回应，请回到原会话处理。`,'bell','warm'):'')+(first ? setup : jobsPane())
+}
+
+
+const planTheme = p => ({
+  queued:['wait','排队中',''],
+  running:['busy','正在拆分','good'],
+  ready:['branch',p.total && p.accepted===p.total?'全部验收':'待跟进',p.total && p.accepted===p.total?'good':'sky'],
+  cancelled:['stop','已取消',''],
+  failed:['error','拆分失败','bad'],
+})[p.status]
+function plansPage() {
+  const usable=state.spaces.length>0
+  const rows=state.plans.filter(p=>matches(p.goal,p.planner,p.id)).map(p=>{
+    const [ic,text,tone]=planTheme(p)
+    return `<button class="row" data-action="plan/${p.id}">
+      ${round(ic,tone)}<div class="grow"><div class="title ell">${esc(p.goal)}</div>
+      <div class="flex meta"><span>${esc(agentLabel(p.planner))}</span>
+        <span class="mid ell">${p.total?'已验收 '+p.accepted+' / '+p.total+' 步':esc(p.error||'生成分工建议')}</span></div></div>
+      ${chip(text,tone)}<span class="sub stamp">${relative(p.updated)}</span>${icon('next',14)}</button>`
+  }).join('')
+  return `<section class="panel between plan-info"><div class="group">${round('branch','good')}
+    <div class="grow"><h2>把一个目标分给多个工作区</h2>${hint('选择工作区后，Agent 会先写出每一步的任务和验收条件。由你逐项确认分发。')}</div></div>
+    ${usable?action('planNew','拆分目标','btn','plus'):action('spaceNew','添加工作区','btn','local')}</section>
+    <section class="col"><div class="between"><h2>最近的分工</h2>${query('搜索目标')}</div>
+    <div class="rows">${rows||empty(search?'没找到匹配的目标':'还没有分工',search?'换一个关键词试试。':'例如，协调接口改造、客户端适配和说明文档更新。')}</div></section>`
+}
+function planSheet(plan={}) {
+  if(!state.spaces.length) return showSpace()
+  const known=Object.entries(state.agents).filter(([,a])=>!a.custom)
+  const agents=known.map(([id,a])=>[id,agentLabel(id)+(a.path||state.demo?'':' · 未检测到')])
+  const choices=state.spaces.map(s=>`<label class="check-line row">
+    <input name="planSpace" type="checkbox" value="${s.id}" ${(plan.catalog?.some(c=>c.id===s.id)??(state.spaces.length===1))?'checked':''}>
+    <span class="grow"><span class="ell">${esc(s.label)} · #${s.id} · ${esc(agentLabel(s.agent))}</span>
+    <small class="plan-description">${esc([s.summary,s.keywords].filter(Boolean).join('　')||'尚未填写用途和关键词')}</small></span>${chip(kindLabel(s.kind))}</label>`).join('')
+  const warning=state.demo?'演示模式模拟分工，不调用外部程序。':
+    '将调用本机 Agent，可能产生模型费用。提供目标和选中工作区的名称、ID、类型、用途、关键词和 Agent 推荐。请检查其中是否包含私密内容。'
+  sheet('planDraft','拆分目标',area('希望完成什么？','goal',plan.goal,'描述目标、约束和验收标准，例如同步搜索 API 与客户端错误提示。',3000)+
+    select('负责规划的本机 Agent','planner',agents,plan.planner||known.find(([,a])=>a.path)?.[0])+
+    `<div class="col"><h3>允许参与的工作区</h3><div class="rows">${choices}</div></div>`+
+    notice(warning,'shield')+hint('不附加记忆正文、文件路径或历史结果。最多生成 6 个待确认任务。'),
+    action('dismiss','取消')+action('requestPlan','生成建议','btn','branch'))
+  $('#goal').focus()
+}
+async function savePlan() {
+  const planner=val('planner'), spaces=$$('input[name="planSpace"]:checked').map(el=>el.value)
+  if(!state.demo&&!state.agents[planner]?.path) throw new Error('请先安装或选择可用的本机 Agent')
+  await rpc('requestPlan',{goal:val('goal'),planner,spaces})
+  navigate('plans')
+  toast(state.paused?'已排队，恢复分发后开始拆分':'正在准备分工，完成后会提醒你')
+}
+async function showPlan(id) {
+  const p=await rpc('plan',{id})
+  const live=['running','queued'].includes(p.status)
+  const [ic,text,tone]=planTheme({...p,total:p.steps.length,accepted:p.steps.filter(j=>j.feedback==='useful').length})
+  const rows=p.steps.map(j=>`<div class="plan-step">
+    <div class="flex">${chip('第 '+j.position+' 步','good')}${hint((j.afterJob?'建议先验收 #'+j.afterJob+'　':'')+j.why)}</div>
+    ${jobRow(j)}</div>`).join('')
+  sheet('plan','分工 #'+p.id,group(chip(text,tone),chip(agentLabel(p.planner)),hint(formatTime(p.created)))+
+    `<p class="reading">${esc(p.goal)}</p>`+
+    (live?notice(p.stop?'正在取消…':'完成后会通知你，可以先关闭窗口。',ic):'')+
+    (p.error?notice(esc(p.error),ic,'warm'):'')+
+    (rows?notice('点击任务查看验收条件。请自行确认前置步骤，跨工作区需要的内容由你手动摘录。','branch')+rows:''),
+    (live?action('cancelPlan/'+id,'取消拆分','danger','',''+(p.stop?'disabled':'')):action('repeatPlan/'+id,'重新拆分','ghost push','retry'))+
+    action('dismiss','关闭','btn'),{id})
+}
+function planLink(job) {
+  const item=job.item
+  if(!item) return ''
+  const link=action('plan/'+item.plan,'分工 #'+item.plan+' · 第 '+item.position+' 步','link','branch')
+  const prior=item.afterJob
+  return `<div class="col">${link}${prior?notice('建议先验收任务 #'+prior+'。'+(item.priorFeedback==='useful'?'已验收，请手动摘录需要的结论。':'尚未验收。')+' 不自动附带前一步的结果。','branch',item.priorFeedback==='useful'?'':'warm')+
+    `<details data-prior="${prior}"><summary>查看前一步 · #${prior}</summary><div class="reading">正在读取…</div></details>`:''}</div>`
+}
+modal.addEventListener('toggle',async event=>{
+  const section=event.target, prior=Number(section.dataset.prior)
+  if(!section.open||!prior) return
+  try {
+    const j=await rpc('job',{id:prior})
+    section.querySelector('.reading').textContent=j.prompt+'\n\n'+(j.result||j.error||'尚无结果')
+  } catch(e) {report(e)}
+},true)
+
+function inboxPage() {
+  const list = state.events.filter(e => (!onlyUnread || !e.seen) && matches(e.title,e.body,e.source))
+  const rows=list.map(e=> {
+    const [ic,tone] = ({proposal:['inbox','warm'], attention:['bell','warm'], error:['error','bad'],
+      success:['done','good'],note:['book','violet'],message:['mail','sky']})[e.kind] || ['bell','']
+    return `<button class="row" data-action="event/${e.id}">${round(ic,tone)}<div class="grow">
+      <div class="title ell">${e.seen?'':'<i class="dot"></i>　'}${esc(e.title)}</div>
+      <div class="sub ell">${esc(e.body||sourceLabel(e.source))}</div>
+    </div>${chip(sourceLabel(e.source))}<span class="sub stamp">${relative(e.created)}</span>${icon('next',14)}</button>`
+  }).join('')
+  return `<div class="between"><div class="tabbar">${filterTab('inbox','all','全部',null,onlyUnread?'':'all')}${filterTab('inbox','new','未读',state.unread,onlyUnread?'new':'')}</div>
+    ${group(query('搜索消息'),action('readAll','全部已读','ghost','done'))}</div>
+    <div class="rows">${rows || empty('没有新消息','dsh 会话提醒和白名单内的飞书消息会出现在这里。')}</div>`
+}
+function spacePage() {
+  const rows = state.spaces.map(s=>{
+    const total=state.jobs.filter(j=>j.space===s.id).length
+    return `<section class="workspace">
+      <div class="flex">${round(s.kind)}<div class="grow"><h3 class="ell">${esc(s.label)}</h3><small>#${s.id} · ${kindLabel(s.kind)}</small></div>
+        ${square('sources/'+s.id,'search','检索原文')}${square('editSpace/'+s.id,'edit','修改工作区')}</div>
+      <div class="grow col"><p class="text">${esc(s.summary || '未填写工作区介绍')}</p>
+        <p class="path">${esc(showPath(s))}</p></div>
+      <div class="tags">${chip(agentLabel(s.agent))}${chip(modes[s.mode],s.mode==='work'?'warm':'')}
+        ${chip(s.policy==='vault'?'仅笔记库':s.refs.length+' 个引用')}${s.personal?chip('个人上下文','sky'):''}</div>
+      <div class="between space-card-actions">${action('focus/'+s.id,'查看任务 ('+total+')','link','arrow')}${total?action('newJob/'+s.id,'新建任务','small-btn','plus'):action('starter/'+s.id,'起步引导','small-btn','leaf')}</div>
+    </section>`
+  }).join('')
+  return `<div class="between">${hint('每个工作区独立管理任务、资料和默认 Agent。')}${action('spaceNew','添加工作区','btn','plus')}</div>
+    ${rows?`<div class="grid">${rows}</div>`:empty('添加你的第一个工作区','支持本地目录、SSH 和 Docker。',action('spaceNew','选择目录','ghost','local'))}`
+}
+
+async function auditSheet() {
+  const a=await rpc('audit',{scope:noteScope})
+  const list=a.findings.map(n=>`<button class="row" data-action="${n.id?'note/'+n.id:'editSpace/'+n.scope}">${round(n.kind==='edited'?'edit':n.kind==='reference'?'document':'book',n.kind==='missing'||n.kind==='reference'?'warm':'')}
+    <div class="grow"><div class="ell title">${esc(labelOf(n.scope))} · ${esc(n.ref)}</div>${hint(n.text)}</div>${icon('next',15)}</button>`).join('')
+  sheet('audit','检查资料 · '+(noteScope?labelOf(noteScope):'全部范围'),
+    notice('已检查 '+a.notes+' 条已确认笔记、'+a.checked+' 个本地引用。'+(a.deferred?a.deferred+' 个远端引用留待目标 Agent 核对。':'')+'未修改文件。','shield')+
+    (list?`<div class="rows">${list}</div>`:empty('未发现需要核对的条目','本次检查了文件可读性、正文变化、重复和长期未引用的笔记。')),
+    action('vault','打开记忆库','ghost push','local')+action('dismiss','完成','btn'))
+}
+
+function sourceDesk(scope='@atlas',query='') {
+  sheet('sources','索引与原文',`<div class="source-search">${select('检索范围','lookupScope',[['@atlas','个人 · 工作区索引'],...noteScopes()],scope)}
+    ${field('关键词','lookupText',query,'留空可预览')}${action('lookup','检索','btn','search')}</div>
+    <div id="sourceResults" class="col"></div>`,action('vault','打开记忆库','ghost push','local')+action('dismiss','完成','btn'))
+  refreshSources().catch(report)
+  $('#lookupText').focus()
+}
+async function refreshSources() {
+  const scope=val('lookupScope'),query=val('lookupText'),container=$('#sourceResults')
+  const cards=scope==='@atlas'
+  const rows=await rpc(cards?'atlas':'recall',{scope,query})
+  if(container!==$('#sourceResults')||scope!==val('lookupScope')||query!==val('lookupText')) return
+  const help=cards?'索引只展示概况、任务状态和引用路径。选定工作区后可检索其中的原文。':
+    scope==='personal'?'只检索个人笔记。工作区简介和任务请查「工作区索引」。':
+    '只检索此工作区的记忆、知识及本地文档。远端文件路径会交给目标 Agent 核对。'
+  let html=notice(help,'book')
+  if(cards) html+=rows.map(s=>`<section class="panel col"><div class="between">
+    <div class="grow"><h3 class="ell">${esc(s.label)}</h3>${hint('#'+s.id+' · '+kindLabel(s.kind)+' · '+s.totals.active+' 项待处理')}</div>
+    ${action('sources/'+s.id,'检索原文','small-btn','search')}</div>
+    <p class="reading">${esc(s.summary||'未填写介绍')}</p>
+    <div class="summary-grid tint"><b>概览</b><span class="path">${esc(s.overview)}</span>
+    <b>原始资料</b><span class="path">${esc(s.refs.join('、')||'笔记库')}</span>
+    <b>取用指引</b><code>${esc(s.lookup)}</code></div>
+    ${s.recent.length?`<details><summary>近期任务 · 已认可 ${s.totals.useful} / ${s.totals.total}</summary>${
+        s.recent.map(j=>`<button class="row" data-action="job/${j.id}"><span class="grow ell">#${j.id}　${esc(j.title||'未确认任务')}</span>${statusChip(j)}</button>`).join('')
+    }</details>`:''}</section>`).join('')
+  else html+=rows.map(n=>`<section class="tint col">
+    <div class="group">${chip(({memory:'记忆',knowledge:'知识',reference:'文档'})[n.kind],'good')}
+    <span class="path">${esc(n.ref)}</span></div><p class="reading">${esc(n.text)}</p></section>`).join('')
+  if(!rows.length) html+=empty('这里没有匹配资料','试试其他关键词，或先添加工作区和笔记。')
+  container.innerHTML=html
+  drawArt(container)
+}
+function starterPrompt(s) {
+  const task=s.policy==='hybrid'?'从项目说明和已登记的文档中梳理用途、关键入口、验证方法和风险。':
+    '根据当前目录和工作区笔记，整理现有资料的用途、主要交付物和下一步。'
+  return '本次只做只读梳理。'+task+'为每条结论附一个可核对的文件路径，缺少依据的请标明。最后给出一个可以独立验收的小任务。不要修改文件或调用外部服务。'
+}
+function quickStart(s) {
+  const refs=s.policy==='hybrid'?s.refs:[]
+  sheet('starter',s.label+' · 开始使用',`<div class="group">${round(s.kind,'good')}<div class="grow"><h3>${esc(s.label)}</h3>
+    ${hint(kindLabel(s.kind)+' · '+agentLabel(s.agent)+' · '+modes[s.mode])}</div>${chip('已登记','good')}</div>
+    <div class="tint col"><p class="reading">${esc(s.summary||'可以在工作区设置里补充职责和目标。')}</p>
+    ${hint((s.personal?'已授权个人资料':'个人资料关闭')+' · '+(refs.length?refs.length+' 条工作区引用':'仅工作区笔记'))}
+    <div class="tags">${refs.map(ref=>chip(ref)).join('')}</div></div>
+    <div class="between">${hint('预览在本机完成，不会发起模型调用。')}${action('sources/'+s.id,'检索原文','link','search')}</div>
+    <div class="sep"></div><h3>建议的第一个任务</h3><p class="reading">${esc(starterPrompt(s))}</p>
+    ${notice('下一步会显示任务、目标和引用摘录。确认分发后才会调用 Agent。','shield')}`,
+    action('dismiss','稍后再说','ghost push')+action('startNote/'+s.id,'记个偏好','ghost','leaf')+action('starterJob/'+s.id,'预览首个任务','btn','eye'))
+}
+
+function notesPage() {
+  const list=state.notes.filter(n=>n.status===noteStatus && (!noteScope||n.scope===noteScope) && matches(n.body,n.origin,labelOf(n.scope)))
+  const rows=list.map(n=>`<article class="note ${n.status==='pending'?'new':''}">
+    <div class="between"><div class="group">${chip(n.kind==='memory'?'记忆':'知识',n.kind==='memory'?'good':'sky')}
+      <span class="text ell">${esc(labelOf(n.scope))}</span></div>${hint(relative(n.updated))}</div>
+    <p class="grow note-body">${esc(n.missing?'原笔记已移除或为空，不参与检索。':n.body)}</p>
+    <div class="between space-card-actions">
+      ${n.job?action('job/'+n.job,'任务 #'+n.job+' · '+esc(agentLabel(n.origin)),'link'):hint(sourceLabel(n.origin))}
+      ${n.status==='pending'?action('note/'+n.id,'审核','small-btn','check'):group(hint('引用 '+n.hits+' 次'),square('note/'+n.id,'next','查看笔记'))}
+    </div>
+  </article>`).join('')
+  return `<div class="between wrap"><div class="inline-stats"><span><strong>${state.counts.saved}</strong>已确认</span><span><strong>${state.counts.hits}</strong>次引用</span><span><strong>${state.counts.useful}</strong>次认可</span></div>
+    ${group(action('audit','检查资料','ghost','shield'),action('sources','索引与原文','ghost','search'),action('newNote','记一笔','btn','plus'))}</div>
+    <div>${notice('个人偏好由工作区单独授权使用。候选经过审核才会写入 Markdown，源文件的修改在下次检索时生效。','shield')}</div>
+    <div><div class="filters"><div class="tabbar">${filterTab('notes','pending','待审核',state.counts.pending,noteStatus)}${filterTab('notes','saved','已确认',null,noteStatus)}</div>
+      <div class="scopebar"><select id="noteScope" aria-label="笔记范围">${options([['','全部范围'],...noteScopes()],noteScope)}</select>${query('搜索笔记')}</div></div>
+      ${rows?`<div class="grid">${rows}</div>`:empty('没有匹配的笔记',noteStatus==='pending'?'Agent 在结果中提取的经验会先送到这里。':'可以从一条做事偏好开始。',action('newNote','记一笔','ghost','plus'))}
+    </div>`
+}
+function settingsPage() {
+  const skinCards=state.skins.map((s,i)=>`<button class="skin ${s===state.skin?'active':''}" data-action="skin/${i}">${
+    i<4||s===state.skin ? `<div class="sprite" data-skin="${esc(s)}"></div>` : icon('leaf',42)}<span>${esc(s)}</span></button>`).join('')
+  const env=Object.entries(state.agents).map(([id,item])=>`<div class="card" title="${esc(item.path||'')}"><div class="group"><i class="dot ${item.path?'':'off'}"></i>${esc(agentLabel(id))}</div>
+    ${hint(item.path?item.custom?'自定义程序':'找到程序':'未找到程序')}</div>`).join('')
+  const status=(key, fallback)=>state.services[key]?.state || fallback
+  return `<section class="panel col"><div class="between"><h2>${esc(state.nickname)}的外观</h2>${group(action('rename','改名','small-btn','edit'),action('importSkin','导入外观','small-btn','plus'))}</div>
+    <div class="avatar-list">${skinCards}</div>${hint('可导入单张 PNG、GIF 或含 idle.png / idle.gif 的外观文件夹。点击互动，拖动换位置，双击打开工作台。')}
+    <div>${toggle('hidden','显示桌宠','隐藏后仍能从菜单栏的闪电尾巴图标打开工作台。',!state.hidden)}
+      ${toggle('skinCycle','按时间切换形象','早上 6 点换青柚，下午 2 点换杏仁，晚上 8 点换星莓。手动选定后停止轮换。',state.skinCycle)}
+      ${toggle('compact','小号桌宠','缩小桌面上的浮窗。',state.compact)}
+      ${toggle('reduced','减少动态效果','停止内置形象的循环动画。',state.reduced)}</div></section>
+    <section class="panel col"><h2>值守和通知</h2>
+      <div>${state.login?.conflict?notice('检测到同名登录项，由其他配置管理。','shield','warm'):
+        state.login?.supported?toggle('login','登录时启动',state.login.headless?'已启用无界面值守。':'下次登录这台 Mac 时启动super-pokemon。关闭工作台窗口后仍继续值守。',state.login.enabled):
+        notice('演示模式不会更改登录项。','shield')}
+        ${toggle('paused','允许分发','暂停时保留排队任务，进行中的任务继续执行。',!state.paused)}
+        ${toggle('quiet','免打扰 1 小时',quiet()?'将在 '+formatTime(state.quiet)+' 恢复提醒。':'关闭气泡提醒，消息仍会写入收件箱。',quiet())}
+        <div class="row"><div class="grow"><h3>dsh 会话</h3>${hint(status('dsh','等待插件事件 · 在 dsh 中输入 /spm status'))}</div>${action('dshHelp','查看用法','small-btn','terminal')}</div>
+        <div class="row"><div class="grow"><h3>飞书消息</h3>${hint(status('feishu','未启用'))}</div>${action('feishuEdit','配置','small-btn','settings')}</div></div>
+    </section>
+    <section class="panel col"><div class="between"><h2>本机 Agent</h2>${action('showConfig','显示配置文件','small-btn','local')}</div>
+    <div class="env">${env}</div>${hint('仅检测本机可执行程序。登录状态、模型额度及远端环境以目标机为准。')}</section>
+    <section class="panel col"><div class="between"><h2>记忆库</h2>${action('vault','打开目录','small-btn','local')}</div>
+    <div class="path text">${esc(state.vault)}</div>${hint(status('vault','准备同步'))}
+    <div class="group">${action('moveVault','选择 Obsidian 库','ghost','book')}${action('sync','刷新索引','ghost','retry')}</div>
+    ${hint('迁移会复制工作笔记并保留原库。请选择尚无同名文件夹的库。')}</section>`
+}
+function sheet(kind,title,body,footer,info={}) {
+  currentSheet={kind,...info}
+  modal.innerHTML=`<div class="head between"><h2 class="ell" id="sheetTitle">${esc(title)}</h2>${square('dismiss','close','关闭','close-btn')}</div>
+    <div class="content col">${body}</div><div id="inline-error" role="alert"></div>${footer?`<div class="foot flex">${footer}</div>`:''}`
+  modal.setAttribute('aria-labelledby','sheetTitle')
+  if(!modal.open) modal.showModal()
+  drawArt(modal)
+  $('.content').scrollTop=0
+}
+function dismiss() { modal.close(); currentSheet=null; draft=null; revision++ }
+function showSpace(id='', suggested={}) {
+  const s=space(id) || {}
+  const kind = suggested.kind || s.kind || 'local', local=kind==='local'
+  const placeholder = kind==='ssh'?'例如 dev-box 或 me@server':'例如 lab-dev'
+  const immutable = id?'disabled':''
+  const body = `<div class="cols">${select('位置','kind',[['local','本地目录'],['ssh','SSH 远程'],['docker','Docker 容器']],kind)}
+    ${local?`<div class="col">${hint(id?'此位置已绑定工作区':'冷启动只预览常用说明文件。')}${id?'':action('chooseSpace','选择目录','ghost','local')}</div>`:field(kind==='ssh'?'SSH 别名':'容器名称','target',s.target,placeholder,immutable)}</div>
+    ${field(local?'本地绝对路径':'目标环境中的绝对路径','root',s.root||suggested.root,local?'/Users/me/work':'/work/app',immutable)}
+    ${local&&!id?`<div class="between">${hint('可以手动输入路径，再识别文档。')}${action('inspect','重新识别','link','retry')}</div>`:''}
+    <div class="cols">${field('工作区 ID','spaceId',id||suggested.id,'例如 stream，登记后固定',immutable)}${field('显示名称','label',s.label||suggested.label,'工作区名称','maxlength="64"')}</div>
+    ${area('用途和当前目标','summary',s.summary||suggested.summary,'帮助推荐任务去向，例如负责客户端搜索和离线同步。',800)}
+    ${field('路由关键词','keywords',s.keywords,'用逗号分隔，如搜索、离线、客户端')}
+    <div class="cols">${select('默认 Agent','agent',agentOptions({kind}),s.agent||'codex')}${select('权限偏好','mode',Object.entries(modes),s.mode||'plan')}</div>
+    ${select('工作区资料','policy',[['hybrid','笔记库 + 引用工作区文档'],['vault','仅使用独立笔记库']],s.policy||suggested.policy||'hybrid')}
+    <div id="refBox">${area('相对文档路径，每行一个','refs',(s.refs||suggested.refs||['AGENTS.md','README.md']).join('\n'),'README.md',4000)}
+    ${hint(local?'只读指定的文本文档，不会自动修改仓库。':'会把路径交给目标 Agent 核对，不自动下载远程文件。')}</div>
+    <label class="check-line"><input type="checkbox" id="personal" ${s.personal?'checked':''}>允许此工作区的 Agent 使用个人记忆和知识</label>
+    ${notice('选择分析模式时使用各 Agent 支持的限制选项。允许改动前请确认目标可信。自定义程序的权限由其自身决定。','shield')}`
+  sheet('space',id?'编辑工作区':'添加工作区',body,action('dismiss','取消')+action('saveSpace',id?'保存修改':'添加工作区','btn'),{id})
+  $('#kind').disabled=!!id
+  $('#refBox').hidden=val('policy')==='vault'
+}
+async function inspect(path) {
+  if(!path) return
+  const info=await rpc('inspect',{path})
+  $('#root').value=info.root
+  $('#label').value=info.label
+  $('#spaceId').value=info.label.toLowerCase().replace(/[^a-z0-9_-]+/gu,'-').replace(/^[^a-z]+/u,'').slice(0,40)||'space-'+(state.spaces.length+1)
+  $('#summary').value=info.summary
+  $('#policy').value=info.policy
+  $('#refs').value=info.refs.join('\n')
+  $('#refBox').hidden=info.policy==='vault'
+  $('#keywords').focus()
+}
+async function saveWorkspace() {
+  const values=Object.fromEntries(['root','label','kind','target','agent','summary','mode','policy','keywords'].map(k=>[k,val(k).trim()]))
+  values.refs=val('refs').split('\n').map(s=>s.trim()).filter(Boolean)
+  values.id=val('spaceId').trim()
+  values.personal=checked('personal')
+  const edit=!!currentSheet?.id
+  const item=await rpc('space',{space:values,edit})
+  dismiss()
+  navigate('spaces')
+  if(!edit) quickStart(item)
+  else toast(item.label+' 已保存，工作区资料已关联')
+}
+
+function scopeSummary(s,agent,info=state.agents[agent]) {
+  if (!s) return notice('输入任务内容，或从下方选择一个工作区。','branch')
+  const text=`<b>${esc(s.label)} · ${esc(agentLabel(agent))} · ${modes[s.mode]}</b>
+    <small class="path">${esc(showPath(s))}</small>
+    <small>${s.personal?'将按相关性附带个人资料':'不附带个人资料'} · ${s.policy==='hybrid'?s.refs.length+' 条工作区引用':'仅工作区笔记'}</small>`
+  const extra=[]
+  if(info?.custom) extra.push('自定义程序自行决定权限。')
+  if(info?.argv) extra.push('ZCode 的任务和上下文会短暂出现在目标机的进程参数中。')
+  if(s.mode==='work') extra.push('允许目标 Agent 尝试修改工作区。')
+  if(s.kind!=='local') extra.push('内容将交给目标环境，取消后需检查远端实际状态。')
+  if(!state.demo && s.kind==='local' && !info?.path) extra.push('本机未找到该程序，请先安装或更换 Agent。')
+  return notice(text,'shield')+(extra.length ? notice(esc(extra.join(' ')),'error','warm'):'')
+}
+function contextPreview(payload) {
+  const rows=payload.items.map(source=>`<div class="tint"><div class="group">${chip(source.scope==='personal'?'个人':'工作区')}<span class="path sub">${esc(source.ref)}</span></div>
+    <p class="reading">${esc(source.text)}</p></div>`).join('')
+  return `<details><summary>将引用的资料 · ${payload.items.length} 条摘录</summary>
+    <div class="col">${payload.overview ? `<p class="reading">${esc(payload.overview)}</p>`:''}
+      ${payload.references?.length?hint('原文路径　'+payload.references.join('、')):''}
+      ${rows||hint('尚无匹配摘录。')}${hint('以执行时的文件为准，文档只作为参考。')}</div></details>`
+}
+let updateTimer
+async function updateDraft(recommend) {
+  if(currentSheet?.kind!=='draft') return
+  $('#sendNow').disabled=true
+  draft.stamp=null
+  const tick=++revision, prompt=val('prompt')
+  if(recommend && !draft.fixed && prompt.trim()) {
+    const result=await rpc('suggest',{prompt})
+    if(tick!==revision||currentSheet?.kind!=='draft') return
+    $('#space').value=result.space||''
+    $('#agent').innerHTML=options(agentOptions(space(result.space)),result.agent)
+    $('#route').textContent=result.space ? result.reason + ' · 匹配分 ' + result.score + ' · 领先 ' + result.margin + ' 分' : result.reason
+  }
+  const s=space(val('space')), agent=val('agent')
+  $('#scopeSummary').innerHTML=scopeSummary(s,agent)
+  $('#preview').innerHTML=''
+  if(s){
+    const payload=await rpc('context',{space:s.id,agent,prompt})
+    if(tick===revision&&currentSheet?.kind==='draft') {
+      draft.stamp=payload.stamp
+      $('#scopeSummary').innerHTML=scopeSummary(payload.space,agent,payload.agentInfo)
+      $('#preview').innerHTML=contextPreview(payload)
+      $('#sendNow').disabled=!prompt.trim()||(!state.demo&&s.kind==='local'&&!payload.agentInfo?.path)
+    }
+  }
+}
+function jobDraft(job={},target='') {
+  const selected=target||job.space||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
+  const s=space(selected)
+  draft={...job,fixed:!!selected}
+  const prompt=area('任务内容','prompt',job.prompt,'描述要完成的事、交付物和验收标准…')
+  const details=job.id?group(chip(sourceLabel(job.origin)),hint('任务 #'+job.id+(job.parent?' · 重试 #'+job.parent:''))):''
+  sheet('draft',job.id?'确认任务':'新建任务',`${details}${planLink(job)}${prompt}
+    <div class="cols">${select('工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select('执行 Agent','agent',agentOptions(s),job.agent||s?.agent)}</div>
+    <div class="between"><small id="route">${esc(job.reason || (selected?'已选择工作区':'可以按工作区介绍、关键词和历史反馈推荐。'))}</small>
+      ${state.spaces.length?'':action('spaceNew','添加工作区','link','plus')}</div>
+    <div class="col" id="scopeSummary"></div><div id="preview"></div>
+    ${state.demo?notice('演示模式只模拟执行，不调用外部程序。','star'):''}`,
+    (job.id?action('cancel/'+job.id,'取消任务','danger'):action('dismiss','取消'))+
+    (job.id?'':action('draftOnly','存为待确认','ghost'))+
+    action('sendNow','确认分发','btn','plane','id="sendNow" disabled'),{id:job.id})
+  if(!job.id) $('#prompt').focus()
+  updateDraft(!selected).catch(report)
+}
+async function saveDraft(send) {
+  const values={prompt:val('prompt'),space:val('space'),agent:val('agent')}
+  const inPlan=!!draft.item
+  if(send) {
+    try { await rpc('dispatch',{id:draft.id||null,stamp:draft.stamp,...values}) }
+    catch(error) { await updateDraft(false);throw error }
+  } else await rpc('propose',values)
+  dismiss()
+  navigate(inPlan?'plans':'home')
+  toast(send?'已加入执行队列':'已存为待确认任务')
+}
+async function showJob(id) {
+  const j=await rpc('job',{id})
+  if (j.status==='proposed') return jobDraft(j)
+  const s=space(j.space), live=['queued','running'].includes(j.status)
+  const refs=JSON.parse(j.inputs||'[]')
+  const candidate=state.notes.find(n=>n.job===id&&n.status==='pending')
+  const result=j.result?`<div class="between"><h3>执行结果</h3>${square('copyResult','copy','复制结果')}</div>
+    <div class="reading" id="output">${esc(j.result)}</div>`:''
+  const meta=`<div class="between">${group(statusChip(j),chip(sourceLabel(j.origin)),chip(agentLabel(j.agent)))}${hint(formatTime(j.updated))}</div>
+    <p class="reading">${esc(j.prompt)}</p>
+    <div class="tint summary-grid"><b>工作区</b><span class="path">${esc(labelOf(j.space))} · ${esc(s?showPath(s):'')}</span>
+    <b>资料来源</b><span class="path">${esc(refs.length?refs.map(n=>labelOf(n.scope)+'/'+n.ref).join('、'):'暂无摘录')}</span></div>`
+  sheet('result','任务 #'+j.id,meta + planLink(j) + (j.error?notice(esc(j.error),'error','warm'):'') + result +
+    (live?notice(j.stop?'正在请求取消，请核对目标环境的实际变更。':j.status==='queued'?'已排队。同一工作区只会执行一个任务。':'Agent 正在目标工作区处理，关闭此窗口后仍会继续。',j.status==='running'?'busy':'wait'):'') +
+    (candidate?`<div class="between tint"><div class="grow">${hint('从结果提取了一条候选笔记')}<p class="ell">${esc(candidate.body)}</p></div>${action('note/'+candidate.id,'审核','small-btn','book')}</div>`:'')+
+    (j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
+    live?action('cancel/'+id,'取消任务','danger','',''+(j.stop?'disabled':''))+action('dismiss','关闭'):
+    (j.status==='succeeded'? action('extract/'+id,'记一笔','link push','book')+action('revise/'+id,'补充要求','ghost','edit')+
+    (j.feedback==='useful'?action('dismiss','完成','btn'):action('useful/'+id,'有帮助','btn','check')):
+    action('dismiss','关闭')+action('retry/'+id,'重新确认','btn','retry')),{id})
+}
+async function showEvent(id) {
+  const item = await rpc('event',{id})
+  await rpc('seen',{id})
+  if(item.job) return showJob(item.job)
+  if(item.source==='planner'&&item.key.startsWith('plan:')) { navigate('plans'); return showPlan(Number(item.key.slice(5))) }
+  if(item.kind==='note') return navigate('notes')
+  sheet('event',item.title,`${group(chip(sourceLabel(item.source)),hint(formatTime(item.created)))}
+    <div class="reading">${esc(item.body||item.title)}</div>`,
+    action('dismiss','关闭')+(item.kind==='message'&&item.body?action('convert/'+id,'转成任务','btn','plus'):''))
+}
+function noteSheet(note = {}) {
+  const confirmed=note.status==='saved'
+  const scope=note.scope || noteScope || 'personal'
+  if (confirmed) {
+    sheet('saved','已确认笔记',`${group(chip(labelOf(scope)),chip(note.kind==='memory'?'记忆':'知识'),hint('引用 '+note.hits+' 次 · 认可 '+note.useful+' 次'))}
+      <div class="reading">${esc(note.body || '原文件已移除或为空。')}</div>
+      ${hint('请在 Markdown 文件中编辑正文，下一次检索会读取更新内容。')}`,
+      action('archive/'+note.id,'归档','ghost push','archive') + action('vault','打开目录','ghost','local') + action('dismiss','完成','btn'))
+    return
+  }
+  sheet('note',note.id?'审核候选笔记':'记一笔',`<div class="cols">
+    ${select('归属','scope',noteScopes(),scope)}
+    ${select('类型','type',[['memory','记忆 · 偏好与经验'],['knowledge','知识 · 事实与依据']],note.kind||'memory')}</div>
+    ${area('正文','body',note.body,'例如「修复前先保留一个失败用例」，或记录文档路径和稳定事实。',1600)}
+    ${note.job?hint('来自任务 #'+note.job+' · '+agentLabel(note.origin)):''}
+    ${notice('保留可复用的结论和依据，先删除凭据与私密内容。个人条目只进入你已授权的工作区。','shield')}`,
+    (note.id?action('reject/'+note.id,'忽略','ghost push'):action('dismiss','取消')) + action('saveNote','写入记忆库','btn','check'),{id:note.id,job:note.job})
+  $('#body').focus()
+}
+function feishuSheet() {
+  const f=state.feishu
+  sheet('feishu','飞书消息',`${notice('先在本机配置 lark-cli 机器人，并订阅 im.message.receive_v1。连接只收消息，不向飞书发送回复。','shield')}
+    <label class="check-line"><input type="checkbox" id="enabled" ${f.enabled?'checked':''}>启用飞书长连接</label>
+    ${area('允许的发送人 open_id，每行一个','users',f.users.join('\n'),'ou_…')}
+    ${area('允许的会话 chat_id，每行一个','chats',f.chats.join('\n'),'oc_…')}
+    ${hint('不填会话只允许指定用户的私信。填写后，群聊和私信都必须同时匹配发送人和会话。')}
+    <div class="tint selectable">输入 <code>/spm #stream @codex 排查搜索异常</code> 提交待确认任务。普通消息只提醒。</div>`,
+    action('dismiss','取消')+action('saveFeed','保存配置','btn'))
+}
+function dshSheet() {
+  sheet('help','dsh 插件用法',`<p>在已加载插件的会话中输入以下命令。任务始终等待本机确认。</p>`+
+    [['/spm status','查看当前工作区状态'],['/spm open','打开桌宠与工作台'],['/spm send #stream @codex 检查缓存','指定工作区和 Agent，替换为已登记的 ID'],
+      ['/spm recall 缓存','检索本工作区资料'],['/spm remember 发布前检查测试','送交一条记忆候选'],['/spm result 1','查看同一工作区的任务结果']]
+      .map(([cmd,desc])=>`<div>${hint(desc)}<code>${esc(cmd)}</code></div>`).join(''),action('dismiss','知道了','btn'))
+}
+
+async function handle(cmd) {
+  const [key,arg]=cmd.split('/'), id=Number(arg)
+  if(modal.open) $('#inline-error')?.classList.remove('on')
+  switch(key) {
+    case 'page': return navigate(arg)
+    case 'focus': return navigate('home',arg)
+    case 'filter': category=arg; render(); break
+    case 'inbox': onlyUnread=arg==='new';render();break
+    case 'notes': noteStatus=arg;render(); break
+    case 'dismiss': return dismiss()
+    case 'spaceNew': return showSpace()
+    case 'useHint': {
+      const dir=state.directoryHint
+      if(!dir||dir.until<=Date.now()) throw new Error('目录建议已过期，请重新选择')
+      showSpace()
+      return inspect(dir.path)
+    }
+    case 'dismissHint': return rpc('dismissHint')
+    case 'editSpace': return showSpace(arg)
+    case 'chooseSpace': return inspect(await rpc('choose'))
+    case 'inspect': return inspect(val('root'))
+    case 'saveSpace': return saveWorkspace()
+    case 'planNew': return planSheet()
+    case 'requestPlan': return savePlan()
+    case 'plan': return showPlan(id)
+    case 'repeatPlan': return planSheet(await rpc('plan',{id}))
+    case 'cancelPlan': await rpc('cancelPlan',{id});dismiss();toast('已请求取消拆分');break
+    case 'newJob': return jobDraft({},arg)
+    case 'job': return showJob(id)
+    case 'event': return showEvent(id)
+    case 'readAll': await rpc('seen',{id:'all'});toast('消息已标为已读'); break
+    case 'convert': return jobDraft(await rpc('convert',{id}))
+    case 'draftOnly': return saveDraft(false)
+    case 'sendNow': return saveDraft(true)
+    case 'cancel': await rpc('cancel',{id});dismiss();toast('已请求取消');break
+    case 'retry': return showJob((await rpc('retry',{id})).id)
+    case 'useful': await rpc('feedback',{id,value:'useful'});dismiss();toast('已验收，感谢反馈');break
+    case 'revise':
+      sheet('revise','补充要求',area('还需要改进什么？','correction','','补充复现步骤、预期结果或约束。',1000)+hint('原结果标记为需改进。新任务会保留原始要求，等待再次确认。'),
+        action('dismiss','取消')+action('reviseJob/'+id,'生成新任务','btn'));break
+    case 'reviseJob': {
+      const next=await rpc('retry',{id,correction:val('correction')})
+      await rpc('feedback',{id,value:'revise'})
+      return showJob(next.id)
+    }
+    case 'copyResult': await rpc('copy',{text:$('#output').textContent});$('#inline-error').textContent='结果已复制';$('#inline-error').classList.add('on');break
+    case 'sources': return sourceDesk(arg||noteScope||'@atlas',currentSheet?.kind==='sources'?val('lookupText'):'')
+    case 'audit': return auditSheet()
+    case 'lookup': return refreshSources()
+    case 'starter': return quickStart(space(arg))
+    case 'starterJob': return jobDraft({prompt:starterPrompt(space(arg))},arg)
+    case 'startNote': return noteSheet({scope:arg})
+    case 'newNote': return noteSheet()
+    case 'extract': {
+      const j=await rpc('job',{id})
+      return noteSheet({scope:j.space,kind:'knowledge',body:j.result.slice(0,1500),job:id,origin:j.agent})
+    }
+    case 'note': return noteSheet(await rpc('getNote',{id}))
+    case 'reject': await rpc('review',{id,decision:'reject'});dismiss();toast('已忽略候选');break
+    case 'archive':
+      sheet('archive','归档这条笔记？',hint('文件将移入归档目录，不再参与检索。'),action('dismiss','取消')+action('confirmArchive/'+id,'归档','btn'));break
+    case 'confirmArchive': await rpc('review',{id,decision:'archive'});dismiss();toast('已归档');break
+    case 'saveNote': {
+      const edits={scope:val('scope'),kind:val('type'),body:val('body')}
+      if(currentSheet.id) await rpc('review',{...edits,id:currentSheet.id,decision:'save'})
+      else await rpc('note',{...edits, save:true, job:currentSheet.job})
+      dismiss();navigate('notes');noteStatus='saved';render();toast('已写入记忆库');break
+    }
+    case 'feishuEdit': return feishuSheet()
+    case 'saveFeed': await rpc('feishu',{enabled:checked('enabled'),users:val('users'),chats:val('chats')});dismiss();toast('飞书设置已更新');break
+    case 'dshHelp': return dshSheet()
+    case 'pet': {
+      happyUntil=Date.now()+1800
+      clearTimeout(moodTimer)
+      moodTimer=setTimeout(render,1850)
+      const el=$('.hero-pet .sprite')
+      if(el) SproutArt.avatar(el,state.skin,'happy',frames,state.reduced)
+      const sayings=['我在呢！','今天也一起加油。','今天也记得喝水。','嗯，能量满格。']
+      toast(sayings[Math.floor(Math.random()*sayings.length)]);break
+    }
+    case 'login': {
+      const on=!state.login.enabled
+      sheet('login',on?'登录这台 Mac 时启动super-pokemon？':'关闭登录时启动？',
+        notice(on?'下次登录时将使用当前安装位置的程序和本机配置。请将应用放在固定目录，移动或升级后可重新开启。':'下次登录时不再自动启动。本次值守和当前任务会继续。','shield')+
+        '<div class="tint path">'+esc(state.login.path)+'</div>'+hint('可随时在此处变更。退出当前值守请用菜单栏的「退出super-pokemon与后台」。'),
+        action('dismiss','取消')+action('saveLogin',on?'开启':'关闭登录时启动','btn'),{on})
+      break
+    }
+    case 'saveLogin': await rpc('login',{on:currentSheet.on});dismiss();toast('已更新，下次登录生效');break
+    case 'paused': case 'hidden': case 'compact': case 'reduced': case 'quiet': case 'skinCycle':
+      await rpc(key,{on:key==='quiet'?!quiet():!state[key]});break
+    case 'skin': await rpc(key,{name:state.skins[id]});break
+    case 'rename':
+      sheet('rename','给桌宠取名',field('名字','nickname',state.nickname,state.skin,'maxlength="12"'),action('dismiss','取消')+action('saveName','保存','btn'))
+      $('#nickname').select();break
+    case 'saveName': await rpc('nickname',{name:val('nickname')});dismiss();break
+    case 'vault': case 'showConfig': await rpc(key);break
+    case 'sync': await rpc('sync');toast('工作区索引已刷新');break
+    case 'moveVault': {
+      const path=await rpc('choose')
+      if(path) sheet('move','复制笔记到 Obsidian 库',notice('将在 '+esc(path)+' 下建立「芽巡」文件夹，保留旧目录。迁移后请在此库修改资料。'),
+        action('dismiss','取消')+action('confirmMove','复制并切换','btn'),{path})
+      break
+    }
+    case 'confirmMove': await rpc('switchVault',{path:currentSheet.path});dismiss();toast('记忆库已切换');break
+    case 'importSkin': {
+      const path=await rpc('choose',{images:true})
+      if(path) { await rpc('importSkin',{path});toast('已导入并换上新外观') }
+      break
+    }
+  }
+}
+document.addEventListener('click',async event=>{
+  const target=event.target.closest('[data-action]')
+  if(!target || target.disabled || target.dataset.pending) return
+  target.dataset.pending='true'
+  try { await handle(target.dataset.action) } catch(e) { report(e) }
+  finally { delete target.dataset.pending }
+})
+document.addEventListener('change',event=>{
+  const id=event.target.id
+  if(id==='lookupScope') refreshSources().catch(report)
+  if(id==='kind') showSpace('',{kind:val('kind')})
+  if(id==='policy') $('#refBox').hidden=val('policy')==='vault'
+  if(id==='noteScope') { noteScope=val(id);render() }
+  if(currentSheet?.kind==='draft' && ['space','agent'].includes(id)) {
+    draft.fixed=id==='agent'||!!val('space')
+    if(id==='space') {
+      const s=space(val(id))
+      $('#agent').innerHTML=options(agentOptions(s),s?.agent)
+      $('#route').textContent=s?'已指定工作区':'按任务内容推荐'
+    }
+    updateDraft(!draft.fixed).catch(report)
+  }
+})
+document.addEventListener('input',event=>{
+  if(event.target.id==='search'&&!event.isComposing){search=event.target.value;render()}
+  if(event.target.id==='prompt') {
+    revision++
+    clearTimeout(updateTimer)
+    $('#sendNow').disabled=true
+    updateTimer=setTimeout(()=>updateDraft(true).catch(report),220)
+  }
+})
+document.addEventListener('compositionstart',()=>{composing=true})
+document.addEventListener('compositionend',event=>{
+  composing=false
+  if(event.target.id==='search'){search=event.target.value;render()}
+})
+modal.addEventListener('cancel',event=>{event.preventDefault();dismiss()})
+modal.addEventListener('click',event=>{
+  if(event.target!==modal) return
+  const bounds=modal.getBoundingClientRect()
+  if((event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)&&!['draft','note','space','revise','planDraft'].includes(currentSheet?.kind)) dismiss()
+})
+document.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&!event.isComposing&&event.target.id==='lookupText'){event.preventDefault();refreshSources().catch(report)}
+  if(event.metaKey&&event.key==='n'&&!modal.open) { event.preventDefault(); jobDraft() }
+  if(event.metaKey&&event.key==='f'&&!modal.open&&$('#search')) { event.preventDefault();$('#search').focus() }
+})
+window.addEventListener('resize',()=>{ const scene=$('.hero canvas.view'); if(scene) SproutWorld(scene,state.skin) })
+if(!window.webkit?.messageHandlers?.sprout) {
+  $('#page').innerHTML='<section class="panel col"><h2>super-pokemon · SuperAgent</h2><p>此页面供原生工作台使用。请启动super-pokemon应用，或在项目目录运行 <code>npm run demo</code> 打开独立演示。</p></section>'
+}

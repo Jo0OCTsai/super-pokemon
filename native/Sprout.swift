@@ -1,0 +1,445 @@
+import AppKit
+import WebKit
+import UniformTypeIdentifiers
+
+// The only IPC is a pair of pipes to the parent. No server, screen recording or global key hooks.
+func post(_ message: [String: Any]) {
+    guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+    data.append(10)
+    FileHandle.standardOutput.write(data)
+}
+
+func logFailure(_ text: String) {
+    FileHandle.standardError.write(Data((text + "\n").utf8))
+}
+
+final class PetHitArea: NSView {
+    weak var owner: Sprout?
+    var start = NSPoint.zero
+    var origin = NSPoint.zero
+    var moved = false
+    var bubble = false
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard bounds.contains(point) else { return nil }
+        let y = point.y / bounds.height
+        let x = point.x / bounds.width
+        return (y > 0.69 ? bubble : x > 0.16 && x < 0.84) ? self : nil
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func mouseDown(with event: NSEvent) {
+        start = NSEvent.mouseLocation
+        origin = window?.frame.origin ?? .zero
+        moved = false
+    }
+    override func mouseDragged(with event: NSEvent) {
+        let cursor = NSEvent.mouseLocation
+        let dx = cursor.x - start.x, dy = cursor.y - start.y
+        if !moved && hypot(dx,dy) < 3 { return }
+        moved = true
+        window?.setFrameOrigin(NSPoint(x:origin.x+dx, y:origin.y+dy))
+    }
+    override func mouseUp(with event: NSEvent) {
+        if moved { owner?.placeAfterDrag() }
+        else if bubble && event.locationInWindow.y > bounds.height * 0.69 { owner?.touch(open:true) }
+        else if event.clickCount >= 2 { owner?.showBoard() }
+        else { owner?.touch(open:false) }
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = owner?.menu() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+    }
+    override func otherMouseDown(with event: NSEvent) { owner?.showBoard() }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited,.activeAlways,.inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { owner?.hover(true) }
+    override func mouseExited(with event: NSEvent) { owner?.hover(false) }
+}
+final class TitleDrag: NSView {
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { window?.zoom(nil) }
+        else { window?.performDrag(with: event) }
+    }
+}
+final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
+    let webRoot: URL
+    let showAtStart: Bool
+    let testFolder: URL?
+    var board: NSWindow!
+    var panel: NSPanel!
+    var main: WKWebView!
+    var pet: WKWebView!
+    var hit: PetHitArea!
+    var item: NSStatusItem?
+    var loaded = Set<ObjectIdentifier>()
+    var first = true
+    var state: [String: Any] = [:]
+    var openTime: Double = 0
+    var small = false
+    var testing = false
+
+    init(_ root: String, _ show: Bool, _ test: String?) {
+        webRoot = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
+        showAtStart = show
+        testFolder = test.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        buildMenuBar()
+        let frame = NSScreen.main?.visibleFrame ?? NSRect(x: 0,y: 0,width: 1200,height: 800)
+        let w: CGFloat = testFolder == nil ? min(1100, frame.width - 36) : 1100
+        let h: CGFloat = testFolder == nil ? min(760, frame.height - 32) : 760
+        board = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+                         styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                         backing: .buffered, defer: false)
+        board.title = "super-pokemon · SuperAgent"
+        board.titleVisibility = .hidden
+        board.titlebarAppearsTransparent = true
+        board.appearance = NSAppearance(named: .aqua)
+        board.backgroundColor = NSColor(calibratedRed: 0.97, green: 0.97, blue: 0.94, alpha: 1)
+        board.minSize = NSSize(width: 780, height: 580)
+        board.isReleasedWhenClosed = false
+        board.delegate = self
+        board.center()
+        if testFolder == nil { board.setFrameAutosaveName("SproutConsole") }
+        main = webView(board.contentView!, "index.html")
+        let drag = TitleDrag(frame:NSRect(x: 90, y: h-26, width:w-100, height:26))
+        drag.autoresizingMask = [.width,.minYMargin]
+        board.contentView!.addSubview(drag)
+        panel = NSPanel(contentRect: NSRect(x: frame.maxX-228, y: frame.minY+36,width:212,height:204),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.animationBehavior = .none
+        pet = webView(panel.contentView!, "pet.html")
+        hit = PetHitArea(frame: panel.contentView!.bounds)
+        hit.owner = self
+        hit.autoresizingMask = [.width,.height]
+        panel.contentView!.addSubview(hit)
+        if testFolder == nil {
+            item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let image = NSImage(contentsOf: webRoot.appendingPathComponent("pikatail-256.png"))
+            image?.size = NSSize(width:18, height:18)
+            item?.button?.image = image ?? NSImage(systemSymbolName:"bolt.fill",accessibilityDescription:"super-pokemon")
+            item?.button?.imagePosition = .imageLeading
+            item?.button?.toolTip = "super-pokemon · SuperAgent"
+            item?.menu = menu()
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let input = readLine() {
+                guard let message = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String:Any] else { continue }
+                DispatchQueue.main.async { self?.receive(message) }
+            }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+        if testFolder != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now()+55) { logFailure("界面测试超时"); exit(2) }
+        }
+    }
+
+    func webView(_ parent: NSView, _ page: String) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(self, name:"sprout")
+        let view = WKWebView(frame: parent.bounds, configuration:config)
+        view.autoresizingMask = [.width, .height]
+        view.navigationDelegate = self
+        view.setValue(false, forKey:"drawsBackground")
+        view.allowsBackForwardNavigationGestures = false
+        parent.addSubview(view)
+        view.loadFileURL(webRoot.appendingPathComponent(page), allowingReadAccessTo: webRoot)
+        return view
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = action.request.url
+        let allowed = url?.isFileURL == true && url?.deletingLastPathComponent().standardizedFileURL.path == webRoot.path &&
+            ["index.html","pet.html"].contains(url?.lastPathComponent ?? "") && action.targetFrame?.isMainFrame == true
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded.insert(ObjectIdentifier(view))
+        if loaded.count == 2 { post(["action":"ready"]) }
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        loaded.remove(ObjectIdentifier(webView))
+        webView.reload()
+    }
+
+    func send(_ message: [String:Any], to view: WKWebView) {
+        view.callAsyncJavaScript("window.receive(message)", arguments: ["message":message], in: nil, in: .page) { result in
+            if case .failure(let e) = result { logFailure("界面通信失败 \(e)") }
+        }
+    }
+    func receive(_ message: [String:Any]) {
+        if let data = message["state"] as? [String:Any] {
+            state = data
+            let compact = data["compact"] as? Bool ?? false
+            if first || compact != small {
+                small = compact
+                panel.setContentSize(compact ? NSSize(width: 166, height: 160) : NSSize(width: 212,height:204))
+                if let pos = data["position"] as? [String:Double] {
+                    panel.setFrameOrigin(NSPoint(x:pos["x"] ?? 0,y:pos["y"] ?? 0))
+                }
+                screensChanged()
+            }
+            let hidden = data["hidden"] as? Bool ?? false
+            if hidden { panel.orderOut(nil) }
+            else if !panel.isVisible { panel.orderFrontRegardless() }
+            let open = data["open"] as? Double ?? 0
+            if (first && (showAtStart || (data["spaces"] as? [Any])?.isEmpty == true || Date().timeIntervalSince1970*1000-open < 60000)) ||
+                (!first && open > openTime) { showBoard() }
+            openTime = open
+            let n = data["unread"] as? Int ?? 0
+            let quiet = (data["quiet"] as? Double ?? 0) > Date().timeIntervalSince1970*1000
+            item?.button?.title = n > 0 && !quiet ? " \(min(n,99))" : ""
+            item?.menu = menu()
+            first = false
+            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts"]
+            var reduced = data.filter { fields.contains($0.key) }
+            if let e = (data["events"] as? [[String:Any]])?.first(where: { ($0["seen"] as? Int) == 0 }) {
+                reduced["latest"] = e.filter { ["id","kind","created"].contains($0.key) }
+            }
+            send(["type":"state","state":reduced], to:pet)
+        } else if (message["type"] as? String) == "skin" { send(message, to:pet) }
+        send(message, to:main)
+        if testFolder != nil && !testing && !first {
+            testing = true
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.65) { self.runTests() }
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive msg: WKScriptMessage) {
+        guard msg.frameInfo.isMainFrame, let req = msg.body as? [String:Any],
+              let action = req["action"] as? String else { return }
+        let data = req["data"] as? [String:Any] ?? [:]
+        if msg.webView === pet {
+            if action == "bubble" { hit.bubble = data["on"] as? Bool ?? false }
+            return
+        }
+        guard msg.webView === main else { return }
+        let id = req["id"] as? String ?? ""
+        func answer(_ value: Any = NSNull()) { self.send(["type":"reply","id":id,"value":value], to:self.main) }
+        switch action {
+        case "choose":
+            let picker = NSOpenPanel()
+            picker.canChooseFiles = data["images"] as? Bool == true
+            if picker.canChooseFiles { picker.allowedContentTypes = [.png, .gif, .folder] }
+            picker.canChooseDirectories = true
+            picker.allowsMultipleSelection = false
+            picker.prompt = "选择"
+            picker.beginSheetModal(for: board) { result in
+                if result == .OK, let path = picker.url?.path { answer(path) } else { answer() }
+            }
+        case "vault": openVault(); answer()
+        case "showConfig":
+            if let path = state["configPath"] as? String { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)]) }
+            answer()
+        case "copy":
+            let paste = NSPasteboard.general
+            paste.clearContents()
+            paste.setString(data["text"] as? String ?? "", forType:.string)
+            answer()
+        case "capture":
+            if testFolder != nil { capture(data["name"] as? String ?? "", id) }
+        case "testSize":
+            if testFolder != nil {
+                let compact = data["compact"] as? Bool ?? false
+                board.setContentSize(compact ? NSSize(width:780,height:580) : NSSize(width:1100,height:760))
+                board.center()
+                answer()
+            }
+        case "testDone":
+            if testFolder != nil {
+                if let error = data["error"] as? String { logFailure(error); exit(3) }
+                exit(0)
+            }
+        default: post(req)
+        }
+    }
+    @objc func screensChanged() {
+        let rect = panel.frame
+        let screen = NSScreen.screens.max(by: { screenArea($0,rect) < screenArea($1,rect) }) ?? NSScreen.main
+        guard let bounds = screen?.visibleFrame else { return }
+        panel.setFrameOrigin(NSPoint(x:min(max(rect.minX,bounds.minX),bounds.maxX-rect.width),
+                                     y:min(max(rect.minY,bounds.minY),bounds.maxY-rect.height)))
+    }
+    func screenArea(_ s: NSScreen, _ r: NSRect) -> CGFloat {
+        let i = s.visibleFrame.intersection(r)
+        return i.isNull ? 0 : i.width*i.height
+    }
+    func placeAfterDrag() {
+        screensChanged()
+        post(["action":"position","data":["x":panel.frame.minX, "y":panel.frame.minY]])
+    }
+    func hover(_ on: Bool) { send(["type":"hover", "on":on], to:pet) }
+    func touch(open: Bool) {
+        send(["type":"touch"], to:pet)
+        if open { showBoard(); send(["type":"latest"],to:main) }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if board != nil { showBoard() }
+        return true
+    }
+    @objc func showBoard() {
+        if board.isMiniaturized { board.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps:true)
+        board.makeKeyAndOrderFront(nil)
+        board.makeFirstResponder(main)
+    }
+    @objc func openVault() {
+        if let path = state["vault"] as? String { NSWorkspace.shared.open(URL(fileURLWithPath:path, isDirectory:true)) }
+    }
+    @objc func hidePet() { post(["action":"hidden","data":["on":!(state["hidden"] as? Bool ?? false)]]) }
+    @objc func pauseQueue() { post(["action":"paused","data":["on":!(state["paused"] as? Bool ?? false)]]) }
+    func isQuiet() -> Bool { (state["quiet"] as? Double ?? 0) > Date().timeIntervalSince1970*1000 }
+    @objc func quietMode() { post(["action":"quiet","data":["on":!isQuiet()]]) }
+    @objc func quit() { post(["action":"quit"]) }
+    @objc func closeBoard() { board.performClose(nil) }
+    func menu() -> NSMenu {
+        let m = NSMenu()
+        func add(_ text: String, _ action: Selector) {
+            let row = NSMenuItem(title:text,action:action,keyEquivalent:"")
+            row.target = self
+            m.addItem(row)
+        }
+        add("打开super-pokemon工作台", #selector(showBoard))
+        add("打开记忆库", #selector(openVault))
+        m.addItem(.separator())
+        add((state["hidden"] as? Bool ?? false) ? "显示桌宠" : "隐藏桌宠", #selector(hidePet))
+        add(isQuiet() ? "恢复提醒" : "免打扰 1 小时", #selector(quietMode))
+        add((state["paused"] as? Bool ?? false) ? "恢复分发" : "暂停分发", #selector(pauseQueue))
+        m.addItem(.separator())
+        add("退出super-pokemon与后台", #selector(quit))
+        return m
+    }
+    func buildMenuBar() {
+        let top = NSMenu()
+        let app = NSMenu()
+        let appItem = NSMenuItem()
+        top.addItem(appItem)
+        appItem.submenu = app
+        app.addItem(withTitle:"关闭工作台", action:#selector(closeBoard), keyEquivalent:"w").target = self
+        app.addItem(withTitle:"退出super-pokemon与后台", action:#selector(quit), keyEquivalent:"q").target = self
+        let edit = NSMenu(title:"编辑")
+        let editItem = NSMenuItem()
+        top.addItem(editItem)
+        editItem.submenu = edit
+        for (title, action, key) in [("撤销","undo:","z"),("重做","redo:","Z"),("剪切","cut:","x"),
+                                     ("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
+            edit.addItem(withTitle:title,action:Selector(action),keyEquivalent:key)
+        }
+        NSApp.mainMenu = top
+    }
+    func runTests() {
+        do {
+            let path = webRoot.deletingLastPathComponent().appendingPathComponent("scripts/ui-suite.js")
+            let script = try String(contentsOf:path,encoding:.utf8)
+            main.evaluateJavaScript(script) { _,err in
+                if let err = err { logFailure("界面测试加载失败 \(err)"); exit(3) }
+            }
+        } catch { logFailure(error.localizedDescription); exit(3) }
+    }
+    func capture(_ name: String, _ id: String) {
+        guard let dir = testFolder, name.range(of:"^[a-z0-9-]+$",options:.regularExpression) != nil else { return }
+        let view: WKWebView = name.hasPrefix("pet-") ? pet : main
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = NSNumber(value:Double(view.frame.width)/(name.hasPrefix("pet-") ? 1 : (view.window?.backingScaleFactor ?? 1)))
+        if name.hasPrefix("pet-") {
+            pet.evaluateJavaScript("""
+            (()=>{const b=document.getElementById('bubble');return {bubble:b.className,text:b.textContent,opacity:getComputedStyle(b).opacity,rect:b.getBoundingClientRect().toJSON(),pose:document.querySelector('.sprite').dataset.mood}})()
+            """) { result, _ in
+                if let result = result, let data = try? JSONSerialization.data(withJSONObject:result) {
+                    try? data.write(to:dir.appendingPathComponent(name+".json"))
+                }
+            }
+        }
+        view.takeSnapshot(with:config) { image, error in
+            guard let tif = image?.tiffRepresentation, let png = NSBitmapImageRep(data:tif)?.representation(using:.png,properties:[:]) else {
+                logFailure("无法保存界面快照 \(String(describing:error))"); exit(4)
+            }
+            do { try png.write(to:dir.appendingPathComponent(name+".png")) }
+            catch { logFailure(error.localizedDescription); exit(4) }
+            self.send(["type":"reply","id":id,"value":true],to:self.main)
+        }
+    }
+}
+
+let args = CommandLine.arguments
+if args.count >= 3 && args[1] == "--bridge" {
+    let testDir = args.firstIndex(of:"--test").flatMap { $0+1 < args.count ? args[$0+1] : nil }
+    let app = NSApplication.shared
+    let delegate = Sprout(args[2],args.contains("--show"),testDir)
+    app.delegate = delegate
+    app.run()
+} else {
+    // LaunchServices provides no login-shell PATH. Resolve an actual Node 24+
+    // without reading a shell profile or embedding machine-specific home paths.
+    let dir = Bundle.main.resourceURL!
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser.path
+    let nvm = home + "/.nvm/versions/node"
+    var paths = [home + "/.volta/bin/node", home + "/.local/bin/node",
+                 "/opt/homebrew/opt/node@24/bin/node", "/usr/local/opt/node@24/bin/node",
+                 "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+    let versions = ((try? fm.contentsOfDirectory(atPath: nvm)) ?? [])
+        .filter { $0.range(of: "^v[0-9]+\\.[0-9]+\\.[0-9]+$", options:.regularExpression) != nil }
+        .sorted { $0.compare($1,options:.numeric) == .orderedDescending }
+    paths += versions.map { nvm + "/" + $0 + "/bin/node" }
+    let harness = "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"
+    paths.append(harness)
+    func environment(_ path: String) -> [String:String] {
+        var env = ProcessInfo.processInfo.environment
+        env.removeValue(forKey:"NODE_OPTIONS")
+        env.removeValue(forKey:"ELECTRON_RUN_AS_NODE")
+        if path == harness { env["ELECTRON_RUN_AS_NODE"] = "1" }
+        return env
+    }
+    func usable(_ path: String) -> Bool {
+        guard fm.isExecutableFile(atPath:path) else { return false }
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath:path)
+        check.environment = environment(path)
+        check.arguments = ["-e", "process.exit(parseInt(process.versions.node)>=24 && typeof require('node:sqlite').DatabaseSync==='function'?0:1)"]
+        check.standardOutput = FileHandle.nullDevice
+        check.standardError = FileHandle.nullDevice
+        do {
+            try check.run()
+            check.waitUntilExit()
+            return check.terminationStatus == 0
+        } catch { return false }
+    }
+    func failure(_ message: String) {
+        logFailure(message)
+        let app = NSApplication.shared
+        app.activate(ignoringOtherApps:true)
+        let alert = NSAlert()
+        alert.messageText = "super-pokemon未能启动"
+        alert.informativeText = message
+        alert.runModal()
+    }
+    if let node = paths.first(where: usable) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath:node)
+        task.arguments = [dir.appendingPathComponent("bin/sprout.mjs").path,
+                          args.contains("--demo") ? "demo" : "start", "--show"]
+        task.environment = environment(node)
+        task.currentDirectoryURL = fm.homeDirectoryForCurrentUser
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = FileHandle.nullDevice
+        do { try task.run() }
+        catch { failure(error.localizedDescription) }
+    } else {
+        failure("请安装 Node.js 24 或更高版本。支持 Homebrew、NVM 和 DeepSeek Harness 自带的兼容运行时。")
+    }
+}

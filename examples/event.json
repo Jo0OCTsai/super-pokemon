@@ -1,0 +1,10 @@
+{
+  "key": "local-checks-v1",
+  "title": "搜索接口的本地测试未通过",
+  "body": "请复查分页测试。",
+  "task": {
+    "space": "api",
+    "agent": "codex",
+    "prompt": "阅读分页测试的失败信息，给出复现步骤和修复建议。"
+  }
+}

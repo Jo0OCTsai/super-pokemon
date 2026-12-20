@@ -1,0 +1,56 @@
+{
+  "name": "super-pokemon-dsh",
+  "version": "0.1.0",
+  "description": "super-pokemon · 桌宠与可值守的多工作区 SuperAgent for DeepSeek Harness",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "./src/plugin.mjs",
+  "bin": {
+    "spm": "./bin/sprout.mjs",
+    "sprout": "./bin/sprout.mjs"
+  },
+  "exports": {
+    ".": "./src/plugin.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "icon": "./web/pikatail-256.png",
+  "files": [
+    "bin",
+    "src",
+    "native",
+    "web",
+    "locale",
+    "scripts/build-native.mjs",
+    "cordis.patch.yml",
+    "docs",
+    "examples"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "start": "node bin/sprout.mjs start",
+    "demo": "node bin/sprout.mjs demo",
+    "doctor": "node bin/sprout.mjs doctor",
+    "build": "node scripts/build-native.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:dsh": "node scripts/smoke-dsh.mjs",
+    "test:ssh": "node scripts/smoke-ssh.mjs",
+    "test:docker": "node scripts/smoke-docker.mjs",
+    "test:ui": "node scripts/smoke-ui.mjs",
+    "pack:plugin": "node scripts/pack.mjs",
+    "test:agents": "node scripts/smoke-agents.mjs && node scripts/smoke-agents.mjs --plan",
+    "test:qoder": "node scripts/smoke-qoder.mjs",
+    "test:release": "node scripts/smoke-release.mjs",
+    "test:desktop": "node scripts/smoke-desktop.mjs",
+    "test:syntax": "node scripts/syntax.mjs"
+  }
+}
