@@ -50,7 +50,9 @@ export function startDaemon(store, options = {}) {
     if(store.get('directoryHint')?.until<=lastConfig) store.set('directoryHint',null)
     if (store.demo) return
     try {
-      store.config = configAt(store.home)
+      const nextConfig = configAt(store.home)
+      if (nextConfig.parallel !== store.config.parallel) lastVersion = ''
+      store.config = nextConfig
       if (blocked) store.service('config', '已恢复')
       blocked = false
       const next = JSON.stringify(store.config.feishu)

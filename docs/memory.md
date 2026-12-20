@@ -13,7 +13,7 @@
 | 研究、笔记或临时协作目录 | 单独的工作区知识页，必要时引用资料目录 | 按选定的策略查找 |
 | 聊天和尝试过程 | 本机收件箱和任务历史 | 一般不进入长期记忆，提炼成候选后人工确认 |
 
-「混合」策略会从指定文档中摘录，对远端只提供路径线索。「仅笔记库」策略不从项目文档自动取摘要。两者都会使用用户确认的工作区简介。执行器本身可能按自己的配置读取项目指令、记忆或文件，策略控制的是芽巡主动附加的材料。
+「混合」策略会从指定文档中摘录，对远端只提供路径线索。「仅笔记库」策略不从项目文档自动取摘要。两者都会使用用户确认的工作区简介。执行器本身可能按自己的配置读取项目指令、记忆或文件，策略控制的是 SuperAgent 主动附加的材料。
 
 ## 文件布局
 
@@ -24,7 +24,7 @@
   skins/                        导入的本地外观
   vault/                        可切换为 Obsidian 库根目录
     芽巡/
-      工作区.md                 由芽巡维护的总索引
+      工作区.md                 由 SuperAgent 维护的总索引
       个人/
         记忆.md                 可手写的偏好
         知识.md                 可手写的事实
@@ -62,14 +62,14 @@
 
 ## 社区实践如何影响这版设计
 
-- [LangGraph 的记忆模型](https://docs.langchain.com/oss/javascript/concepts/memory)把线程状态和跨会话资料分开，并用命名空间管理长期内容。芽巡以 `personal` 和工作区 ID 划界，任务历史、候选与确认记录各有用途。
-- [OpenClaw 的长期记忆](https://docs.openclaw.ai/concepts/memory)使用可直接检查的 Markdown，并强调长期内容要精炼。芽巡把可编辑的原文和执行日志分开，给上下文一个明确上限。
+- [LangGraph 的记忆模型](https://docs.langchain.com/oss/javascript/concepts/memory)把线程状态和跨会话资料分开，并用命名空间管理长期内容。SuperAgent 以 `personal` 和工作区 ID 划界，任务历史、候选与确认记录各有用途。
+- [OpenClaw 的长期记忆](https://docs.openclaw.ai/concepts/memory)使用可直接检查的 Markdown，并强调长期内容要精炼。SuperAgent 把可编辑的原文和执行日志分开，给上下文一个明确上限。
 - [Karpathy 的 LLM Wiki 实践](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)把资料摄入、查询与维护放在同一个循环里。[OpenClaw Memory Wiki](https://docs.openclaw.ai/plugins/memory-wiki)也提供了整理来源和维护知识层的思路。这里先采用可恢复的索引、原文路径和确定性检查，保留人工确认环节。
-- [Codex 的 AGENTS.md 指南](https://developers.openai.com/codex/guides/agents-md/)与 [Claude Code 的项目记忆](https://code.claude.com/docs/en/memory)都支持项目内维护指引。芽巡保留这些原文的所有权，不主动把团队规则写回仓库。
-- [Obsidian 的文件组织方式](https://obsidian.md/help/Files%2Band%2Bfolders/How%2BObsidian%2Bstores%2Bdata)适合直接管理 Markdown。芽巡只使用选定库中的 `芽巡` 子目录，不扫描整座私人库。
+- [Codex 的 AGENTS.md 指南](https://developers.openai.com/codex/guides/agents-md/)与 [Claude Code 的项目记忆](https://code.claude.com/docs/en/memory)都支持项目内维护指引。SuperAgent 保留这些原文的所有权，不主动把团队规则写回仓库。
+- [Obsidian 的文件组织方式](https://obsidian.md/help/Files%2Band%2Bfolders/How%2BObsidian%2Bstores%2Bdata)适合直接管理 Markdown。SuperAgent 只使用选定库中的 `芽巡` 子目录，不扫描整座私人库。
 
 ## 风险与取舍
 
-被授权的 Agent 是独立程序，有自己的权限、工具和网络能力。作用域、路径校验与内容筛选限制芽巡交付的内容，无法代替操作系统隔离。凭据识别是尽力匹配，不能保证捕获所有格式。不要在任务或笔记中填写密钥。涉及不同组织或互不信任的项目时，建议使用不同系统账号、独立数据目录和独立运行环境。
+被授权的 Agent 是独立程序，有自己的权限、工具和网络能力。作用域、路径校验与内容筛选限制 SuperAgent 交付的内容，无法代替操作系统隔离。凭据识别是尽力匹配，不能保证捕获所有格式。不要在任务或笔记中填写密钥。涉及不同组织或互不信任的项目时，建议使用不同系统账号、独立数据目录和独立运行环境。
 
 Obsidian 同步可能把项目名、绝对路径、远端别名、已确认任务标题和私有笔记传给你的同步服务。跨设备同步 Markdown 不等于同步执行队列或恢复 SQLite。迁移或恢复请同时保留数据库和原文，先停后台，再备份整个数据目录。

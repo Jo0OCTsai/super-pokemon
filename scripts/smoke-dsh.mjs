@@ -97,6 +97,8 @@ try {
   const state = new Store(home)
   assert.equal(state.job(1).status, 'proposed')
   assert.equal(state.job(2).status, 'proposed')
+  assert.equal(state.one('SELECT count(*) AS n FROM job_routes').n, 2)
+  assert.equal(state.one('SELECT count(*) AS n FROM execution_records').n, 0)
   assert.equal(state.one('SELECT phase FROM sessions').phase, 'idle')
   assert.equal(state.one("SELECT count(*) AS n FROM events WHERE kind='success'").n, 1)
   assert.equal(state.one("SELECT seen FROM events WHERE kind='attention'").seen, 1)

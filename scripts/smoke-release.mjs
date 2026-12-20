@@ -16,13 +16,22 @@ const env={HOME:dir,PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh
 const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
+function verifyMonitor(folder) {
+  for(const file of ['src/monitor.mjs','src/records.mjs','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
+    ...['idle','waiting','busy','happy','sleep','success','error'].map(name=>'web/pikachu/'+name+'.gif')]) {
+    assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
+  }
+  const load=JSON.parse(quiet(process.execPath,[join(folder,'bin/sprout.mjs'),'monitor','--home',join(dir,'monitor-check')]))
+  assert.deepEqual(load,{online:false,blocked:false,paused:false,limit:2,running:[],queued:[],recent:[]})
+}
 try {
   quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
   quiet('tar',['-xzf',archive])
   const pkg=join(dir,'package')
+  verifyMonitor(pkg)
   assert.match(quiet(process.execPath,[join(pkg,'bin/sprout.mjs'),'--help']),/spm start/)
   assert.equal(readFileSync(join(pkg,'web/pikatail.png'),'base64'),readFileSync(join(root,'web/pikatail.png'),'base64'))
-  console.log('✓ 压缩包校验和、原始图标、独立解包与命令行加载')
+  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包与命令行监控')
   if(existsSync(desktop)) {
     const target=join(env.DSH_HOME,'profiles','desktop')
     mkdirSync(target,{recursive:true})
@@ -48,6 +57,10 @@ try {
       if(file.endsWith('.command')) quiet('/bin/zsh',['-n',join(dir,file)])
     }
     const bundle=join(dir,'super-pokemon.app')
+    verifyMonitor(join(bundle,'Contents/Resources'))
+    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png']) {
+      for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
+    }
     quiet('/usr/bin/codesign',['--verify','--strict',bundle])
     const exe=join(bundle,'Contents/MacOS/Sprout')
     const uiOptions={env:{...env,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',CFFIXED_USER_HOME:dir},
@@ -76,6 +89,15 @@ try {
       await until(()=>demo.services().desktop?.state==='已就绪',15000)
       assert.equal(demo.services().feishu?.state,'演示数据')
       assert.equal(demo.spaces().length,3)
+      const demoCli=(...args)=>JSON.parse(quiet(process.execPath,[join(bundle,'Contents/Resources/bin/sprout.mjs'),...args,'--home',demoHome]))
+      const load=demoCli('monitor')
+      assert.equal(load.online,true)
+      assert.deepEqual(load.recent.map(r=>r.id),[2,1])
+      assert.equal(load.running.length+load.queued.length,0)
+      const draft=demoCli('job','4')
+      assert.equal(draft.route.recommendation.space,'stream')
+      assert.equal(draft.status,'proposed')
+      assert.equal(draft.execution,null)
     } finally {
       if (demo.services().daemon?.owner) demo.set('stopRequested',demo.services().daemon.owner)
       demo.close()

@@ -1,9 +1,12 @@
 void (async () => {
-  const delay = ms => new Promise(resolve=>setTimeout(resolve,ms))
+  const delay = ms => rpc('testDelay',{ms})
   const assert = (ok,message) => { if(!ok) throw new Error(message) }
   const waitFor = async (pred,label) => {
-    for(let i=0;i<80;i++) { if(pred()) return; await delay(75) }
-    throw new Error('等待超时 '+label+' '+String(document.querySelector('#inline-error')?.textContent||''))
+    const deadline=Date.now()+6000
+    while(Date.now()<deadline) { if(pred()) return; await delay(75) }
+    const info=[document.visibilityState,page,currentSheet?.kind,'运行 '+state.monitor.running.length,
+      '排队 '+state.monitor.queued.length,document.querySelector('#inline-error')?.textContent].filter(Boolean)
+    throw new Error('等待超时 '+label+' '+info.join(' / '))
   }
   const take = async name=>{
     await delay(220)
@@ -26,6 +29,112 @@ void (async () => {
     field.value=text
     field.dispatchEvent(new Event('input',{bubbles:true}))
     await delay(340)
+    if(id==='prompt') await waitFor(()=>!$('#sendNow').disabled || !!$('#inline-error.on'),'任务预览刷新')
+  }
+  const selectValue = async (id,value) => {
+    const field=document.getElementById(id)
+    field.value=value
+    field.dispatchEvent(new Event('change',{bubbles:true}))
+    await waitFor(()=>!$('#sendNow').disabled,'改派后刷新预览')
+  }
+  const monitorScenario = async () => {
+    await click('paused')
+    await waitFor(()=>!state.paused,'恢复隔离测试环境')
+    await click('newJob')
+    await type('prompt','为溪流检查搜索接口')
+    await waitFor(()=>val('space')==='stream','推荐工作区')
+    await click('draftOnly')
+    await waitFor(()=>state.jobs.length===5,'保存推荐')
+    await click('newJob')
+    await type('prompt','复查离线数据源')
+    await click('sendNow')
+    await waitFor(()=>state.monitor.recent.some(r=>r.id===6&&r.status==='failed'),'失败执行出现在监控中')
+    await click('paused')
+    await waitFor(()=>state.paused,'开始排队')
+    await click('job/5')
+    await waitFor(()=>$('#route').textContent.includes('匹配分'),'保存草稿后仍保留路由分')
+    await selectValue('space','lab')
+    assert($('#route').textContent.includes('原目标'),'改派保留初始推荐')
+    await click('sendNow')
+    await click('job/4')
+    await waitFor(()=>$('#sendNow')&&!$('#sendNow').disabled,'dsh 任务就绪')
+    await click('sendNow')
+    await click('page/home')
+    await click('newJob')
+    await type('prompt','为溪流搜索接口补充分页回归用例')
+    await waitFor(()=>val('space')==='stream'&&!$('#sendNow').disabled,'直接分发推荐目标')
+    await click('sendNow')
+    await click('page/monitor')
+    await waitFor(()=>$$('#queued .run-row').length===3,'暂停时显示排队任务')
+    assert($('#queued').textContent.includes('分发已暂停'),'解释暂停')
+    await take('monitor-paused')
+    await click('paused')
+    await waitFor(()=>$$('#running .run-row').length===2 && $$('#queued .run-row').length===1,'两项并行，第三项等待')
+    assert($('#queued').textContent.includes('任务 #4') && $('#queued').textContent.includes('并发名额已满'),'同时展示目录和并发限制')
+    // Occluded WKWebViews pause periodic paints. A visibility change must
+    // immediately refresh the wall clock without another state message.
+    if(document.hidden) {
+      await delay(1100)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    await waitFor(()=>$('#running time').textContent!=='00:00','实时计时')
+    await take('monitor')
+    await click('job/5')
+    assert($('#trace').open && $('#trace').textContent.includes('手动改派') && $('#trace').textContent.includes('匹配分') &&
+      $('#trace').textContent.includes('#stream') && $('#trace').textContent.includes('#lab'),'路由、分数和最终执行目标')
+    await take('routing')
+    await click('dismiss')
+    await rpc('testSize',{compact:true})
+    await waitFor(()=>innerWidth<=800,'监控页最小宽度')
+    await take('small-monitor')
+    await click('job/7')
+    assert($('#sheet [data-action="job/4"]'),'可以打开目录占用者')
+    await take('small-queued')
+    $('#sheet [data-action="job/4"]').click()
+    await waitFor(()=>currentSheet?.id===4,'查看占用者')
+    await click('cancel/4')
+    await waitFor(()=>state.monitor.running.some(r=>r.id===7),'目录释放后继续执行')
+    await click('job/5')
+    await click('cancel/5')
+    await waitFor(()=>!state.monitor.running.some(r=>r.id===5),'取消运行任务')
+    await click('job/7')
+    await waitFor(()=>$('#output') && $('#trace').textContent.includes('匹配分'),'详情跟随完成并保留路由')
+    await click('dismiss')
+    await click('filter/issues')
+    assert($$('#runHistory .run-row').length===1,'只列出失败或中断')
+    await type('search','#6')
+    assert($('#runHistory [data-action="job/6"]'),'按任务编号定位')
+    await type('search','未连接')
+    assert($('#runHistory [data-action="job/6"]'),'按失败原因定位')
+    await click('job/6')
+    await click('retry/6')
+    await waitFor(()=>currentSheet?.kind==='draft' && currentSheet.id===8,'重试仍需确认')
+    assert(!state.monitor.queued.length && !state.monitor.running.length,'重试不直接执行')
+    await click('dismiss')
+    await click('page/home')
+    await click('newJob')
+    assert(!val('space') && !val('agent'),'没有目标时不预选执行器')
+    $('#agent').value='claude'
+    $('#agent').dispatchEvent(new Event('change',{bubbles:true}))
+    await type('prompt','为溪流搜索整理验收建议')
+    assert(val('space')==='stream' && val('agent')==='claude','先选 Agent 不阻止工作区推荐')
+    await click('draftOnly')
+    await waitFor(()=>state.jobs.some(j=>j.id===9 && j.agent==='claude'),'保存 Agent 选择')
+    const last=await rpc('job',{id:9})
+    assert(last.route.recommendation.agent==='codex' && last.route.initial.agent==='claude','保留推荐与手选 Agent')
+    await click('newJob')
+    $('#agent').value='pi'
+    $('#agent').dispatchEvent(new Event('change',{bubbles:true}))
+    $('#prompt').value='待定事项'
+    $('#prompt').dispatchEvent(new Event('input',{bubbles:true}))
+    await waitFor(()=>!$('[data-action="draftOnly"]').disabled && $('#route').textContent.includes('不足'),'手选 Agent 后暂不选工作区')
+    assert(!val('space') && $('#sendNow').disabled,'未选择目标不能执行')
+    await click('draftOnly')
+    await waitFor(()=>state.jobs.some(j=>j.id===10 && j.agent==='pi' && !j.space),'无匹配时保留已选 Agent')
+    await click('job/10')
+    await selectValue('space','stream')
+    assert(val('agent')==='pi','补选工作区不覆盖已选 Agent')
+    await click('dismiss')
   }
   try {
     if(state.demo && state.spaces.length===0) {
@@ -36,6 +145,10 @@ void (async () => {
       await click('dismissHint')
       await waitFor(()=>!state.directoryHint,'忽略 dsh 目录建议')
       await take('welcome')
+      await click('page/monitor')
+      assert($('.monitor-idle') && !$('.run-row'),'空白库监控页')
+      await take('monitor-empty')
+      await click('page/home')
       await click('spaceNew')
       await type('root',state.home+'/sample/first')
       await click('inspect')
@@ -43,7 +156,7 @@ void (async () => {
       assert(val('mode')==='plan' && !checked('personal'),'默认分析模式，关闭个人记忆')
       assert(val('refs').includes('AGENTS.md') && val('summary')==='溪流移动端','识别常见文档和用途')
       await type('label','溪流移动端')
-    await click('saveSpace')
+      await click('saveSpace')
       await waitFor(()=>currentSheet?.kind==='starter','首任务引导')
       await take('starter')
       await click('starterJob/first')
@@ -73,6 +186,11 @@ void (async () => {
       return
     }
     assert(state.demo && state.jobs.length===4,'必须在隔离的演示库中运行')
+    if(state.paused) {
+      await monitorScenario()
+      await rpc('testDone')
+      return
+    }
     await take('home')
     await take('pet-wait')
     await click('job/4')
@@ -122,6 +240,11 @@ void (async () => {
     await click('requestPlan')
     await waitFor(()=>state.plans[0]?.status==='ready','完成分工')
     assert(state.jobs.length===8 && state.jobs.filter(j=>j.origin==='planner').every(j=>j.status==='proposed'),'分工不自动执行')
+    await click('page/monitor')
+    await click('plan/1')
+    assert($('#trace').open && $('#trace').textContent.includes('分工就绪'),'监控页可查看规划记录')
+    await click('dismiss')
+    await click('page/plans')
     await click('plan/1')
     await take('plan')
     await click('job/7')
@@ -131,7 +254,7 @@ void (async () => {
     await click('dismiss')
     await click('page/settings')
     await take('settings')
-    for(const n of [1,2,0]) {
+    for(const n of [1,2,3,0]) {
       await click('skin/'+n)
       await waitFor(()=>state.skin===state.skins[n],'切换外观')
       if(n!==0) await take('pet-skin-'+n)

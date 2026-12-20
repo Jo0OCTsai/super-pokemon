@@ -5,17 +5,18 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { Store } from '../src/store.mjs'
-import { check, now, which, defaultHome, line, redact } from '../src/common.mjs'
+import { check, which, defaultHome, line, redact, configAt, defaults } from '../src/common.mjs'
 import { availability } from '../src/execution.mjs'
 import { inspectLocal, saveSpace, suggest } from '../src/spaces.mjs'
 import { proposeNote, reviewNote, recentNotes, recall, syncVault, contextFor, vault, workspaceIndex, auditMemory } from '../src/memory.mjs'
 import { receive, feishuMessage } from '../src/events.mjs'
 import { submit, approve, cancel, feedback, retry } from '../src/jobs.mjs'
 import { perform } from '../src/app.mjs'
+import { daemonOnline } from '../src/monitor.mjs'
 import { startDaemon } from '../src/daemon.mjs'
 import { seedDemo } from '../src/demo.mjs'
 import { service } from '../src/service.mjs'
-import { requestPlan, getPlan, cancelPlan } from '../src/plans.mjs'
+import { requestPlan, cancelPlan } from '../src/plans.mjs'
 import { addSkin, switchVault, skins } from '../src/settings.mjs'
 import { searchPath } from '../src/runtime.mjs'
 
@@ -28,6 +29,7 @@ const usage = [
   '  spm stop                       请求退出当前桌宠和值守进程',
   '  spm init [--vault DIR]         初始化个人库，可指定 Obsidian 根目录',
   '  spm doctor | status            环境检查 / 值守和队列状态',
+  '  spm monitor                    查看并发占用、排队原因和近期执行记录',
   '  spm service install|status|restart|uninstall|print [--headless]',
   '  spm inspect DIR                预览常用说明文件及项目标记',
   '  spm space list',
@@ -69,7 +71,7 @@ const print = result => {
 function status(store) {
   const services=store.services()
   return {
-    running: !!services.daemon?.owner && now()-services.daemon.heartbeat<15000,
+    running: daemonOnline(services.daemon),
     paused:store.get('paused',false), home:store.home,
     queue:store.many('SELECT status,count(*) AS count FROM jobs GROUP BY status'),
     unread:store.one('SELECT count(*) AS n FROM events WHERE seen=0').n,
@@ -107,6 +109,7 @@ function command(store,action,rest,args) {
         dependencies:Object.fromEntries(['dsh','ssh','docker','lark-cli','swiftc'].map(name=>[name,which(name)??null])),
         feishuEnabled:store.config.feishu.enabled,spaces:store.spaces().map(s=>s.id),...status(store)}
     case 'status':return status(store)
+    case 'monitor':return perform(store,'monitor')
     case 'stop': {
       const owner=store.services().daemon?.owner
       if(!owner) return '值守未在运行'
@@ -118,7 +121,7 @@ function command(store,action,rest,args) {
     case 'suggest':return suggest(store,rest.join(' '),process.cwd())
     case 'plan':return requestPlan(store,{planner:args.agent||'codex',goal:rest.join(' '),spaces:args.space?.split(',')})
     case 'plans':return store.many('SELECT id,goal,planner,status,error,updated FROM plans ORDER BY id DESC LIMIT 50')
-    case 'plan-show':return getPlan(store,id)
+    case 'plan-show':return perform(store,'plan',{id})
     case 'plan-cancel':return cancelPlan(store,id)
     case 'preview':return contextFor(store,store.requireSpace(a),rest.slice(1).join(' ')).payload
     case 'ask': {
@@ -133,7 +136,8 @@ function command(store,action,rest,args) {
     case 'retry':return retry(store,id,rest.slice(1).join(' '))
     case 'feedback':return feedback(store,id,b)
     case 'jobs':return store.many('SELECT id,prompt,origin,space,agent,status,feedback,updated FROM jobs ORDER BY id DESC LIMIT 100')
-    case 'job':return store.job(id)
+    // Keep the original local CLI field. The workbench never needs raw adapter arguments.
+    case 'job':return store.read(()=>({...perform(store,'job',{id}),plan:store.job(id).plan}))
     case 'events':return store.many('SELECT * FROM events ORDER BY id DESC LIMIT 100')
     case 'note':{
       const note=proposeNote(store,{scope:a,kind:b,body:tail.join(' ')})
@@ -174,8 +178,14 @@ async function main() {
   if(action==='inspect') return print(inspectLocal(resolve(rest[0]||'.')))
   const demo=action==='demo'
   const home=demo?mkdtempSync(join(tmpdir(),'sprout-demo-')):args.home?resolve(args.home):defaultHome()
-  const store=new Store(home)
+  // A broken configuration is itself a reason to inspect the queue. Only the
+  // read-only monitor may open without valid dispatch configuration.
+  const store=new Store(home,action==='monitor'?defaults():undefined)
   try {
+    if(action==='monitor') {
+      try { store.config=configAt(store.home) }
+      catch { store.config.parallel=null }
+    }
     if(demo) seedDemo(store)
     if(demo||action==='start'||action==='open') {
       if(!args.headless && process.platform!=='darwin') check(!demo,'桌宠演示需要 macOS')

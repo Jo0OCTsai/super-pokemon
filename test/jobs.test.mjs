@@ -7,7 +7,7 @@ import { Store } from '../src/store.mjs'
 import { defaults } from '../src/common.mjs'
 import { saveSpace } from '../src/spaces.mjs'
 import { submit, approve, claim, retry, cancel, recover, settle } from '../src/jobs.mjs'
-import { Workers, adapter, launchSpec, runProcess, quote, childEnvironment } from '../src/execution.mjs'
+import { Workers, adapter, launchSpec, runProcess, quote, childEnvironment, ExecutionTimeout } from '../src/execution.mjs'
 import { acquire } from '../src/daemon.mjs'
 const add=(store,space='api',prompt='分析目录')=>approve(store,submit(store,{space,prompt}).id)
 test('多客户端争用时只有一个值守者，父子目录互斥，另一个项目可并行',t=>{
@@ -132,7 +132,7 @@ test('本地真实进程 stdin、异常、取消、超时、输出上限',async 
   await assert.rejects(run('process.exit(0)'),/未返回内容/)
   await assert.rejects(run('process.stderr.write("401 unauthorized");process.exit(1)'),/登录/)
   await assert.rejects(run('process.stdout.write("a".repeat(2000005))'),/2 MB/)
-  await assert.rejects(run('setInterval(()=>{},500)',{timeoutMs:55}),/超时/)
+  await assert.rejects(run('setInterval(()=>{},500)',{timeoutMs:55}),e=>e instanceof ExecutionTimeout && /超时/.test(e.message))
   const controller=new AbortController()
   const proc=run('setInterval(()=>{},500)',{signal:controller.signal})
   controller.abort(new Error('测试取消'))

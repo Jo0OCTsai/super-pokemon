@@ -36,11 +36,12 @@ export function seedDemo(store) {
     if (j.id === 1) feedback(store, j.id, 'useful')
     const old = now() - (3 - j.id) * 1300_000
     store.run('UPDATE jobs SET created=?,started=?,updated=? WHERE id=?', old - 80000, old - 60000, old, j.id)
+    store.run("UPDATE execution_records SET queued=?,started=?,finished=? WHERE kind='job' AND ref=?",old-67000,old-60000,old,j.id)
     store.run('UPDATE events SET created=?,seen=1 WHERE job=?', old, j.id)
   }
   receive(store, 'feishu', { key: 'demo-1', title: '飞书 · 新任务待确认', body: '整理发布手册，列出上线前的检查项',
     task: { prompt: '整理发布手册，列出上线前的检查项' } })
-  submit(store, { origin: 'dsh', space: 'stream', prompt: '排查移动端搜索结果重复的问题，给出修复建议' })
+  submit(store, { origin: 'dsh', cwd: api, prompt: '排查移动端搜索结果重复的问题，给出修复建议' })
   store.run('UPDATE events SET created=created-180000 WHERE job=3')
   store.run('UPDATE jobs SET created=created-180000 WHERE id=3')
   store.service('dsh', '演示数据')

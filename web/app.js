@@ -27,7 +27,7 @@ let state, frames, page='home', category='all', focusSpace='', search='', noteSc
 let seq = 0, currentSheet, toastTimer, composing=false, revision=0, viewKey='', draft=null
 let happyUntil=0, moodTimer
 const pending = new Map()
-const tabs = {home:'工作台', inbox:'消息', plans:'智能分工', spaces:'工作区', notes:'记忆库', settings:'设置'}
+const tabs = {home:'工作台', inbox:'消息', plans:'智能分工', monitor:'执行监控', spaces:'工作区', notes:'记忆库', settings:'设置'}
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
 const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + kindLabel(s.kind)])
@@ -35,6 +35,7 @@ const showPath = s => state.demo && s.root.startsWith(state.home+'/sample/') ? s
 const noteScopes = () => [['personal','个人'], ...spaceOptions()]
 const modes = { plan:'分析模式', work:'允许工作区改动' }
 const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key, agentLabel(key) + (info.custom ? ' · 自定义' : s?.kind === 'local' && !info.path ? ' · 未检测到' : '')])
+const draftAgents = s => s ? agentOptions(s) : [['','按工作区推荐'],...agentOptions(s)]
 const quiet = () => state.quiet > Date.now()
 const sprite = (mood='idle') => `<div class="sprite" data-pose="${mood}"></div>`
 const formatTime = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
@@ -95,12 +96,12 @@ window.receive = message => {
       if (modal.open && currentSheet?.kind === 'plan') {
         const item=state.plans.find(p=>p.id===currentSheet.id)
         const prior=before?.plans.find(p=>p.id===currentSheet.id)
-        if(item && (prior?.status!==item.status || item.status==='ready' && before?.jobs.some(j=>j.status!==state.jobs.find(i=>j.id===i.id)?.status))) showPlan(item.id).catch(report)
+        if(loadChanged(before,'plan',currentSheet.id) || item && (prior?.status!==item.status || item.status==='ready' && before?.jobs.some(j=>j.status!==state.jobs.find(i=>j.id===i.id)?.status))) showPlan(currentSheet.id,currentSheet).catch(report)
       }
       if (modal.open && currentSheet?.kind === 'result') {
         const item=state.jobs.find(j => j.id===currentSheet.id)
         const prior=before?.jobs.find(j => j.id===currentSheet.id)
-        if (item && prior?.status !== item.status) showJob(item.id).catch(report)
+        if (loadChanged(before,'job',currentSheet.id) || item && prior?.status !== item.status) showJob(currentSheet.id,currentSheet).catch(report)
       }
     }
   } else if(message.type === 'latest' && !modal.open) {
@@ -121,7 +122,8 @@ function renderRail() {
     <nav class="nav">
       ${navRow('home','home','工作台')}
       ${navRow('inbox','inbox','消息',state.unread)}
-      ${navRow('plans','branch','智能分工',state.plans.filter(p=>['running','queued'].includes(p.status)).length)}
+      ${navRow('plans','branch','智能分工',[...state.monitor.running,...state.monitor.queued].filter(r=>r.kind==='plan').length)}
+      ${navRow('monitor','activity','执行监控',state.monitor.running.length+state.monitor.queued.length)}
       ${navRow('spaces','grid','工作区')}
       ${navRow('notes','book','记忆库',state.counts.pending)}
     </nav>
@@ -146,8 +148,9 @@ function render() {
   if (composing && preserveSearch) return
   const scroll = $('#main').scrollTop
   renderRail()
-  $('#page').innerHTML = ({home:homePage,inbox:inboxPage,plans:plansPage,spaces:spacePage,notes:notesPage,settings:settingsPage})[page]()
+  $('#page').innerHTML = ({home:homePage,inbox:inboxPage,plans:plansPage,monitor:monitorPage,spaces:spacePage,notes:notesPage,settings:settingsPage})[page]()
   drawArt($('#page'))
+  refreshClocks()
   $('#main').scrollTop = scroll
   if(preserveSearch && $('#search')) { $('#search').focus(); $('#search').setSelectionRange(start,end) }
 }
@@ -285,8 +288,9 @@ async function savePlan() {
   navigate('plans')
   toast(state.paused?'已排队，恢复分发后开始拆分':'正在准备分工，完成后会提醒你')
 }
-async function showPlan(id) {
+async function showPlan(id,refresh) {
   const p=await rpc('plan',{id})
+  if(refresh && currentSheet!==refresh) return
   const live=['running','queued'].includes(p.status)
   const [ic,text,tone]=planTheme({...p,total:p.steps.length,accepted:p.steps.filter(j=>j.feedback==='useful').length})
   const rows=p.steps.map(j=>`<div class="plan-step">
@@ -294,7 +298,7 @@ async function showPlan(id) {
     ${jobRow(j)}</div>`).join('')
   sheet('plan','分工 #'+p.id,group(chip(text,tone),chip(agentLabel(p.planner)),hint(formatTime(p.created)))+
     `<p class="reading">${esc(p.goal)}</p>`+
-    (live?notice(p.stop?'正在取消…':'完成后会通知你，可以先关闭窗口。',ic):'')+
+    executionInfo(p,'plan',refresh ? !!$('#trace')?.open : page==='monitor')+
     (p.error?notice(esc(p.error),ic,'warm'):'')+
     (rows?notice('点击任务查看验收条件。请自行确认前置步骤，跨工作区需要的内容由你手动摘录。','branch')+rows:''),
     (live?action('cancelPlan/'+id,'取消拆分','danger','',''+(p.stop?'disabled':'')):action('repeatPlan/'+id,'重新拆分','ghost push','retry'))+
@@ -464,8 +468,9 @@ function sheet(kind,title,body,footer,info={}) {
   if(!modal.open) modal.showModal()
   drawArt(modal)
   $('.content').scrollTop=0
+  refreshClocks()
 }
-function dismiss() { modal.close(); currentSheet=null; draft=null; revision++ }
+function dismiss() { modal.close(); currentSheet=null; draft=null; revision++; clearTimeout(updateTimer); refreshClocks() }
 function showSpace(id='', suggested={}) {
   const s=space(id) || {}
   const kind = suggested.kind || s.kind || 'local', local=kind==='local'
@@ -535,25 +540,38 @@ function contextPreview(payload) {
       ${rows||hint('尚无匹配摘录。')}${hint('以执行时的文件为准，文档只作为参考。')}</div></details>`
 }
 let updateTimer
+function draftReason(route,selected,agent) {
+  if(!route) return draft.reason || '已选择工作区'
+  const changed=selected && (selected!==route.space || agent!==route.agent)
+  const target=route.space && changed?'原目标 '+routeTarget(route)+' · ':''
+  const prefix=draft.id && val('prompt')!==draft.prompt?'提交时的依据 · ':''
+  const why=route.space || !selected?ruleText(route):route.code==='tie'?'最高分并列':'原先未匹配工作区'
+  return prefix+target+why+(changed?' · 已手动选择':'')
+}
 async function updateDraft(recommend) {
   if(currentSheet?.kind!=='draft') return
+  clearTimeout(updateTimer)
   $('#sendNow').disabled=true
+  const save=$('[data-action="draftOnly"]')
+  if(save) save.disabled=true
   draft.stamp=null
   const tick=++revision, prompt=val('prompt')
-  if(recommend && !draft.fixed && prompt.trim()) {
-    const result=await rpc('suggest',{prompt})
+  if(recommend && !draft.fixed) {
+    const result=prompt.trim()?await rpc('suggest',{prompt}):{reason:'可以按工作区介绍、关键词和历史反馈推荐。'}
     if(tick!==revision||currentSheet?.kind!=='draft') return
     $('#space').value=result.space||''
-    $('#agent').innerHTML=options(agentOptions(space(result.space)),result.agent)
-    $('#route').textContent=result.space ? result.reason + ' · 匹配分 ' + result.score + ' · 领先 ' + result.margin + ' 分' : result.reason
+    $('#agent').innerHTML=options(draftAgents(space(result.space)),draft.requestedAgent||result.agent)
+    $('#route').textContent=ruleText(result)
   }
   const s=space(val('space')), agent=val('agent')
   $('#scopeSummary').innerHTML=scopeSummary(s,agent)
   $('#preview').innerHTML=''
+  if(save) save.disabled=!prompt.trim()
   if(s){
-    const payload=await rpc('context',{space:s.id,agent,prompt})
+    const payload=await rpc('context',{space:s.id,agent,prompt,id:draft.id||null,direct:draft.direct})
     if(tick===revision&&currentSheet?.kind==='draft') {
       draft.stamp=payload.stamp
+      $('#route').textContent=draftReason(draft.route?.recommendation||payload.route,s.id,agent)
       $('#scopeSummary').innerHTML=scopeSummary(payload.space,agent,payload.agentInfo)
       $('#preview').innerHTML=contextPreview(payload)
       $('#sendNow').disabled=!prompt.trim()||(!state.demo&&s.kind==='local'&&!payload.agentInfo?.path)
@@ -561,13 +579,14 @@ async function updateDraft(recommend) {
   }
 }
 function jobDraft(job={},target='') {
-  const selected=target||job.space||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
+  const selected=job.id?job.space||'':target||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
   const s=space(selected)
-  draft={...job,fixed:!!selected}
+  draft={...job,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:!selected && job.agent}
   const prompt=area('任务内容','prompt',job.prompt,'描述要完成的事、交付物和验收标准…')
   const details=job.id?group(chip(sourceLabel(job.origin)),hint('任务 #'+job.id+(job.parent?' · 重试 #'+job.parent:''))):''
-  sheet('draft',job.id?'确认任务':'新建任务',`${details}${planLink(job)}${prompt}
-    <div class="cols">${select('工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select('执行 Agent','agent',agentOptions(s),job.agent||s?.agent)}</div>
+  const recheck=job.id && job.reason?.includes('配置发生变化')?notice('执行配置发生变化，请重新核对目标、权限和资料。','shield','warm'):''
+  sheet('draft',job.id?'确认任务':'新建任务',`${details}${recheck}${planLink(job)}${prompt}
+    <div class="cols">${select('工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select('执行 Agent','agent',draftAgents(s),job.agent||s?.agent)}</div>
     <div class="between"><small id="route">${esc(job.reason || (selected?'已选择工作区':'可以按工作区介绍、关键词和历史反馈推荐。'))}</small>
       ${state.spaces.length?'':action('spaceNew','添加工作区','link','plus')}</div>
     <div class="col" id="scopeSummary"></div><div id="preview"></div>
@@ -576,33 +595,34 @@ function jobDraft(job={},target='') {
     (job.id?'':action('draftOnly','存为待确认','ghost'))+
     action('sendNow','确认分发','btn','plane','id="sendNow" disabled'),{id:job.id})
   if(!job.id) $('#prompt').focus()
-  updateDraft(!selected).catch(report)
+  updateDraft(!selected&&!job.id).catch(report)
 }
 async function saveDraft(send) {
-  const values={prompt:val('prompt'),space:val('space'),agent:val('agent')}
+  const values={prompt:val('prompt'),space:val('space'),agent:val('agent')||null,direct:draft.direct}
   const inPlan=!!draft.item
   if(send) {
     try { await rpc('dispatch',{id:draft.id||null,stamp:draft.stamp,...values}) }
     catch(error) { await updateDraft(false);throw error }
   } else await rpc('propose',values)
   dismiss()
-  navigate(inPlan?'plans':'home')
+  navigate(page==='monitor'?'monitor':inPlan?'plans':'home')
   toast(send?'已加入执行队列':'已存为待确认任务')
 }
-async function showJob(id) {
+async function showJob(id,refresh) {
   const j=await rpc('job',{id})
+  if(refresh && currentSheet!==refresh) return
   if (j.status==='proposed') return jobDraft(j)
   const s=space(j.space), live=['queued','running'].includes(j.status)
   const refs=JSON.parse(j.inputs||'[]')
   const candidate=state.notes.find(n=>n.job===id&&n.status==='pending')
   const result=j.result?`<div class="between"><h3>执行结果</h3>${square('copyResult','copy','复制结果')}</div>
     <div class="reading" id="output">${esc(j.result)}</div>`:''
-  const meta=`<div class="between">${group(statusChip(j),chip(sourceLabel(j.origin)),chip(agentLabel(j.agent)))}${hint(formatTime(j.updated))}</div>
+  const meta=`<div class="between">${group(statusChip(j),chip(sourceLabel(j.origin)),chip(agentLabel(j.agent)))}${hint(formatTime(j.execution?.finished||j.started||j.updated))}</div>
     <p class="reading">${esc(j.prompt)}</p>
     <div class="tint summary-grid"><b>工作区</b><span class="path">${esc(labelOf(j.space))} · ${esc(s?showPath(s):'')}</span>
     <b>资料来源</b><span class="path">${esc(refs.length?refs.map(n=>labelOf(n.scope)+'/'+n.ref).join('、'):'暂无摘录')}</span></div>`
-  sheet('result','任务 #'+j.id,meta + planLink(j) + (j.error?notice(esc(j.error),'error','warm'):'') + result +
-    (live?notice(j.stop?'正在请求取消，请核对目标环境的实际变更。':j.status==='queued'?'已排队。同一工作区只会执行一个任务。':'Agent 正在目标工作区处理，关闭此窗口后仍会继续。',j.status==='running'?'busy':'wait'):'') +
+  const traceOpen=refresh ? !!$('#trace')?.open : page==='monitor'
+  sheet('result','任务 #'+j.id,meta + executionInfo(j,'job',traceOpen) + planLink(j) + (j.error?notice(esc(j.error),'error','warm'):'') + result +
     (candidate?`<div class="between tint"><div class="grow">${hint('从结果提取了一条候选笔记')}<p class="ell">${esc(candidate.body)}</p></div>${action('note/'+candidate.id,'审核','small-btn','book')}</div>`:'')+
     (j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
     live?action('cancel/'+id,'取消任务','danger','',''+(j.stop?'disabled':''))+action('dismiss','关闭'):
@@ -687,7 +707,7 @@ async function handle(cmd) {
     case 'job': return showJob(id)
     case 'event': return showEvent(id)
     case 'readAll': await rpc('seen',{id:'all'});toast('消息已标为已读'); break
-    case 'convert': return jobDraft(await rpc('convert',{id}))
+    case 'convert': return showJob((await rpc('convert',{id})).id)
     case 'draftOnly': return saveDraft(false)
     case 'sendNow': return saveDraft(true)
     case 'cancel': await rpc('cancel',{id});dismiss();toast('已请求取消');break
@@ -782,10 +802,13 @@ document.addEventListener('change',event=>{
   if(id==='policy') $('#refBox').hidden=val('policy')==='vault'
   if(id==='noteScope') { noteScope=val(id);render() }
   if(currentSheet?.kind==='draft' && ['space','agent'].includes(id)) {
-    draft.fixed=id==='agent'||!!val('space')
+    if(id==='agent') draft.requestedAgent=val('agent')
     if(id==='space') {
       const s=space(val(id))
-      $('#agent').innerHTML=options(agentOptions(s),s?.agent)
+      draft.fixed=!!s
+      if(!s) draft.direct=false
+      else if(!draft.id && !val('prompt').trim()) draft.direct=true
+      $('#agent').innerHTML=options(draftAgents(s),draft.requestedAgent||s?.agent)
       $('#route').textContent=s?'已指定工作区':'按任务内容推荐'
     }
     updateDraft(!draft.fixed).catch(report)
@@ -797,6 +820,8 @@ document.addEventListener('input',event=>{
     revision++
     clearTimeout(updateTimer)
     $('#sendNow').disabled=true
+    const save=$('[data-action="draftOnly"]')
+    if(save) save.disabled=true
     updateTimer=setTimeout(()=>updateDraft(true).catch(report),220)
   }
 })

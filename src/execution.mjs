@@ -8,6 +8,7 @@ import { contextFor, buildPrompt } from './memory.mjs'
 
 const zcodeBundle = '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs'
 const zcodeProviders = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json'
+export class ExecutionTimeout extends Error {}
 export function adapter(config, id, { kind = 'local', mode = 'plan' } = {}) {
   const editable = mode === 'work'
   const sandbox = editable ? 'workspace-write' : 'read-only'
@@ -131,7 +132,7 @@ export async function runProcess(spec, { agent, timeoutMs, signal, spawnChild = 
     }
     const cancel = () => stop(signal.reason || new Error('用户已取消'))
     signal.addEventListener('abort', cancel, { once: true })
-    const timeout = setTimeout(() => stop(new Error('任务超时，已终止本地进程。远端执行状态请另行核对。')), timeoutMs)
+    const timeout = setTimeout(() => stop(new ExecutionTimeout('任务超时，已终止本地进程。远端执行状态请另行核对。')), timeoutMs)
     proc.on('error', e => {
       error = new Error(e.code === 'ENOENT' ? '找不到 ' + spec.bin + '，请安装或检查 PATH' : '进程启动失败 ' + (e.code || e.name))
     })
@@ -177,16 +178,19 @@ export class Workers {
   }
   async work(job, signal) {
     const store = this.store
-    let result, failure
+    let result, failure, issue
     try {
       const space = store.requireSpace(job.space)
       const { sources, payload } = contextFor(store, space, job.prompt)
       const spec = launchSpec(store.config, space, job.agent, buildPrompt(job, space, payload))
       saveInputs(store, job.id, sources)
       result = await this.runner(spec, { agent: job.agent, timeoutMs: store.config.timeoutSeconds * 1000, signal })
-    } catch (error) { failure = error.message || '无法启动' }
+    } catch (error) {
+      failure = error.message || '无法启动'
+      if (error instanceof ExecutionTimeout) issue = 'timeout'
+    }
     const status = this.closing && signal.aborted ? 'interrupted' : failure ? 'failed' : 'succeeded'
-    settle(store, job.id, status, result, failure)
+    settle(store, job.id, status, result, failure, issue)
   }
   async close() {
     this.closing = true

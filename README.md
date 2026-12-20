@@ -2,11 +2,11 @@
 
 [产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md)
 
-新旧命令 `/spm` 和 `/sprout` 共用原数据目录。
+**0.2.0** 增加了[执行监控和分发记录](docs/guide.md#执行监控)。新旧命令 `/spm` 和 `/sprout` 共用原数据目录。
 
 独立运行的 SuperAgent 工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
 
-![super-pokemon工作台，含演示数据](docs/screens/home.png)
+![super-pokemon 工作台，含演示数据](docs/screens/home.png)
 
 ## 先用 30 秒体验
 
@@ -17,20 +17,30 @@
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出super-pokemon与后台」。
 
+## 任务为什么还在排队
+
+打开侧栏「执行监控」。图里两个名额都在使用，任务 #7 还要等 #4 释放目录。即使 #5 先结束，#7 也得继续等。打开 #7，点击占用目录的任务号就能查看 #4。
+
+![执行监控中的并发占用、排队原因和异常记录](docs/screens/monitor.png)
+
+点开任务的「分发记录」，可以核对推荐依据、手动改派的目标、等待和运行时长。查看记录无需调用模型。终端可用 `node bin/sprout.mjs monitor` 查看同一队列。
+
+**从旧版升级** 时，等手头的任务和规划结束，完全退出旧后台，再启动新应用。若同时使用 dsh 插件，也按下方步骤更新插件。原有任务、工作区和笔记保留，旧记录缺少的时间或分数不会补算。
+
 ## 安装到 dsh Desktop
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
 2. 保留 `dist` 目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
-3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开super-pokemon。两种入口共用同一个本地值守进程。
+3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开 super-pokemon。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.1.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.2.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.1.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.2.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/sprout.mjs start --headless`。
 
@@ -65,8 +75,8 @@ dsh Agent 还可调用 `spm_recall` 和 `spm_propose`。两个工具按会话目
 ## 工作区、Agent 和消息
 
 - 支持本地目录、已有 SSH 别名和本地 Docker 运行中的容器。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
-- 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。以 `/sprout` 开头的消息会变成待确认任务。插件不向飞书回发内容。
-- 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制super-pokemon管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
+- 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。用 `/spm` 或 `/sprout` 加空格和任务正文可创建待确认任务。插件不向飞书回发内容。
+- 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制 super-pokemon 管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
 - 「设置 → 登录时启动」可启用下次登录值守。默认关闭。机器休眠、退出登录或关机期间不会运行。后台不会自动重放中断的任务。
 
 ## 命令行
@@ -84,6 +94,8 @@ node bin/sprout.mjs atlas 搜索
 node bin/sprout.mjs preview api '检查分页游标'
 node bin/sprout.mjs ask '检查分页游标' --space api
 node bin/sprout.mjs jobs
+node bin/sprout.mjs monitor
+node bin/sprout.mjs job 1
 ```
 
 `ask` 默认仅创建提议。用 `node bin/sprout.mjs approve 1` 确认指定任务。也可通过显式指定 `--space api --run` 直接授权该次命令入队。执行、飞书监听和自动同步需要后台运行。
@@ -94,4 +106,4 @@ node bin/sprout.mjs jobs
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.sprout-agent`，可以用 `SPROUT_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
-- 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。内置桌宠为原创像素形象青柚、杏仁与星莓。未打包或自动下载宝可梦角色动画。导入本地素材时请确认你具有使用权限。
+- 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。另有青柚、杏仁与星莓三款内置形象。导入本地素材时请确认你具有使用权限。

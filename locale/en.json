@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Sprout · SuperAgent",
-    "description": "A desktop companion that monitors dsh and Feishu, routes reviewed tasks to agents and recalls approved workspace notes."
+    "title": "super-pokemon · SuperAgent",
+    "description": "Route approved tasks, monitor execution across workspaces and recall reviewed notes. The desktop companion shows dsh and Feishu activity."
   }
 }

@@ -7,12 +7,15 @@
 3. **接入 dsh**。第一次先运行一次 DeepSeek Harness，然后用 ⌘Q 完全退出。双击「安装到 dsh Desktop.command」。安装后保留同目录的 `super-pokemon-dsh` 插件包。重新打开 dsh 输入 `/spm status` 和 `/spm open`。
 4. **值守**。关掉工作台窗口后仍在后台运行。点击菜单栏的闪电尾巴图标可以重新打开或退出。在「设置」中可选登录时启动、飞书长连接、个人 Obsidian 库和外观。
 
-此包供 Apple Silicon Mac 本机使用，采用临时签名，未经公证。应用需要 Node.js 24+，支持常见安装位置和兼容的 DeepSeek Harness 运行时。桌宠形象为原创，支持导入本地 PNG / GIF。
+任务一直在等时，点侧栏「执行监控」查看并发占用和排队原因。打开任务的「分发记录」可核对推荐、实际选择和耗时。升级前请等待已有任务和规划结束，再完全退出旧后台。新版沿用原工作区和笔记。
+
+此包供 Apple Silicon Mac 本机使用，采用临时签名，未经公证。应用需要 Node.js 24+，支持常见安装位置和兼容的 DeepSeek Harness 运行时。默认形象为皮卡丘，还可选青柚、杏仁、星莓或导入有使用权限的本地 PNG / GIF。
 
 独立应用里的 CLI 入口为 `super-pokemon.app/Contents/Resources/bin/sprout.mjs`。安装 Node 24 后，可在这个文件夹里运行以下命令。
 
 ```sh
 node "./super-pokemon.app/Contents/Resources/bin/sprout.mjs" doctor
+node "./super-pokemon.app/Contents/Resources/bin/sprout.mjs" monitor
 ```
 
 [使用手册](docs/guide.md)　[记忆设计](docs/memory.md)　[扩展与验证](docs/development.md)

@@ -3,8 +3,9 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { check, agentIds, line, clean, now, redact } from './common.mjs'
-import { launchSpec, runProcess } from './execution.mjs'
+import { ExecutionTimeout, launchSpec, runProcess } from './execution.mjs'
 import { submit } from './jobs.mjs'
+import { enqueueRecord, startRecord, finishRecord } from './records.mjs'
 import { terms, overlap } from './spaces.mjs'
 
 // Only project cards explicitly selected in the UI are made available to the planner.
@@ -29,14 +30,22 @@ export function requestPlan(store, data) {
   check(goal && goal.length<=3000 && goal===redact(goal),'请输入不含凭据的目标，最多 3000 字')
   checkPlanner(store,data.planner)
   const catalog=catalogFor(store,data.spaces,goal)
-  const id=store.run("INSERT INTO plans(goal,planner,catalog,status,created,updated) VALUES (?,?,?,'queued',?,?)",
-    goal,data.planner,JSON.stringify(catalog),now(),now()).lastInsertRowid
-  return getPlan(store,id)
+  return store.tx(()=>{
+    const time=now()
+    const id=store.run("INSERT INTO plans(goal,planner,catalog,status,created,updated) VALUES (?,?,?,'queued',?,?)",
+      goal,data.planner,JSON.stringify(catalog),time,time).lastInsertRowid
+    enqueueRecord(store,'plan',id,time)
+    return getPlan(store,id)
+  })
 }
 export function cancelPlan(store,id) {
-  const row=store.run("UPDATE plans SET stop=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,updated=? "+
-    "WHERE id=? AND status IN ('running','queued')",now(),id)
-  check(row.changes,'此规划已结束')
+  store.tx(()=>{
+    const time=now()
+    const row=store.one("UPDATE plans SET stop=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,updated=? "+
+      "WHERE id=? AND status IN ('running','queued') RETURNING status,created",time,id)
+    check(row,'此规划已结束')
+    if(row.status==='cancelled') finishRecord(store,'plan',id,time,null,row.created)
+  })
 }
 export function getPlan(store,id) {
   const plan=check(store.one('SELECT * FROM plans WHERE id=?',id),'未找到分工记录')
@@ -74,7 +83,7 @@ export function parseSteps(output,catalog) {
     const key=JSON.stringify([card.id,prompt.trim()])
     check(!unique.has(key),'存在重复的分工，请重新拆分')
     unique.add(key)
-    return {space:card.id,agent:card.preferred??card.agent,after,why:line(why,240),
+    return {space:card.id,agent:card.preferred??card.agent,agentSource:card.preferred?'history':'workspace',after,why:line(why,240),
       prompt:clean(prompt)+'\n验收条件：'+clean(acceptance)}
   })
 }
@@ -84,13 +93,16 @@ export function stagePlan(store,plan,output) {
     check(store.one("SELECT id FROM plans WHERE status='running' AND stop=0 AND id=?",plan.id),'规划已取消')
     const jobs=[]
     for(const [index,step] of steps.entries()) {
-      const job=submit(store,{origin:'planner',space:step.space,agent:step.agent,prompt:step.prompt})
+      const route={kind:'plan',space:step.space,agent:step.agent,agentSource:step.agentSource,
+        reason:line('分工 #'+plan.id+' 第 '+(index+1)+' 步 · '+step.why,300)}
+      const job=submit(store,{origin:'planner',space:step.space,agent:step.agent,prompt:step.prompt},route)
       const prior=step.after ? jobs[step.after-1] : null
       store.run('INSERT INTO plan_items VALUES(?,?,?,?,?)',plan.id,index+1,job.id,prior,step.why)
-      store.run('UPDATE jobs SET reason=? WHERE id=?',line('分工 #'+plan.id+' 第 '+(index+1)+' 步 · '+step.why,300),job.id)
       jobs.push(job.id)
     }
-    store.run("UPDATE plans SET status='ready',updated=? WHERE id=?",now(),plan.id)
+    const finished=now()
+    store.run("UPDATE plans SET status='ready',updated=? WHERE id=?",finished,plan.id)
+    finishRecord(store,'plan',plan.id,finished)
     store.emit({source:'planner',key:'plan:'+plan.id,kind:'plan',title:'分工就绪 · '+jobs.length+' 个任务待确认',body:plan.goal})
     return jobs
   })
@@ -120,14 +132,31 @@ async function runLocalPlanner(store,plan,signal) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'sprout-plan-')))
   try {
     const spec=plannerSpec(store.config,plan,root)
-    return await runProcess(spec,{agent:plan.planner,signal,timeoutMs:Math.min(store.config.timeoutSeconds,180)*1000})
+    return await runProcess(spec,{agent:plan.planner,signal,timeoutMs:plannerLimit(store)*1000})
   } finally { rmSync(root,{recursive:true,force:true}) }
+}
+const plannerLimit = store => Math.min(store.config.timeoutSeconds,180)
+function claimPlan(store) {
+  if(!store.one("SELECT 1 FROM plans WHERE status='queued' LIMIT 1")) return
+  return store.tx(()=>{
+    if(store.get('paused') || store.one("SELECT 1 FROM plans WHERE status='running' LIMIT 1")) return
+    const row=store.one("SELECT id,created FROM plans WHERE status='queued' ORDER BY id LIMIT 1")
+    if(!row || store.one("SELECT count(*) AS n FROM jobs WHERE status='running'").n>=store.config.parallel) return
+    const time=now()
+    store.run("UPDATE plans SET status='running',updated=? WHERE id=?",time,row.id)
+    startRecord(store,'plan',row.id,row.created,time,plannerLimit(store))
+    return getPlan(store,row.id)
+  })
 }
 export class Planner {
   constructor(store,run=runLocalPlanner) {
     this.store=store
     this.run=run
-    store.run("UPDATE plans SET status='failed',error='此前规划被中断，请重新拆分。',updated=? WHERE status='running'",now())
+    store.tx(()=>{
+      const time=now()
+      const rows=store.many("UPDATE plans SET status='failed',error='此前规划被中断，请重新拆分。',updated=? WHERE status='running' RETURNING id",time)
+      for(const row of rows) finishRecord(store,'plan',row.id,time,'interrupted')
+    })
   }
   tick(blocked=false) {
     const store=this.store
@@ -135,26 +164,27 @@ export class Planner {
       if(store.one('SELECT stop FROM plans WHERE id=?',this.current.id)?.stop) this.current.controller.abort()
       return
     }
-    if(blocked || store.get('paused')) return
-    const row=store.one("SELECT id FROM plans WHERE status='queued' ORDER BY id LIMIT 1")
-    if(!row || store.one("SELECT count(*) AS n FROM jobs WHERE status='running'").n>=store.config.parallel) return
-    if(!store.run("UPDATE plans SET status='running',updated=? WHERE id=? AND status='queued'",now(),row.id).changes) return
-    const plan=getPlan(store,row.id)
+    if(blocked) return
+    const plan=claimPlan(store)
+    if(!plan) return
     const controller=new AbortController()
     const task=this.run(store,plan,controller.signal).then(output=>{
       if(controller.signal.aborted) throw new Error('已取消')
       return stagePlan(store,plan,output)
-    }).catch(error=>{
-      const cancelled=controller.signal.aborted || store.one('SELECT stop FROM plans WHERE id=?',plan.id)?.stop
-      const body=cancelled?'规划已取消':line(redact(error.message),360)
-      store.run('UPDATE plans SET status=?,error=?,updated=? WHERE id=?',cancelled?'cancelled':'failed',body,now(),plan.id)
+    }).catch(error=>store.tx(()=>{
+      const cancelled=store.one('SELECT stop FROM plans WHERE id=?',plan.id)?.stop
+      const issue=cancelled?null:controller.signal.aborted?'interrupted':error instanceof ExecutionTimeout?'timeout':null
+      const body=cancelled?'规划已取消':issue==='interrupted'?'后台退出，规划已中断，请重新拆分。':line(redact(error.message),360)
+      const time=now()
+      store.run('UPDATE plans SET status=?,error=?,updated=? WHERE id=?',cancelled?'cancelled':'failed',body,time,plan.id)
+      finishRecord(store,'plan',plan.id,time,issue)
       if(!cancelled) store.emit({source:'planner',key:'plan:'+plan.id,kind:'error',title:'目标拆分失败',body})
-    }).finally(()=>{this.current=null})
+    })).finally(()=>{this.current=null})
     this.current={id:plan.id,controller,task}
   }
   async close() {
     if(this.current) {
-      this.current.controller.abort()
+      this.current.controller.abort(new Error('后台退出，规划已中断，请重新拆分。'))
       await this.current.task
     }
   }

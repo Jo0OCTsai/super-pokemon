@@ -9,6 +9,8 @@
 | `src/store.mjs`、`src/jobs.mjs` | SQLite WAL、状态迁移、原子认领、授权、反馈 |
 | `src/spaces.mjs`、`src/memory.mjs` | 目录边界、文档摘录、Markdown、索引和资料检查 |
 | `src/router.mjs`、`src/scheduler.mjs` | 工作区评分、执行器推荐、队列路径互斥 |
+| `src/records.mjs`、`src/monitor.mjs` | 执行时间、并发占用、排队原因、近期结果及详情查询 |
+| `web/monitor.js`、`web/monitor.css` | 监控页面、分发记录、计时与异常筛选 |
 | `src/plans.mjs` | 在独立临时目录规划，校验结构化回复，事务性创建提议 |
 | `src/execution.mjs` | Agent 参数、目标环境、子进程生命周期和输出上限 |
 | `src/daemon.mjs`、`src/login.mjs`、`src/service.mjs` | 单实例锁、重启恢复、热加载、登录值守 |
@@ -55,6 +57,18 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 4. 正常退出后记录 `succeeded` 或 `failed`。用户取消记录 `cancelled`。后台发现上次尚在运行的任务时标记 `interrupted` 并提醒核查，不自动重放。单次 stdout 超过 2 MB 就终止，结果保留首尾约 4.8 万字符。
 5. `SPROUT_NOTE {"kind":"knowledge","body":"结论和依据"}` 仅在回答末行解析一条。`kind` 还可以是 `memory`。凭据检测和格式校验通过后成为候选，最多 1600 字。用户审核后才写入 Markdown。
 
+### 监控数据
+
+`job_routes` 随任务提交写入原推荐、初次选择，记录后续编辑和配置复核次数。任务表的 `space`、`agent` 始终表示当前选择。`execution_records` 用 `(kind, ref)` 区分任务与规划，在相同事务中保存入队、开始、结束时间和本次超时上限。反馈、取消请求和下游重试都会更新 `updated`，不能用它计算历史耗时。
+
+| 本机命令 | JSON 内容 |
+| --- | --- |
+| `spm monitor` | `online`、`blocked`、`paused`、`limit` 和 `running`、`queued`、`recent`。排队项的 `reasons` 可同时含多条限制，`job` 或 `plan` 指向占用者 |
+| `spm job N` | `route` 区分 `recommendation`、`initial`、`selected`，另有 `promptEdited` 和 `reviews`。`execution` 是该次执行记录 |
+| `spm plan-show N` | `execution` 是规划本身的执行记录。返回的每个步骤仍由用户单独确认 |
+
+时间戳使用 Unix 毫秒，`timeoutSeconds` 使用秒。配置不可读时 `monitor` 仍可查队列，返回 `blocked: true`、`limit: null`。监控快照仅读取摘要，包含标题和错误片段。单项详情含任务正文和结果，本地 CLI 的 `job` 还保留兼容字段 `plan`，可能含路径和自定义参数。对外分享前请检查内容。工作台不会把这些字段透传给桌宠。
+
 ## 复现测试
 
 ```sh
@@ -68,9 +82,9 @@ npm run test:desktop
 npm run test:release
 ```
 
-- `npm test` 使用临时目录和 Node 自带测试器，覆盖消息格式、重连和重放、反馈、索引与迁移、任务状态、子进程、规划和独立后台的完整循环。
-- `test:dsh` 用本机终端 dsh 临时 profile 离线安装并加载插件。`test:desktop` 用 Desktop 自带的 CLI 与临时 profile，检查正式 tgz 的命令、工具、图标、会话事件与 `/sprout open`。不调用真实模型。
-- `test:ui` 在 macOS 打开两个独立的临时测试实例，先用空白库，再用演示库。实际点击 WKWebView 页面并保存 `.build/screens` 截图。测试结束会关闭窗口。
+- `npm test` 使用临时目录和 Node 自带测试器，覆盖消息格式、重连和重放、反馈、索引与迁移、任务状态、路由追踪、并发与排队原因、旧库兼容、子进程、规划和独立后台的完整循环。
+- `test:dsh` 用本机终端 dsh 临时 profile 离线安装并加载插件。`test:desktop` 用 Desktop 自带的 CLI 与临时 profile，检查正式 tgz 的命令、工具、图标、会话事件与 `/spm open`。不调用真实模型。
+- `test:ui` 在 macOS 依次打开三个临时实例，覆盖首次使用、监控与改派、完整演示流程。实际点击 WKWebView 页面，检查最小窗口，保存 `.build/screens` 截图。测试结束会关闭窗口。
 - `test:agents` 使用本机 CLI、临时 HOME、假登录信息和只允许本机回环端口的固定响应服务器。检查普通任务和规划两种调用。未安装的 CLI 会标注跳过。Qoder 另用 `npm run test:qoder -- /path/to/qoder` 在禁网环境核对参数，预期止于登录。
 - `test:release` 检查校验和与可执行入口，用空白的临时 desktop 配置验证官方安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
 

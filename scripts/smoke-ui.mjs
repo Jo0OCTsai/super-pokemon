@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { root } from '../src/common.mjs'
 import { buildNative } from './build-native.mjs'
 import { Store } from '../src/store.mjs'
 import { startDaemon } from '../src/daemon.mjs'
-import { seedDemo } from '../src/demo.mjs'
+import { demoRunner, seedDemo } from '../src/demo.mjs'
 
 const testDir = join(root, '.build','screens')
 const binary = buildNative()
@@ -24,6 +25,26 @@ try {
 } finally {
   fresh.close()
   rmSync(fresh.home,{recursive:true,force:true})
+}
+const monitor=new Store(mkdtempSync(join(tmpdir(),'sprout-ui-monitor-')))
+try {
+  seedDemo(monitor)
+  monitor.set('paused',true)
+  // Keep the two test workers alive for inspection until the UI cancels them.
+  const runner=async(spec,options)=>{
+    if(spec.input.includes('复查离线数据源')) throw new Error('数据源未连接，请检查工作区配置。')
+    if(spec.input.includes('为溪流检查搜索接口') || spec.input.includes('排查移动端搜索结果重复')) {
+      await delay(30000, undefined, {signal:options.signal})
+      throw new Error('没有收到测试取消请求')
+    }
+    return demoRunner(spec,options)
+  }
+  const daemon=startDaemon(monitor,{binary,show:true,testDir,pollMs:250,runner})
+  assert.equal(await daemon.done,0,'监控、改派、取消与重试测试')
+  console.log('✓ 执行监控、路由追踪、等待原因、取消与重试')
+} finally {
+  monitor.close()
+  rmSync(monitor.home,{recursive:true,force:true})
 }
 const home=mkdtempSync(join(tmpdir(),'sprout-ui-test-'))
 const store=new Store(home)

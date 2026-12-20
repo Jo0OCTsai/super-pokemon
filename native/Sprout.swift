@@ -252,6 +252,12 @@ final class Sprout: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScr
             answer()
         case "capture":
             if testFolder != nil { capture(data["name"] as? String ?? "", id) }
+        case "testDelay":
+            // WebKit may throttle JS timers when a test window is occluded.
+            if testFolder != nil {
+                let ms = min(1500, max(0, data["ms"] as? Int ?? 0))
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { answer() }
+            }
         case "testSize":
             if testFolder != nil {
                 let compact = data["compact"] as? Bool ?? false

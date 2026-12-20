@@ -40,6 +40,21 @@ const schema = [
   'after_job INTEGER REFERENCES jobs(id), why TEXT NOT NULL, PRIMARY KEY(plan,position))',
 ].join(';\n')
 
+// Additive metadata. Version 2 applications can still share the same job queue.
+const trackingSchema = `
+  CREATE TABLE IF NOT EXISTS job_routes (
+    job INTEGER PRIMARY KEY REFERENCES jobs(id),
+    recommendation TEXT NOT NULL, initial_space TEXT, initial_agent TEXT,
+    prompt_edited INTEGER NOT NULL DEFAULT 0, reviews INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS execution_records (
+    kind TEXT NOT NULL, ref INTEGER NOT NULL, queued INTEGER, started INTEGER, finished INTEGER,
+    timeout_seconds INTEGER, issue TEXT, PRIMARY KEY(kind,ref)
+  );
+  CREATE INDEX IF NOT EXISTS recent_executions ON execution_records(finished DESC)
+    WHERE finished IS NOT NULL;
+`
+
 export class Store {
   constructor(home = defaultHome(), config) {
     this.home = privateDir(home)
@@ -52,6 +67,7 @@ export class Store {
     const version = this.one('PRAGMA user_version').user_version
     check(version <= 2, '数据由更高版本的super-pokemon创建，请先升级插件')
     if (version < 2) this.tx(() => this.db.exec(schema + '; PRAGMA user_version=2'))
+    this.db.exec(trackingSchema)
   }
   get agents() { return [...new Set([...agentIds, ...Object.keys(this.config.agents)])] }
   close() { this.db.close() }
@@ -59,8 +75,14 @@ export class Store {
   many(sql, ...params) { return this.db.prepare(sql).all(...params) }
   run(sql, ...params) { return this.db.prepare(sql).run(...params) }
   tx(fn) {
+    return this.transaction('BEGIN IMMEDIATE', fn)
+  }
+  read(fn) {
+    return this.transaction('BEGIN', fn)
+  }
+  transaction(begin, fn) {
     if (this.db.isTransaction) return fn()
-    this.db.exec('BEGIN IMMEDIATE')
+    this.db.exec(begin)
     try {
       const result = fn()
       this.db.exec('COMMIT')

@@ -1,0 +1,64 @@
+import { now } from './common.mjs'
+import { waitingReasons } from './scheduler.mjs'
+import { executionRecord } from './records.mjs'
+
+export function daemonOnline(service) {
+  return !!service?.owner && now() - service.heartbeat < 15000
+}
+
+// Don't derive concurrency from the paged lists in the workbench. The view
+// includes plans but never dsh sessions or proposals awaiting confirmation.
+function liveLoad(store) {
+  const daemon = store.services().daemon
+  const rows = store.many(`
+    SELECT 'job' AS kind, j.id, j.space, j.agent, j.status, j.stop, substr(j.prompt,1,160) AS title,
+      CASE WHEN j.status='queued' THEN j.updated ELSE r.queued END AS queued,
+      j.started, r.timeout_seconds AS timeoutSeconds
+    FROM jobs j LEFT JOIN execution_records r ON r.kind='job' AND r.ref=j.id
+    WHERE j.status IN ('running','queued')
+    UNION ALL
+    SELECT 'plan', p.id, NULL, p.planner, p.status, p.stop, substr(p.goal,1,160),
+      p.created, r.started, r.timeout_seconds
+    FROM plans p LEFT JOIN execution_records r ON r.kind='plan' AND r.ref=p.id
+    WHERE p.status IN ('running','queued')
+    ORDER BY queued, id`)
+  const load = {
+    online:daemonOnline(daemon), blocked:store.config.parallel==null || !!daemon?.state.includes('配置异常'),
+    paused:store.get('paused',false), limit:store.config.parallel,
+    running:rows.filter(r=>r.status==='running').sort((a,b)=>a.started-b.started),
+    queued:rows.filter(r=>r.status==='queued'),
+  }
+  if (load.queued.length) {
+    const spaces = new Map(store.many('SELECT id,kind,target,root FROM spaces').map(s=>[s.id,s]))
+    for (const row of load.queued) row.reasons = waitingReasons(row, load, spaces)
+  }
+  return load
+}
+
+export function executionMonitor(store) {
+  return store.read(() => {
+    const load = liveLoad(store)
+    const recent = store.many(`
+      SELECT r.kind, r.ref AS id, j.space, coalesce(j.agent,p.planner) AS agent,
+        coalesce(j.status,p.status) AS status, substr(coalesce(j.prompt,p.goal),1,160) AS title,
+        substr(coalesce(j.error,p.error),1,160) AS error, r.queued, coalesce(j.started,r.started) AS started,
+        r.finished, r.timeout_seconds AS timeoutSeconds, r.issue
+      FROM execution_records r
+      LEFT JOIN jobs j ON r.kind='job' AND j.id=r.ref
+      LEFT JOIN plans p ON r.kind='plan' AND p.id=r.ref
+      WHERE r.finished IS NOT NULL
+      ORDER BY r.finished DESC, r.ref DESC, r.kind LIMIT 50`)
+    return { ...load, recent }
+  })
+}
+
+export function executionDetail(store, kind, item) {
+  const record = executionRecord(store, kind, item.id)
+  if (item.status === 'queued' || item.status === 'running') {
+    const row = liveLoad(store)[item.status].find(r=>r.kind===kind && r.id===item.id)
+    if (row) return { queued:row.queued, started:row.started, finished:null,
+      timeoutSeconds:row.timeoutSeconds, reasons:row.reasons || [] }
+  }
+  if (kind === 'job' && item.started && !record?.started) return { ...record, started:item.started }
+  return record
+}

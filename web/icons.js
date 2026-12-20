@@ -1,6 +1,7 @@
 (() => {
   const lines = {
     home:'M3 10 12 3l9 7v10H3z M9 20v-7h6v7',
+    activity:'M2 12h5l3-9 4 18 3-9h5',
     inbox:'M3 13h5l2 3h4l2-3h5 M3 13l3-9h12l3 9v7H3z',
     grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
     book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',

@@ -40,11 +40,47 @@ export function suggest(store, text, cwd = null) {
       .map(row => ({ ...row, points: overlap(query, terms(row.prompt)) })).sort((a, b) => b.points - a.points)[0]
     const learned = best && best.points >= 2
     const topic = overlap(query, terms(s.summary))
-    const score = (match ? 12 : 0) + (here?.id === s.id ? 7 : 0) + Math.min(topic, 4) + (learned ? 5 : 0)
-    return { space: s.id, score, agent: learned && store.agents.includes(best.agent) ? best.agent : s.agent,
-      reason: [match && '命中关键词「' + match + '」', here?.id === s.id && '当前会话目录',
-        topic > 0 && '概况匹配', learned && '参考已认可的相似任务'].filter(Boolean).join(' · ') }
+    const factors = [
+      [match && '命中关键词「' + match + '」', 12],
+      [here?.id === s.id && '当前会话目录', 7],
+      [topic > 0 && '概况匹配', Math.min(topic,4)],
+      [learned && '已认可的相似任务', 5],
+    ].filter(([reason])=>reason)
+    const history = learned && store.agents.includes(best.agent)
+    return { space:s.id, score:factors.reduce((n,[,points])=>n+points,0),
+      agent:history ? best.agent : s.agent, agentSource:history ? 'history' : 'workspace',
+      reason:factors.map(([why,points])=>why+' +'+points).join(' · ') }
   }).sort((a, b) => b.score - a.score)
-  if (scored[0]?.score >= 2 && scored[0].score > (scored[1]?.score ?? 0)) return { ...scored[0], margin: scored[0].score - (scored[1]?.score ?? 0) }
-  return { space: null, agent: null, reason: scored.length ? '请指定工作区' : '先添加工作区' }
+  const best = scored[0]
+  const margin = best ? best.score - (scored[1]?.score ?? 0) : null
+  if (best?.score >= 2 && margin > 0) return { kind:'rules', code:'match', ...best, margin }
+  const code = !best ? 'empty' : best.score < 2 ? 'weak' : 'tie'
+  const reason = { empty:'先添加工作区', weak:'匹配分不足，请指定工作区', tie:'最高分并列，请指定工作区' }[code]
+  return { kind:'rules', code, space:null, agent:null, score:best?.score ?? null, margin, reason }
+}
+
+// Only the backend produces these decisions. Keep the suggestion separate from
+// the user's actual selection, even when both arrive in the same UI request.
+export function initialRoute(store, { space, agent, prompt, cwd, parent }) {
+  if (!space) return suggest(store, prompt, cwd)
+  return {
+    kind: parent ? 'retry' : 'direct', space, agent: agent || store.requireSpace(space).agent,
+    reason: parent ? '沿用任务 #' + parent + ' 的执行目标' : agent ? '指定工作区和 Agent' : '指定工作区，使用默认 Agent',
+  }
+}
+export function routeReason(route, space, agent) {
+  if (!route) return '已确认执行目标'
+  if (!route.space) return space ? '已手动选择工作区' : route.reason
+  if (space !== route.space) return agent !== route.agent ? '已手动更改工作区和 Agent' : '已手动更改工作区'
+  return agent !== route.agent ? '已手动更改 Agent' : route.reason
+}
+export function routeRecord(store, job) {
+  const row = store.one('SELECT * FROM job_routes WHERE job=?', job.id)
+  if (!row) return null
+  return {
+    recommendation: JSON.parse(row.recommendation),
+    initial: { space:row.initial_space, agent:row.initial_agent },
+    selected: { space:job.space, agent:job.agent },
+    promptEdited: Boolean(row.prompt_edited), reviews:row.reviews,
+  }
 }

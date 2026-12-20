@@ -1,6 +1,6 @@
 {
   "name": "super-pokemon-dsh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "super-pokemon · 桌宠与可值守的多工作区 SuperAgent for DeepSeek Harness",
   "type": "module",
   "private": true,

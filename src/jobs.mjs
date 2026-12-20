@@ -1,5 +1,6 @@
 import { check, clean, line, now, redact } from './common.mjs'
-import { suggest } from './router.mjs'
+import { initialRoute, routeReason, routeRecord } from './router.mjs'
+import { enqueueRecord, startRecord, finishRecord } from './records.mjs'
 import { nextAvailable } from './scheduler.mjs'
 import { extractCandidate, proposeNote } from './memory.mjs'
 
@@ -10,7 +11,7 @@ export function planOf(store, space, agent) {
     summary: space.summary, override: store.config.agents[agent] ?? null,
   })
 }
-export function submit(store, input) {
+export function submit(store, input, recommendation = null) {
   const { origin = 'manual', event = null, parent = null } = input
   const prompt = clean(input.prompt, 6001)
   check(prompt && prompt.length <= 6000, '任务字数应为 1 至 6000')
@@ -20,16 +21,21 @@ export function submit(store, input) {
       const found = store.one('SELECT * FROM jobs WHERE event=?', event)
       if (found) return found
     }
-    const s = input.space ? store.requireSpace(input.space) : null
-    const route = s ? { space: s.id, agent: s.agent, reason: '指定工作区' } : suggest(store, prompt, input.cwd)
-    const agent = input.agent || route.agent
+    const route = recommendation ?? initialRoute(store, { ...input, prompt })
+    const space = input.space || route.space
+    const s = space ? store.requireSpace(space) : null
+    const agent = input.agent || (route.space === space && route.agent) || s?.agent || null
     if (agent) check(store.agents.includes(agent), 'Agent 未注册')
+    const reason = routeReason(route, space, agent)
+    const time = now()
     const jobId = store.run('INSERT INTO jobs(space,agent,prompt,origin,event,status,reason,created,updated,parent) ' +
-      "VALUES(?,?,?,?,?,'proposed',?,?,?,?)", route.space, agent, prompt, origin, event, route.reason, now(), now(), parent).lastInsertRowid
+      "VALUES(?,?,?,?,?,'proposed',?,?,?,?)", space, agent, prompt, origin, event, reason, time, time, parent).lastInsertRowid
+    store.run('INSERT INTO job_routes(job,recommendation,initial_space,initial_agent) VALUES(?,?,?,?)',
+      jobId, JSON.stringify(route), space, agent)
     if (event) store.run('UPDATE events SET job=? WHERE id=?', jobId, event)
     else if (origin !== 'planner') store.emit({ source: origin, key: 'proposal:' + jobId, kind: 'proposal',
-      title: '任务 #' + jobId + ' 待确认', body: prompt, space: route.space, job: jobId, seen: origin === 'manual' })
-    store.markDirty(route.space)
+      title: '任务 #' + jobId + ' 待确认', body: prompt, space, job: jobId, seen: origin === 'manual' })
+    store.markDirty(space)
     return store.job(jobId)
   })
 }
@@ -40,13 +46,19 @@ export function approve(store, id, edits = {}) {
     const job = store.job(id)
     check(job.status === 'proposed', '任务已处理，不能重复分发')
     const space = store.requireSpace(edits.space || job.space)
-    const agent = edits.agent || (job.space === space.id && job.agent) || space.agent
+    const agent = edits.agent || ((!job.space || job.space === space.id) && job.agent) || space.agent
     check(store.agents.includes(agent), '请先选择可用的 Agent')
     const prompt = clean(edits.prompt ?? job.prompt, 6001)
     check(prompt && prompt.length <= 6000 && redact(prompt) === prompt, '请检查任务长度和敏感信息')
     const plan = planOf(store, space, agent)
-    store.run("UPDATE jobs SET status='queued',agent=?,space=?,prompt=?,updated=?,plan=? WHERE id=?",
-      agent, space.id, prompt, now(), plan, id)
+    const route = routeRecord(store, job)
+    const reason = route ? routeReason(route.recommendation, space.id, agent)
+      : (job.space !== space.id || job.agent !== agent ? '已手动更改执行目标' : job.reason)
+    const time = now()
+    store.run("UPDATE jobs SET status='queued',agent=?,space=?,prompt=?,updated=?,plan=?,reason=? WHERE id=?",
+      agent, space.id, prompt, time, plan, reason, id)
+    if (job.prompt !== prompt) store.run('UPDATE job_routes SET prompt_edited=1 WHERE job=?', id)
+    enqueueRecord(store, 'job', id, time)
     store.run('UPDATE events SET seen=1 WHERE job=?', id)
     store.markDirty(job.space)
     store.markDirty(space.id)
@@ -65,7 +77,6 @@ export function retry(store, id, correction = '') {
     if (item) {
       store.run('UPDATE plan_items SET job=? WHERE job=?',next.id,id)
       store.run('UPDATE plan_items SET after_job=? WHERE plan=? AND after_job=?',next.id,item.plan,id)
-      store.run('UPDATE jobs SET reason=? WHERE id=?',job.reason,next.id)
       store.run('UPDATE plans SET updated=? WHERE id=?',now(),item.plan)
     }
     return store.job(next.id)
@@ -77,7 +88,9 @@ export function cancel(store, id) {
     if (job.status === 'running') store.run('UPDATE jobs SET stop=1,updated=? WHERE id=?', now(), id)
     else {
       check(['queued', 'proposed'].includes(job.status), '任务已结束')
-      store.run("UPDATE jobs SET status='cancelled',updated=? WHERE id=?", now(), id)
+      const time = now()
+      store.run("UPDATE jobs SET status='cancelled',updated=? WHERE id=?", time, id)
+      if (job.status === 'queued') finishRecord(store, 'job', id, time, null, job.updated)
       store.run('UPDATE events SET seen=1 WHERE job=?', id)
     }
     store.markDirty(job.space)
@@ -99,11 +112,15 @@ export function claim(store) {
     const space = store.requireSpace(job.space)
     if (!store.agents.includes(job.agent) || job.plan !== planOf(store, space, job.agent)) {
       store.run("UPDATE jobs SET status='proposed',reason='配置发生变化，请复核',updated=? WHERE id=?", now(), job.id)
+      store.run('UPDATE job_routes SET reviews=reviews+1 WHERE job=?', job.id)
+      store.run("DELETE FROM execution_records WHERE kind='job' AND ref=?", job.id)
       store.emit({ key: 'changed:' + job.id + ':' + now(), kind: 'proposal', job: job.id, space: job.space,
         title: '配置变化，请重新确认任务 #' + job.id })
       return
     }
-    store.run("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?", now(), now(), job.id)
+    const started = now()
+    store.run("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?", started, started, job.id)
+    startRecord(store, 'job', job.id, job.updated, started, store.config.timeoutSeconds)
     store.markDirty(job.space)
     return store.job(job.id)
   })
@@ -115,7 +132,7 @@ export function saveInputs(store, id, sources) {
     for (const s of refs) if (s.id) store.run('UPDATE notes SET hits=hits+1 WHERE id=?', s.id)
   })
 }
-export function settle(store, id, status, output = '', error = '') {
+export function settle(store, id, status, output = '', error = '', issue = null) {
   return store.tx(() => {
     const job = store.job(id)
     check(job.status === 'running', '任务没有在执行')
@@ -128,7 +145,9 @@ export function settle(store, id, status, output = '', error = '') {
     const safe = clean(redact(output), 48000)
     const { text, note } = status === 'succeeded' ? extractCandidate(safe) : { text: safe }
     const message = line(redact(error), 1000)
-    store.run('UPDATE jobs SET status=?,result=?,error=?,updated=? WHERE id=?', status, text, message, now(), id)
+    const finished = now()
+    store.run('UPDATE jobs SET status=?,result=?,error=?,updated=? WHERE id=?', status, text, message, finished, id)
+    finishRecord(store, 'job', id, finished, status === 'failed' ? issue : status === 'interrupted' ? 'interrupted' : null)
     if (note) proposeNote(store, { ...note, scope: job.space, job: id, origin: job.agent })
     store.emit({ source: 'agent', key: 'end:' + id, kind: state[1], space: job.space, job: id,
       title: job.space + ' · #' + id + ' ' + state[0], body: message || line(text, 180) })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "super-pokemon · SuperAgent",
-    "description": "桌宠提醒 dsh 会话和飞书消息。确认任务后分发至本地、SSH 或 Docker 工作区，按需检索已审核的记忆与知识。"
+    "description": "桌宠提醒 dsh 会话和飞书消息。确认任务后分发至本地、SSH 或 Docker 工作区，可查看推荐依据、排队原因、执行结果和已审核的记忆。"
   }
 }

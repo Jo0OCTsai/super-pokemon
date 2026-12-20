@@ -2,6 +2,8 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { now, line, check, clean, redact, configAt } from './common.mjs'
 import { saveSpace, suggest, inspectLocal } from './spaces.mjs'
+import { initialRoute, routeRecord } from './router.mjs'
+import { executionDetail, executionMonitor } from './monitor.mjs'
 import { submit, approve, retry, feedback, cancel, planOf } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability } from './execution.mjs'
@@ -11,6 +13,9 @@ import { skins, addSkin, setFeishu, switchVault, getSkin, currentSkin } from './
 
 const jobFields = 'id,space,agent,substr(prompt,1,160) AS prompt,origin,status,reason,created,updated,started,stop,feedback,parent'
 export function snapshot(store) {
+  return store.read(() => boardState(store))
+}
+function boardState(store) {
   const spaces = store.spaces()
   const jobs = store.many('SELECT ' + jobFields + " FROM jobs ORDER BY (status IN ('queued','running','proposed')) DESC,id DESC LIMIT 200")
   const notes = recentNotes(store)
@@ -26,14 +31,15 @@ export function snapshot(store) {
   counts.useful = store.one("SELECT count(*) AS n FROM jobs WHERE feedback='useful'").n
   counts.hits = store.one('SELECT coalesce(sum(hits),0) AS n FROM notes').n
   const paused = store.get('paused', false)
+  const monitor = executionMonitor(store)
   const hint=store.get('directoryHint')
   const quiet = store.get('quiet', 0)
   const waiting = sessions.some(s => s.phase !== 'busy')
-  const activity = counts.running || sessions.length || plans.some(p=>p.status==='running')
+  const activity = monitor.running.length || sessions.length
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
-    spaces, jobs, plans, notes, events, sessions, unread, counts, paused, quiet, mood, demo: store.demo === true,
+    spaces, jobs, plans, notes, events, sessions, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
     agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store), skinCycle:store.get('skinCycle',false),
     hidden: store.get('hidden', false), compact: store.get('compact', false), reduced: store.get('reduced', false),
@@ -45,14 +51,20 @@ export function snapshot(store) {
   }
 }
 
+function draftRoute(store, data, prompt) {
+  return data.direct === true && data.space
+    ? initialRoute(store,{space:data.space,agent:data.agent,prompt})
+    : suggest(store,prompt)
+}
 function preview(store,data) {
   const space=store.requireSpace(data.space)
   const prompt=clean(data.prompt,6000)
   const agent=data.agent||space.agent
   check(store.agents.includes(agent),'请选择可用的 Agent')
   const payload=contextFor(store,space,prompt).payload
-  const stamp=createHash('sha256').update(JSON.stringify([planOf(store,space,agent),prompt,payload])).digest('hex')
-  return {...payload,stamp,space,agentInfo:availability(store)[agent]}
+  const route=data.id ? null : draftRoute(store,data,prompt)
+  const stamp=createHash('sha256').update(JSON.stringify([planOf(store,space,agent),prompt,payload,data.id||null,route])).digest('hex')
+  return {...payload,stamp,space,route,agentInfo:availability(store)[agent]}
 }
 
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
@@ -66,28 +78,34 @@ export function perform(store, action, data = {}) {
       if (item.kind==='local' && item.root===store.get('directoryHint')?.path) store.set('directoryHint',null)
       return item
     }
-    case 'suggest': return suggest(store, clean(data.prompt))
-    case 'plan': return getPlan(store,id)
+    case 'suggest': return suggest(store, clean(data.prompt,6000))
+    case 'monitor': return executionMonitor(store)
+    case 'plan': return store.read(()=>{
+      const plan=getPlan(store,id)
+      return {...plan,execution:executionDetail(store,'plan',plan)}
+    })
     case 'requestPlan': return requestPlan(store,data)
     case 'cancelPlan': return cancelPlan(store,id)
-    case 'propose': return submit(store, { space: data.space, agent: data.agent, prompt: data.prompt })
+    case 'propose': return store.tx(()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt },
+      draftRoute(store,data,clean(data.prompt,6000))))
     case 'dispatch': {
       if (!store.demo) store.config=configAt(store.home)
       return store.tx(()=>{
         const current=preview(store,data)
         check(data.stamp===current.stamp,'工作区、资料或程序配置有变化。请核对更新后的预览再确认。')
-        const job=id?store.job(id):submit(store,{space:data.space,agent:data.agent,prompt:data.prompt})
+        const job=id?store.job(id):submit(store,{space:data.space,agent:data.agent,prompt:data.prompt},current.route)
         return approve(store,job.id,data)
       })
     }
     case 'cancel': return cancel(store, id)
     case 'retry': return retry(store, id, data.correction)
     case 'feedback': return feedback(store, id, data.value)
-    case 'job': {
+    case 'job': return store.read(()=>{
       const item=store.one("SELECT i.plan,i.position,i.after_job AS afterJob,p.goal,j.feedback AS priorFeedback " +
         "FROM plan_items i JOIN plans p ON p.id=i.plan LEFT JOIN jobs j ON j.id=i.after_job WHERE i.job=?",id)
-      return {...store.job(id),item}
-    }
+      const {plan, ...job}=store.job(id)
+      return {...job,item,route:routeRecord(store,job),execution:executionDetail(store,'job',job)}
+    })
     case 'context': return preview(store,data)
     case 'recall': return recall(store, data.scope, clean(data.query), { workspaceOnly: true })
     case 'atlas': return workspaceIndex(store,clean(data.query))

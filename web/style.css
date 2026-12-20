@@ -72,9 +72,9 @@ code,pre,.mono{font-family:"SFMono-Regular",Menlo,monospace}
 .sprite[data-name="皮卡丘"] img{transform:scale(1.42)}
 .sprite img,.sprite canvas{width:100%;height:100%;image-rendering:pixelated;object-fit:contain}
 #rail{display:flex;flex-direction:column;overflow:hidden;min-height:0;background:#f1f5ec;border-right:1px solid #e2e8df;padding:38px 13px 16px}
-.brand{display:flex;gap:10px;align-items:center;padding:6px 10px 26px}
+.brand{display:flex;gap:7px;align-items:center;padding:6px 4px 23px}
 .brand img{width:35px;height:35px}
-.brand h2{font-size:20px;line-height:1.1;font-weight:720;letter-spacing:.4px}
+.brand h2{font-size:18px;line-height:1.1;font-weight:720;letter-spacing:.1px}
 .brand small{display:block;letter-spacing:.3px;font-size:10px;font-weight:530;color:#597965;margin-top:3px}
 .nav,.space-nav{display:flex;flex-direction:column;gap:5px}
 .nav-row{padding:0 11px;gap:12px;justify-content:flex-start;min-height:40px;width:100%;border-radius:9px;color:#445a50;text-align:left;font-weight:520;background:transparent}
@@ -84,7 +84,7 @@ code,pre,.mono{font-family:"SFMono-Regular",Menlo,monospace}
 .nav-row.selected .nav-count{background:#f3faed}
 .space-heading{padding:0 3px 0 10px;margin:22px 0 6px;font-size:11px;font-weight:560;letter-spacing:1.3px;color:#789083}
 .space-heading .square{width:25px;height:25px}
-.space-nav{gap:2px;overflow:auto;padding-bottom:14px}
+.space-nav{gap:2px;overflow:auto;padding-bottom:8px}
 .space-nav .nav-row{font-size:12.5px;min-height:34px;gap:10px;font-weight:470}
 .space-nav .icon{stroke-width:1.7}
 .local{color:#398561}.ssh{color:#557da0}.docker{color:#8b72ac}
@@ -210,6 +210,8 @@ details .reading{font-size:12.5px}
 #sheet .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 .steps .row{align-items:center;gap:15px}
 .steps .round{font-size:15px;font-weight:650}
+@media(max-width:940px){.brand{gap:6px;padding-inline:2px}.brand img{width:29px;height:29px}.brand h2{font-size:16px}}
+@media(max-height:690px){#rail{padding-top:21px;padding-bottom:10px}.brand{padding-bottom:15px}.nav{gap:2px}.nav-row{min-height:35px}.space-heading{margin:12px 0 4px}.space-nav .nav-row{min-height:30px}.rail-foot{padding-top:6px}.live{margin-top:6px;padding-top:6px}}
 :focus-visible{outline-color:#64a77f}
 [hidden]{display:none!important}
 @media(min-width:1300px){:root{--rail:208px}#main{padding:0 max(40px,calc((100vw - 1330px)/2)) 32px}.hero{min-height:200px}.hero-copy{padding:38px}.hero-pet{width:170px;right:20%}}
