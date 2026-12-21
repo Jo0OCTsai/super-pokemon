@@ -2,7 +2,7 @@
 
 [产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md)
 
-**0.4.0** 新增[智能气泡生成](docs/guide.md#智能气泡生成)。桌宠可按当前工作状态和你选的语气提醒你。内置文案离线可用，也可以请本机 Agent 一次写好 10 个场景的短句。
+**0.5.0** 支持通过 SSH 在远端已有 Docker 容器里执行任务。遇到断线、超时或取消，目标进程可能仍在写文件。工作台会保留相关目录的占用，提示你[核实现场](docs/guide.md#核实失联任务)，其他项目可以继续执行。
 
 独立运行的超级精灵工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
 
@@ -41,7 +41,9 @@
 
 点开任务的「分发记录」，可以核对推荐依据、手动改派的目标、等待和运行时长。查看记录无需调用模型。终端可用 `node bin/super-pokemon.mjs monitor` 查看同一队列。
 
-**从旧版升级** 时，等手头的任务和规划结束，完全退出旧后台，再启动新应用。若同时使用 dsh 插件，也按下方步骤更新插件。原有任务、工作区和笔记保留，旧记录缺少的时间或分数不会补算。
+同一个仓库如果同时出现在主机和容器里，给两边填写同一个「共享资源标识」。[登记执行目标](docs/guide.md#2-登记执行目标)后，两个入口会串行使用这份代码。未登记的挂载和主机别名可能无法自动识别。
+
+**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。新版首次打开数据库会自动从 SQLite 结构 v2 迁至 v3，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。详见[升级步骤](docs/guide.md#从旧版升级)。
 
 ## 安装到 dsh Desktop
 
@@ -53,10 +55,10 @@
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.4.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.5.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.4.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.5.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
 
@@ -90,7 +92,7 @@ dsh Agent 还可调用 `spm_recall` 和 `spm_propose`。两个工具按会话目
 
 ## 工作区、Agent 和消息
 
-- 支持本地目录、已有 SSH 别名和本地 Docker 运行中的容器。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
+- 支持本机、SSH 主机，以及两者上已运行的 Docker 容器。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
 - 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。用 `/spm` 加空格和任务正文可创建待确认任务。插件不向飞书回发内容。
 - 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制超级精灵管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
 - 「设置 → 登录时启动」可启用下次登录值守。默认关闭。机器休眠、退出登录或关机期间不会运行。后台不会自动重放中断的任务。
@@ -106,6 +108,8 @@ node bin/super-pokemon.mjs inspect ./my-api
 node bin/super-pokemon.mjs space add api ./my-api --keywords '接口,搜索,分页' --agent codex
 node bin/super-pokemon.mjs space add handbook /srv/docs --ssh devbox --agent claude
 node bin/super-pokemon.mjs space add lab /work --docker lab-dev --agent pi --policy vault
+node bin/super-pokemon.mjs space add api-remote /workspace --ssh dev-01 --docker api-dev --resource api-repo --agent codex
+node bin/super-pokemon.mjs preview api-remote '核对容器中的分页逻辑'
 node bin/super-pokemon.mjs atlas 搜索
 node bin/super-pokemon.mjs routing status
 node bin/super-pokemon.mjs suggest '写一份新手入门指南' --rules-only
@@ -123,5 +127,6 @@ node bin/super-pokemon.mjs job 1
 - [使用手册](docs/guide.md)涵盖飞书、远程目标、权限、Obsidian、外观、后台和卸载。
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
+- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍和 0.5.0 至 1.0.0 的建议里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
 - 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。另有青柚、杏仁与星莓三款内置形象。导入本地素材时请确认你具有使用权限。

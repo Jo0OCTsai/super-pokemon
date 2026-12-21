@@ -1,6 +1,8 @@
 import { existsSync, realpathSync, lstatSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs'
-import { basename, join, isAbsolute, posix } from 'node:path'
-import { bound, folder, check, line, clean, redact, contains, now } from './common.mjs'
+import { basename, join, isAbsolute } from 'node:path'
+import { destination } from './targets.mjs'
+import { blockingJob } from './scheduler.mjs'
+import { bound, folder, check, line, clean, redact, contains, now, foldedPath, registeredRoot } from './common.mjs'
 
 const known = ['AGENTS.md', 'README.md', 'README.zh.md', 'CLAUDE.md', 'MEMORY.md', 'CONTRIBUTING.md',
   'docs/index.md', 'docs/README.md', 'docs/architecture.md', 'docs/decisions/README.md', '.github/copilot-instructions.md']
@@ -20,9 +22,12 @@ export function excerpt(root, ref, bytes = 12288) {
   let fd
   try {
     const path = documentPath(root, ref)
-    if (!lstatSync(path).isFile() || !contains(root, realpathSync(path))) return ''
+    const original = lstatSync(path, { bigint:true })
+    if (!original.isFile() || !contains(root, realpathSync(path))) return ''
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    if (!fstatSync(fd).isFile()) return ''
+    const opened = fstatSync(fd, { bigint:true })
+    if (!opened.isFile() || original.dev !== opened.dev || original.ino !== opened.ino ||
+      !contains(root, realpathSync(path))) return ''
     const buf = Buffer.alloc(bytes)
     const length = readSync(fd, buf, 0, bytes, 0)
     const data = buf.toString('utf8', 0, length)
@@ -49,19 +54,14 @@ export function saveSpace(store, input, edit = false) {
   const id = bound('工作区 ID', input.id)
   const before = store.space(id)
   check(edit ? before : !before, edit ? '未找到工作区' : '工作区 ID 已存在')
-  const kind = input.kind ?? before?.kind ?? 'local'
-  check(['local', 'ssh', 'docker'].includes(kind), '工作区类型无效')
-  const path = input.root ?? before?.root
-  check(typeof path === 'string' && path.length <= 2048 && path.startsWith('/') && !/[\x00-\x1f]/.test(path), '请输入目标环境中的绝对路径')
+  const place = destination(input, before)
+  const { kind, ssh, container, containerId, resource, root:path } = place
   const scan = kind === 'local' ? (before || input.policy === 'vault' ?
     { root:folder(path), label:line(basename(path),60), refs:[] } : inspectLocal(path)) : null
-  const root = scan?.root ?? posix.normalize(path).replace(/\/$/, '')
-  check(root && root !== '/', '请指定具体工作目录')
-  const target = kind === 'local' ? '' : (input.target ?? before?.target)
-  if (kind === 'ssh') check(typeof target === 'string' && /^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9_][\w.-]{0,200}$/.test(target), '请使用 SSH 配置别名或 user@host')
-  if (kind === 'docker') check(typeof target === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(target), '容器名无效')
-  if (before) check(before.root === root && before.target === target && before.kind === kind,
-    '目标变更请新建工作区，避免把旧记忆交给新目标')
+  const root = scan && !before ? realpathSync.native(scan.root) : scan?.root ?? path
+  if (root !== path) destination({ root })
+  if (before) check(before.root === root && before.ssh === ssh && before.container === container &&
+    (!before.containerId || before.containerId === containerId), '目标变更请新建工作区，避免把旧记忆交给新目标')
 
   const label = line(input.label ?? before?.label, 64) || scan?.label || id
   const policy = input.policy ?? before?.policy ?? scan?.policy ?? 'hybrid'
@@ -81,15 +81,28 @@ export function saveSpace(store, input, edit = false) {
   for (const ref of refs) documentPath(root, ref)
 
   return store.tx(() => {
-    if (!edit) check(!store.one('SELECT id FROM spaces WHERE kind=? AND target=? AND root=?',kind,target,root),
-      '该目录已经登记，请在工作区列表中修改')
-    if (edit) check(!store.one("SELECT id FROM jobs WHERE space=? AND status IN ('queued','running')", id),
-      '该工作区有排队或运行中的任务，请稍后编辑')
-    store.run('INSERT INTO spaces(id,label,kind,root,target,agent,policy,mode,personal,summary,refs,keywords,touched) ' +
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)' + (edit ? ' ON CONFLICT(id) DO UPDATE SET label=excluded.label,' +
+    if (!edit) {
+      const registered = store.one('SELECT id FROM spaces WHERE ssh=? AND container=? AND root=?',ssh,container,root)
+      const alias = !registered && kind === 'local' && store.many("SELECT root FROM spaces WHERE ssh='' AND container=''")
+        .some(s => foldedPath(s.root) === foldedPath(root) && registeredRoot(s.root) === root)
+      check(!registered && !alias, '该目录已经登记，请在工作区列表中修改')
+    }
+    if (edit) {
+      const current = store.requireSpace(id)
+      check(current.touched === before.touched && current.containerId === before.containerId, '工作区已更新，请重新打开后再编辑')
+      const holder = blockingJob(store, current) || blockingJob(store, { ...place, root, id })
+      check(!holder, holder?.status === 'unverified' ? '任务 #' + holder.id + ' 待核实，暂不能修改相关工作区' :
+        '该工作区有排队或运行中的任务占用相关目录，请稍后编辑')
+      check(!store.one("SELECT id FROM jobs WHERE space=? AND status='queued'", id),
+        '该工作区有排队中的任务，请稍后编辑')
+    }
+    store.run('INSERT INTO spaces(id,label,root,ssh,container,containerId,resource,agent,policy,mode,personal,summary,refs,keywords,touched) ' +
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)' + (edit ? ' ON CONFLICT(id) DO UPDATE SET label=excluded.label,' +
       'agent=excluded.agent, policy=excluded.policy, mode=excluded.mode, personal=excluded.personal,' +
+      'containerId=excluded.containerId,resource=excluded.resource,' +
       'summary=excluded.summary,refs=excluded.refs,keywords=excluded.keywords,touched=excluded.touched' : ''),
-      id, label, kind, root, target, agent, policy, mode, Number(personal), summary, JSON.stringify(refs), keywords, now())
+      id, label, root, ssh, container, containerId, resource, agent, policy, mode, Number(personal), summary,
+      JSON.stringify(refs), keywords, now())
     store.markDirty(id)
     return store.space(id)
   })

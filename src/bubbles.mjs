@@ -94,6 +94,7 @@ export function petBubbles({ enabled, tone, packs }, { events, counts, sessions,
     return { ...notice, touch:text, hover:text, pose:scenes[key].pose, target }
   }
   if (sessions.some(s=>s.phase !== 'busy')) return tip('attention','home')
+  if (counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
   if (counts.proposed) return tip('proposal','proposed',count(counts.proposed)+' 个任务待确认')
   if (monitor.running.length) return tip('busy','monitor',count(monitor.running.length)+' 项工作进行中')
   if (monitor.queued.length) return tip('queued','monitor',paused ? '分发已暂停' : count(monitor.queued.length)+' 项工作排队中')

@@ -10,6 +10,8 @@ const dir = process.argv[2]
 const file = id => readFileSync(join(dir,id))
 const key = ssh2.utils.parseKey(file('client.pub'))
 const expected = file('expected').toString()
+const env = { PATH:dir+':/usr/bin:/bin', HOME:dir }
+if (process.argv[3]) env.DOCKER_HOST = process.argv[3]
 const srv = new ssh2.Server({ hostKeys:[file('host')] }, client=>{
   client.on('authentication', ctx=>{
     if(ctx.method === 'publickey' && ctx.username==='super-pokemon-test' && ctx.key.algo===key.type &&
@@ -20,7 +22,8 @@ const srv = new ssh2.Server({ hostKeys:[file('host')] }, client=>{
     accept().once('exec',(accept,reject,info)=>{
       if(info.command!==expected) return reject()
       const channel=accept()
-      const child=spawn('/bin/sh',['-c',expected],{cwd:dir, env:{PATH:'/usr/bin:/bin'}})
+      const child=spawn('/bin/sh',['-c',expected],{cwd:dir, env})
+      child.stdin.on('error',()=>{})
       channel.pipe(child.stdin)
       child.stdout.pipe(channel,{end:false})
       child.stderr.pipe(channel.stderr,{end:false})

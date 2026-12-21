@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { location } from './targets.mjs'
 import { join } from 'node:path'
-import { existsSync, lstatSync } from 'node:fs'
-import { check, defaultHome, configAt, privateDir, mode600, now, line, clean, redact, agentIds } from './common.mjs'
+import { lstatSync } from 'node:fs'
+import { bound, check, defaultHome, configAt, privateDir, mode600, now, line, clean, redact, agentIds } from './common.mjs'
 
 const schema = [
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -40,7 +42,7 @@ const schema = [
   'after_job INTEGER REFERENCES jobs(id), why TEXT NOT NULL, PRIMARY KEY(plan,position))',
 ].join(';\n')
 
-// Additive metadata. Version 2 applications can still share the same job queue.
+// Some v2 stores predate routing and execution records.
 const trackingSchema = `
   CREATE TABLE IF NOT EXISTS job_routes (
     job INTEGER PRIMARY KEY REFERENCES jobs(id),
@@ -55,19 +57,158 @@ const trackingSchema = `
     WHERE finished IS NOT NULL;
 `
 
+const busy = error => (error?.errcode & 255) === 5
+
+// Only retry transactions that record an already-observed result. Never
+// retry an execution, a delivery, or a transaction with filesystem effects.
+export async function recordResult(write, closing) {
+  for (let attempt=0; ; attempt++) {
+    try { return write() }
+    catch (error) {
+      // Let other clients and the daemon's cancellation polling make progress.
+      // A permanently locked database must not prevent daemon shutdown.
+      if (!busy(error) || (closing() && attempt >= 2)) throw error
+      await delay(100)
+    }
+  }
+}
+
+function databasePath(home, name) {
+  const path = join(home, name)
+  const info = lstatSync(path, { throwIfNoEntry:false })
+  check(!info || info.isFile(), '数据库和锁必须为普通文件')
+  return path
+}
+
+// A v2 daemon already holding an open connection would not re-check
+// user_version. Serialize the migration with it using the same OS-backed lock.
+export function acquire(store) {
+  const lock = new DatabaseSync(databasePath(store.home, 'daemon.lock'))
+  try { lock.exec('BEGIN EXCLUSIVE') }
+  catch (error) {
+    lock.close()
+    if (busy(error)) return null
+    throw error
+  }
+  return () => lock.close()
+}
+
+const upgrade = `
+  DROP TRIGGER IF EXISTS require_dispatch_release;
+  CREATE TABLE spaces_v3 (
+    id TEXT PRIMARY KEY, label TEXT NOT NULL, root TEXT NOT NULL,
+    ssh TEXT NOT NULL, container TEXT NOT NULL, containerId TEXT NOT NULL DEFAULT '',
+    resource TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL, policy TEXT NOT NULL,
+    mode TEXT NOT NULL, personal INTEGER NOT NULL, summary TEXT NOT NULL, refs TEXT NOT NULL,
+    keywords TEXT NOT NULL, touched INTEGER NOT NULL, UNIQUE(ssh,container,root)
+  );
+  INSERT INTO spaces_v3(id,label,root,ssh,container,agent,policy,mode,personal,summary,refs,keywords,touched)
+    SELECT id,label,root,CASE WHEN kind='ssh' THEN target ELSE '' END,
+      CASE WHEN kind='docker' THEN target ELSE '' END,agent,policy,mode,personal,summary,refs,keywords,touched
+    FROM spaces;
+  DROP TABLE spaces;
+  ALTER TABLE spaces_v3 RENAME TO spaces;
+  DROP INDEX IF EXISTS single_writer;
+  CREATE UNIQUE INDEX single_writer ON jobs(space) WHERE status IN ('running','unverified');
+  CREATE TABLE job_dispatch (
+    job INTEGER PRIMARY KEY REFERENCES jobs(id), dispatched INTEGER, cancel_requested INTEGER,
+    disconnected INTEGER, connection TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'unknown',
+    released INTEGER, basis TEXT, reason TEXT, container_id TEXT
+  );
+  -- In v2 a running job with stop=1 was last updated by its cancel request.
+  INSERT INTO job_dispatch(job,connection,cancel_requested)
+    SELECT id,'unknown',CASE WHEN stop=1 THEN updated END FROM jobs WHERE status='running';
+  PRAGMA user_version=3;
+`
+
+// An old process can have opened v2 before the upgrade but acquire the
+// daemon lock afterwards. Its startup UPDATE must not release a reservation.
+const dispatchGuard = `
+  CREATE TRIGGER IF NOT EXISTS require_dispatch_release
+  BEFORE UPDATE OF status ON jobs
+  WHEN OLD.status IN ('running','unverified') AND NEW.status<>OLD.status
+    AND NOT (OLD.status='running' AND NEW.status='unverified')
+    AND NOT EXISTS (
+      SELECT 1 FROM job_dispatch WHERE job=OLD.id AND (
+        (released IS NOT NULL AND (OLD.status='running' OR basis='verified')) OR
+        (OLD.status='running' AND NEW.status='proposed' AND connection='preparing' AND dispatched IS NULL)
+      )
+    )
+  BEGIN SELECT RAISE(ABORT,'缺少解除占用的依据，请升级客户端并核实现场'); END;
+`
+
+function enableWal(store) {
+  // During concurrent first opens SQLite may return BUSY immediately on
+  // upgrading its read lock to change journal mode, despite busy_timeout.
+  const until = performance.now() + 1500
+  for (;;) {
+    try {
+      check(store.one('PRAGMA journal_mode=WAL').journal_mode === 'wal', '无法启用数据库 WAL 模式')
+      return
+    } catch (error) {
+      if (!busy(error) || performance.now() >= until) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+    }
+  }
+}
+
+function validateLegacy(store) {
+  // The foreign key allows targetless proposals. Active jobs must identify
+  // a reservation, and the workspace data must remain readable after upgrade.
+  check(!store.one(`SELECT 1 FROM jobs WHERE status IN ('queued','running') AND space IS NULL LIMIT 1`),
+    '存在缺少工作区的排队或运行中任务，升级已取消')
+  check(!store.one(`SELECT 1 FROM spaces WHERE kind NOT IN ('local','ssh','docker')
+    OR (kind='local')<>(target='') OR mode NOT IN ('plan','work')
+    OR policy NOT IN ('hybrid','vault') OR personal NOT IN (0,1) LIMIT 1`),
+  '存在无法识别的旧工作区，升级已取消')
+  for (const {id,refs} of store.db.prepare('SELECT id,refs FROM spaces').iterate()) {
+    bound('旧工作区 ID', id)
+    let paths
+    try { paths = JSON.parse(refs) } catch { /* handled below */ }
+    check(Array.isArray(paths) && paths.every(p => typeof p === 'string'), '旧工作区文档引用损坏，升级已取消')
+  }
+}
+
+function initialize(store, path) {
+  const { db } = store
+  const version = () => store.one('PRAGMA user_version').user_version
+  const initial = version()
+  check(initial >= 0 && initial <= 3, '数据由更高版本的超级精灵创建，请先升级插件')
+  mode600(path)
+  enableWal(store)
+  if (initial === 3) return db.exec(trackingSchema + dispatchGuard)
+  let release
+  // Rebuild the referenced table in one transaction, including the FK check.
+  db.exec('PRAGMA foreign_keys=OFF')
+  try {
+    store.tx(() => {
+      const current = version()
+      if (current === 3) return
+      check(current >= 0 && current < 3, '请先升级超级精灵')
+      release = check(acquire(store), '请先停止旧版超级精灵后台，再升级数据库')
+      if (current < 2) db.exec(schema)
+      db.exec(trackingSchema)
+      validateLegacy(store)
+      db.exec(upgrade + dispatchGuard)
+      check(!store.one('PRAGMA foreign_key_check'), '数据库关联异常，升级已取消')
+    })
+  } finally {
+    try { db.exec('PRAGMA foreign_keys=ON') }
+    finally { release?.() }
+  }
+}
+
 export class Store {
   constructor(home = defaultHome(), config) {
     this.home = privateDir(home)
     this.config = config ?? configAt(this.home)
-    const path = join(this.home, 'state.sqlite')
-    if (existsSync(path)) check(lstatSync(path).isFile(), '状态数据库必须为普通文件')
+    const path = databasePath(this.home, 'state.sqlite')
     this.db = new DatabaseSync(path, { timeout: 1500, enableDoubleQuotedStringLiterals: false })
-    mode600(path)
-    this.db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL')
-    const version = this.one('PRAGMA user_version').user_version
-    check(version <= 2, '数据由更高版本的超级精灵创建，请先升级插件')
-    if (version < 2) this.tx(() => this.db.exec(schema + '; PRAGMA user_version=2'))
-    this.db.exec(trackingSchema)
+    try {
+      this.db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL')
+      initialize(this, path)
+    }
+    catch (error) { this.db.close(); throw error }
   }
   get agents() { return [...new Set([...agentIds, ...Object.keys(this.config.agents)])] }
   close() { this.db.close() }
@@ -88,7 +229,7 @@ export class Store {
       this.db.exec('COMMIT')
       return result
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
   }
@@ -102,7 +243,7 @@ export class Store {
   }
   space(id) {
     const row = this.one('SELECT * FROM spaces WHERE id=?', id)
-    return row && { ...row, personal: Boolean(row.personal), refs: JSON.parse(row.refs) }
+    return row && { ...row, ...location(row), personal: Boolean(row.personal), refs: JSON.parse(row.refs) }
   }
   requireSpace(id) { return check(this.space(id), '未登记的工作区 ' + String(id || '')) }
   spaces() { return this.many('SELECT id FROM spaces ORDER BY touched DESC,id').map(r => this.space(r.id)) }

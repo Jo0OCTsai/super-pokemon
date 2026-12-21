@@ -23,10 +23,11 @@ function refreshClocks() {
 document.addEventListener('visibilitychange',refreshClocks)
 
 function loadChanged(before,kind,id) {
-  const live=s=>s && [...s.monitor.running,...s.monitor.queued].find(r=>r.kind===kind && r.id===id)
+  const live=s=>s && [...s.monitor.running,...s.monitor.queued,...s.monitor.unverified].find(r=>r.kind===kind && r.id===id)
   return JSON.stringify(live(before))!==JSON.stringify(live(state))
 }
 function executionTheme(r) {
+  if(r.status==='unverified'||r.status==='cancelled') return jobTheme(r)
   if(r.issue==='timeout') return ['wait','bad','超时']
   if(r.issue==='interrupted') return ['error','bad','已中断']
   if(r.status==='ready') return ['branch','sky','分工就绪']
@@ -37,23 +38,27 @@ function monitorRow(r) {
   const [ic,tone,label]=executionTheme(r)
   const plan=r.kind==='plan', s=space(r.space)
   const ref=(plan?'分工':'任务')+' #'+r.id
-  const place=plan?'本机规划':labelOf(r.space)+' · '+(kindLabel(s?.kind)||'未知环境')
+  const queued=r.status==='queued', active=r.status==='running', held=r.status==='unverified'
+  const target=r.destination || (held?null:s)
+  const place=plan?'本机规划':labelOf(r.space)+' · '+(held && !target?'原执行环境未记录':
+    target && (queued||active||held)?environment(target):kindLabel(s?.kind)||'未知环境')
   const destination=place+' · '+agentLabel(r.agent)
-  const queued=r.status==='queued', active=r.status==='running'
   const why=r.reasons?.map(x=>x.text).join(' · ')
-  const time=queued?duration(r.queued):active?duration(r.started):r.started?duration(r.started,r.finished):'—'
-  const detail=queued?'已等待':active?(r.timeoutSeconds?'上限 '+elapsed(r.timeoutSeconds*1000):'已运行'):formatTime(r.finished)
-  const extra=why || (r.status==='failed' || r.status==='interrupted' ? r.error : '')
+  const time=queued?duration(r.queued):active?duration(r.started):held?duration(r.disconnected):r.started?duration(r.started,r.finished):'—'
+  const detail=queued?'已等待':held?'待核实时长':active?(r.timeoutSeconds?'上限 '+elapsed(r.timeoutSeconds*1000):'已运行'):formatTime(r.finished)
+  const extra=held?connectionText(r.connection)+' · '+(target?.resource?'保护共享资源 '+target.resource:'保护工作目录'):
+    r.verified?'已核实停止 · '+formatTime(r.verified)+' 解除占用':
+    why || (r.status==='failed' || r.status==='interrupted' ? r.error : '')
   return `<button type="button" class="row run-row" data-action="${r.kind}/${r.id}">
     ${round(ic,queued?'warm':tone)}
     <span class="grow"><span class="title ell" title="${esc(r.title)}">${esc(r.title)}</span>
       <span class="meta ell" title="${esc(destination)}">${ref}　·　${esc(destination)}</span>
-      ${extra?`<span class="run-reason ${queued?'caution':'error-text'}">${esc(extra)}</span>`:''}</span>
+      ${extra?`<span class="run-reason ${queued||held?'caution':r.verified?'':'error-text'}">${esc(extra)}</span>`:''}</span>
     ${chip(label,'status '+(queued?'warm':tone))}
     <span class="run-time"><b>${time}</b>${hint(detail)}</span>${icon('next',14)}</button>`
 }
 function monitorPage() {
-  const {running,queued,recent,limit,paused,blocked,online}=state.monitor
+  const {running,queued,unverified,recent,limit,paused,blocked,online}=state.monitor
   const plans=running.filter(r=>r.kind==='plan').length
   const jobs=running.length-plans
   const slots=Array.from({length:Math.max(limit,running.length)},(_,i)=>
@@ -74,7 +79,11 @@ function monitorPage() {
     paused?notice('已暂停新任务和规划的分发，正在执行的工作会继续。','pause','warm'):''
   const list=(name,key,items)=>items.length?`<section class="col runs" id="${key}"><h2>${name}<small>${items.length}</small></h2>
     <div class="rows">${items.map(monitorRow).join('')}</div></section>`:''
-  const idle=running.length||queued.length?'':`<section class="panel between monitor-idle">
+  const protectedJobs=unverified.length?`<section class="col runs" id="unverified">
+    <div class="between wrap"><h2>待核实<small>${unverified.length}</small></h2>${hint('仅保留资源占用，不占并发名额')}</div>
+    <div class="rows">${unverified.map(monitorRow).join('')}</div>
+    ${hint('目标可能仍在写入。打开任务核对执行现场，确认停止后再解除占用。')}</section>`:''
+  const idle=running.length||queued.length||unverified.length?'':`<section class="panel between monitor-idle">
       <div class="group">${round('activity','good')}<div class="grow"><h3>当前没有执行或排队的工作</h3>
       ${hint(state.counts.proposed?state.counts.proposed+' 个任务待确认，确认后才会排队。':'普通任务和智能分工共享并发名额。')}</div></div>
       ${state.counts.proposed?action('page/home','查看任务','ghost','home'):state.spaces.length?action('newJob','新建任务','ghost','plus'):action('spaceNew','添加工作区','ghost','local')}
@@ -89,7 +98,7 @@ function monitorPage() {
       ${filterTab('filter','issues','异常',recent.filter(failed).length,category)}</div>${query('搜索执行记录',search)}</div></div>
     <div class="rows">${results}</div>${recent.length===50?hint('显示最近结束的 50 条记录。'):''}</section>`
   return summary+warning+(state.sessions.length?hint('另有 '+state.sessions.length+' 个 dsh 会话，不占用并发名额。'):'')+
-    list('正在执行','running',running)+list('等待分发','queued',queued)+idle+recentList
+    protectedJobs+list('正在执行','running',running)+list('等待分发','queued',queued)+idle+recentList
 }
 
 function routeTarget(choice) {
@@ -131,29 +140,51 @@ function routeTrace(j) {
 function traceTime(time) {
   return time?new Date(time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}):'未记录'
 }
+function connectionText(status) {
+  return ({preparing:'正在检查目标',sent:'已交给执行器',closed:'连接已结束',timeout:'执行超时',lost:'连接中断',
+    interrupted:'后台中断',cancelled:'请求取消后连接已结束',not_sent:'未派发',unknown:'连接状态未记录'})[status]||'未记录'
+}
+function dispatchTrace(item) {
+  const d=item.dispatch
+  if(!d) return ''
+  const basis={target_exit:'目标已返回退出状态',local_exit:'本机执行已结束',verified:'本机用户确认已停止',not_sent:'任务未发出'}
+  const outcome={unknown:d.disconnected?'无法确认是否停止':'等待执行结果',not_sent:'未派发',stopped:'已核实停止',
+    succeeded:'已完成',failed:'执行失败',interrupted:'已中断',cancelled:'已取消'}
+  const row=(key,value)=>`<span>${key}</span><div>${esc(value)}</div>`
+  return `<div class="trace-grid dispatch-trace selectable">
+    ${d.dispatched?row('派发时间',traceTime(d.dispatched)):''}
+    ${d.cancelRequested?row('请求取消',traceTime(d.cancelRequested)):''}
+    ${row('本机记录',connectionText(d.connection)+(d.disconnected?' · '+traceTime(d.disconnected):''))}
+    ${row('目标状态',outcome[d.outcome]||'未记录')}
+    ${d.basis?row('解除依据',basis[d.basis]+(d.reason?' · '+d.reason:'')):''}
+    ${d.basis==='verified'?row('核实时间',traceTime(d.released)):''}</div>`
+}
 function executionInfo(item,kind,expanded=false) {
   const plan=kind==='plan', e=item.execution || {}
-  const running=item.status==='running', queued=item.status==='queued'
+  const running=item.status==='running', queued=item.status==='queued', held=item.status==='unverified'
   const prior=item.parent?action('job/'+item.parent,'查看原任务 #'+item.parent,'link','retry'):''
   const advice=item.route?.followup||item.route?.recommendation
-  const label=e.issue==='timeout'?'已超时':e.issue==='interrupted'?'已中断':
+  const label=held?'待核实':e.issue==='timeout'?'已超时':e.issue==='interrupted'?'已中断':
     plan?executionTheme(item)[2]:!item.route?'历史记录':routeChanged(item.route)?(advice.space?'手动改派':'手动选择'):
     ({rules:'规则推荐',semantic:'语义路由',plan:'智能分工',direct:'指定目标',retry:'重试任务'})[advice.kind]
   const wait=e.queued && (queued||e.started||e.finished)?duration(e.queued,e.started||e.finished):'未记录'
-  const run=(running||e.finished)&&e.started?duration(e.started,e.finished):'未记录'
+  const disconnected=held || item.dispatch?.basis==='verified'
+  const end=disconnected?item.dispatch?.disconnected:e.finished
+  const run=(running||end)&&e.started?duration(e.started,end):'未记录'
   const info=queued?'已等待 '+wait:running?'已运行 '+run:e.started&&e.finished?'用时 '+run:''
   const timing=e.queued||e.started||e.finished?`<div class="trace-times">
     <div>入队<b>${traceTime(e.queued)}</b>${hintText('等待',wait)}</div>
-    <div>开始<b>${queued?'待启动':!e.started && e.queued && item.status==='cancelled'?'未启动':traceTime(e.started)}</b>${e.started?hintText('运行',run):''}</div>
-    <div>结束<b>${queued||running?'—':traceTime(e.finished)}</b>${e.timeoutSeconds?hint('超时上限 '+elapsed(e.timeoutSeconds*1000)):''}</div>
+    <div>开始<b>${queued?'待启动':!e.started && e.queued && item.status==='cancelled'?'未启动':traceTime(e.started)}</b>${e.started?hintText(disconnected?'本机用时':'运行',run):''}</div>
+    <div>${disconnected?'本机断开':'结束'}<b>${queued||running?'—':traceTime(end)}</b>${e.timeoutSeconds?hint('超时上限 '+elapsed(e.timeoutSeconds*1000)):''}</div>
     </div>`:''
   const blockers=(e.reasons||[]).map(r=>r.job?action('job/'+r.job,esc(r.text),'link','go'):
     r.plan?action('plan/'+r.plan,esc(r.text),'link','go'):esc(r.text))
-  const note=queued?notice(blockers.join('<br>')||'等待后台调度','wait','warm'):
+  const note=held?notice(connectionText(item.dispatch?.connection)+'，无法确认目标是否停止。相关资源仍被占用，核实前不能重试。','shield','warm'):
+    queued?notice(blockers.join('<br>')||'等待后台调度','wait','warm'):
     running?notice(item.stop?'正在请求取消，请核对目标环境的实际变更。':plan?'正在生成分工建议，完成后会通知你。':'任务正在执行，关闭窗口后仍会继续。','busy'):''
   const trace=`<details id="trace" ${expanded?'open':''}>
     <summary>${plan?'规划记录':'分发记录'}　<span>${esc(label)}</span>${info?'　·　'+info:''}</summary>
-    ${plan?'':routeTrace(item)}${timing||hint('未记录执行时间。')}${prior}</details>`
+    ${plan?'':routeTrace(item)}${timing||hint('未记录执行时间。')}${dispatchTrace(item)}${prior}</details>`
   return note+trace
 }
 function hintText(label,html) {

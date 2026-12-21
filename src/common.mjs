@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, statSync, chmodSync, renameSync, writeFileSync, readFileSync, lstatSync, accessSync, unlinkSync, constants } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, statSync, chmodSync, renameSync, writeFileSync, readFileSync, lstatSync, accessSync, linkSync, unlinkSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, isAbsolute, relative, delimiter } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,14 +19,16 @@ export function check(value, message) {
   return value
 }
 
+const stripControls = text => text.replace(/[\x00-\x08\x0B-\x1F\x7F-\x9F\p{Bidi_Control}]/gu, '')
 export function clean(text, max = 4000) {
-  return typeof text === 'string' ? text.replace(/[\x00-\x08\x0B-\x1F\x7F]/g, '').trim().slice(0, max) : ''
+  return typeof text === 'string' ? stripControls(text).trim().slice(0, max) : ''
 }
 export function line(text, max = 120) {
   return clean(text, max * 2).replace(/\s+/gu, ' ').slice(0, max)
 }
 export function redact(input) {
-  return String(input ?? '')
+  // Redact the same spelling that will remain after cleaning for display.
+  return stripControls(String(input ?? ''))
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[私钥已隐藏]')
     .replace(/(\b(?:[\w-]+[_-])?(?:api[_-]?key|access[_-]?token|password|secret|authorization|token)\s*["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s"',}]+/gi, '$1[已隐藏]')
     .replace(/(\bhttps?:\/\/[^/\s@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@')
@@ -50,14 +52,23 @@ export function routingOptions({ enabled, agent, spaces }) {
   check(agentIds.includes(agent), '语义路由只支持内置 Agent')
   check(Array.isArray(spaces) && spaces.length <= 12 && (!enabled || spaces.length) &&
     new Set(spaces).size === spaces.length, '启用语义路由时请选择 1 至 12 个不同的工作区')
-  return { enabled, agent, spaces:spaces.map(id=>bound('语义路由工作区 ID', id)) }
+  const ids = spaces.map(id=>bound('语义路由工作区 ID', id))
+  // The model has to return the real ID, so a sensitive ID cannot be redacted.
+  check(!enabled || ids.every(id=>redact(id)===id), '语义路由工作区 ID 疑似包含凭据，请移除该工作区的授权')
+  return { enabled, agent, spaces:ids }
 }
 export function configAt(home) {
   const path = join(home, 'config.json')
   const initial = defaults()
   if (!existsSync(path)) {
-    try { writeFileSync(path, JSON.stringify(initial, null, 2) + '\n', { flag: 'wx', mode: 0o600 }) }
+    // Publish a complete file atomically without replacing a concurrent
+    // client's configuration. Opening the final name with wx exposes an
+    // empty file to other clients until the first write finishes.
+    const temp = path + '.' + randomUUID() + '.tmp'
+    writeFileSync(temp, JSON.stringify(initial, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+    try { linkSync(temp, path) }
     catch (error) { if (error.code !== 'EEXIST') throw error }
+    finally { unlinkSync(temp) }
   }
   check(lstatSync(path).isFile() && statSync(path).size <= 1024 * 1024, 'config.json 应为 1 MB 以内的普通文件')
   let raw
@@ -99,6 +110,14 @@ export function which(bin) {
 export const contains = (root, path) => {
   const sub = relative(root, path)
   return sub !== '..' && !sub.startsWith('../') && !sub.startsWith('..\\') && !isAbsolute(sub)
+}
+export const foldedPath = path => path.normalize('NFC').toLowerCase()
+
+// v2 stored the caller's case on insensitive volumes. Resolve the recorded
+// spelling, but never follow a registration that was replaced with a link.
+export function registeredRoot(path) {
+  try { if (realpathSync(path) === path) return realpathSync.native(path) }
+  catch { /* missing or offline */ }
 }
 export function folder(path) {
   check(typeof path === 'string' && isAbsolute(path) && !/[\x00-\x1f]/.test(path), '请选择绝对路径')

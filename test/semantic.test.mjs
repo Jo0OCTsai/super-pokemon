@@ -40,7 +40,7 @@ test('旧配置默认关闭，设置必须明确授权候选，不能使用自�
   assert.deepEqual(configAt(home).semanticRouting,{enabled:false,agent:'codex',spaces:[]})
   for(const bad of [null,true,[],{...enabled,enabled:1},{...enabled,agent:'evil'},{...enabled,spaces:'api'},
     {...enabled,spaces:[]},{...enabled,spaces:['api','api']},{...enabled,spaces:['personal']},
-    {...enabled,spaces:Array.from({length:13},(_,i)=>'api'+i)}]) {
+    {...enabled,spaces:['sk-abcdefghijklm']},{...enabled,spaces:Array.from({length:13},(_,i)=>'api'+i)}]) {
     writeFileSync(file,JSON.stringify({semanticRouting:bad}))
     assert.throws(()=>configAt(home),/语义路由/)
   }
@@ -96,6 +96,39 @@ test('授权变化不会切换到未预览的路由器，演示只在内存启�
   assert.equal(calls.length,0)
 })
 
+test('草稿仅在本机预览实际候选，发送前核对任务、名片、规则和授权',async t=>{
+  const {store,calls}=scene(t)
+  const preview=(text=prompt)=>perform(store,'suggest',{prompt:text,withScope:true})
+  assert.deepEqual(preview(),{route:perform(store,'suggest',{prompt})})
+  setSemanticRouting(store,enabled)
+  assert.equal(preview('优化分页').scope,undefined)
+  const {scope}=preview()
+  assert.equal(scope.agent,enabled.agent)
+  assert.deepEqual(scope.cards.map(s=>s.id).sort(),enabled.spaces)
+  assert.doesNotMatch(JSON.stringify(scope),/private|私有|hidden|敏感项目|claude|ssh/)
+  const ask=()=>request(store,{scopeStamp:scope.stamp})
+  await assert.rejects(request(store,{prompt:'改一改',scopeStamp:scope.stamp}),/失效/)
+  saveSpace(store,{id:'guide',summary:'改过的工作区用途'},true)
+  await assert.rejects(ask(),/失效/)
+  const updated=preview()
+  saveSpace(store,{id:'hidden',keywords:'同事'},true)
+  await assert.rejects(request(store,{scopeStamp:updated.scope.stamp}),/失效/)
+  const tie=preview('查询')
+  assert.equal(tie.route.code,'tie')
+  setSemanticRouting(store,{...enabled,spaces:['api','hidden']})
+  await assert.rejects(request(store,{prompt:'查询',scopeStamp:tie.scope.stamp}),/失效/)
+  assert.deepEqual(preview('查询').scope.cards.map(s=>s.id),['api'])
+  setSemanticRouting(store,{...enabled,spaces:['hidden']})
+  assert.deepEqual(preview('查询').scope.cards,[])
+  assert.equal(calls.length,0)
+  setSemanticRouting(store,enabled)
+  const current=preview('查询')
+  const result=await request(store,{prompt:'查询',scopeStamp:current.scope.stamp})
+  assert.deepEqual(JSON.parse(calls[0].spec.input.split('\n').at(-1)).workspaces,current.scope.cards)
+  assert.equal(result.route.space,'guide')
+  assert.ok(!JSON.stringify(result.route).includes('cards'))
+})
+
 test('弱匹配只发送授权摘要，单次建议在预览、保存和手动改派后可追溯',async t=>{
   const {store,note,calls,root}=scene(t)
   note('personal','个人私密资料')
@@ -139,6 +172,25 @@ test('弱匹配只发送授权摘要，单次建议在预览、保存和手动�
   assert.equal(calls.length,1)
 })
 
+test('六种内置路由器都在临时目录使用分析参数，均不决定执行器',async t=>{
+  const {store,calls}=scene(t)
+  for(const agent of store.agents) {
+    setSemanticRouting(store,{...enabled,agent})
+    const {route}=await request(store)
+    assert.equal(route.router,agent)
+    assert.equal(route.agent,'claude')
+    const {spec}=calls.at(-1)
+    assert.equal(spec.runtime,agent)
+    assert.equal(existsSync(spec.cwd),false)
+    const body=agent==='zcode'?spec.args.at(-1):spec.input
+    assert.equal(JSON.parse(body.split('\n').at(-1)).task,prompt)
+    assert.ok(!spec.args.some(arg=>['workspace-write','acceptEdits','accept_edits','guarded','Edit','Write'].includes(arg)))
+    if(agent==='dsh') assert.equal(spec.env.DSH_PERMISSION_MODE,'read-only')
+    if(agent==='pi') assert.ok(spec.args.includes('--no-tools') && spec.args.includes('--no-context-files'))
+    if(agent==='claude' || agent==='qoder') assert.equal(spec.args[spec.args.indexOf('--tools')+1],'')
+  }
+})
+
 test('并列只比较获得授权的最高分，曾被认可的执行器由本地选出',async t=>{
   const {store,calls}=scene(t)
   for(const space of enabled.spaces) {
@@ -174,10 +226,14 @@ test('只接收单一授权目标、合法置信度和短理由，额外指令�
   const cards=[{id:'guide'}]
   const fenced=String.fromCharCode(96).repeat(3)
   assert.equal(parseRoute(fenced+'json\n'+answer()+'\n'+fenced,cards).reason,why)
+  const quoted='说明 "a:b" 的用法，属于手册维护'
+  assert.equal(parseRoute(answer({reason:quoted}),cards).reason,quoted)
   for(const bad of [null,undefined,'x','null','[]',answer()+answer(),'prefix '+answer(),fenced+answer(),
+    '{"space":null,'+answer().slice(1), '{"confid\\u0065nce":0,'+answer().slice(1),
     'x'.repeat(2049), ...[{space:'hidden'},{space:1},{space:['guide']},{agent:'codex'},{approved:true},
       {confidence:1.1},{confidence:'0.96'},{confidence:-1},{confidence:null},{reason:''},{reason:15},
-      {reason:'x'.repeat(161)},{reason:'token=example'},{reason:'分两\n行'}].map(answer)]) {
+      {reason:'x'.repeat(161)},{reason:'token=example'},{reason:'分两\n行'},{reason:'方向\u202e控制'},
+      {reason:'分两\u2028行'}].map(answer)]) {
     assert.throws(()=>parseRoute(bad,cards))
   }
   setSemanticRouting(store,enabled)
@@ -204,6 +260,45 @@ test('只接收单一授权目标、合法置信度和短理由，额外指令�
   assert.equal((await request(store)).route.space,'guide')
   saveConfig(store,{agents:{codex:{bin:'custom',args:[]}}})
   assert.equal((await request(store)).route.code,'unavailable')
+})
+
+test('一次语义建议可多次预览，提交成功后不能重复创建任务，回滚仍可重试',async t=>{
+  const {store,calls}=scene(t)
+  setSemanticRouting(store,enabled)
+  const {token}=await request(store)
+  const draft={prompt,space:'guide',agent:'pi',routeToken:token}
+  const preview=()=>perform(store,'context',draft)
+  const {stamp}=preview()
+  assert.equal(preview().stamp,stamp)
+  assert.throws(()=>perform(store,'dispatch',{...draft,stamp:'stale'}),/预览/)
+  const send=()=>perform(store,'dispatch',{...draft,stamp})
+  assert.equal(send().status,'queued')
+  assert.throws(send,/失效/)
+  assert.throws(()=>perform(store,'propose',draft),/失效/)
+  const next=await request(store)
+  const save=()=>perform(store,'propose',{...draft,routeToken:next.token})
+  assert.equal(save().status,'proposed')
+  assert.throws(save,/失效/)
+  assert.equal(store.one('SELECT count(*) n FROM jobs').n,2)
+  assert.equal(calls.length,2)
+})
+
+test('草稿和预览副本不能篡改后台判断，关闭草稿只撤销对应的建议',async t=>{
+  const {store}=scene(t)
+  setSemanticRouting(store,enabled)
+  const previous=await request(store)
+  const {token,route}=await request(store)
+  const draft={prompt,space:'guide',routeToken:token}
+  const preview=()=>perform(store,'context',draft).route
+  route.space='api'
+  route.rules.score=99
+  perform(store,'cancelSemantic',{routeToken:previous.token})
+  assert.equal(preview().space,'guide')
+  preview().rules.score=42
+  assert.equal(preview().rules.score,0)
+  perform(store,'cancelSemantic',{routeToken:token})
+  assert.throws(preview,/失效/)
+  assert.throws(()=>perform(store,'propose',draft),/失效/)
 })
 
 test('语义建议与正文、授权、规则、名片和预览绑定，不接收伪造或过期建议',async t=>{

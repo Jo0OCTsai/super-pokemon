@@ -8,7 +8,7 @@ import { buildNative } from './build-native.mjs'
 import { Store } from '../src/store.mjs'
 import { startDaemon } from '../src/daemon.mjs'
 import { demoRunner, seedDemo } from '../src/demo.mjs'
-import { previewBubbles } from '../src/bubbles.mjs'
+import { bubbleGenerator, previewBubbles } from '../src/bubbles.mjs'
 import { saveConfig } from '../src/settings.mjs'
 
 const testDir = join(root, '.build','screens')
@@ -20,7 +20,9 @@ const live=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-bubbles-ui-')))
 const original={PATH:process.env.PATH,HOME:process.env.HOME}
 try {
   process.env.PATH=process.env.HOME=live.home
-  saveConfig(live,{timeoutSeconds:1})
+  // Allow for process startup during a concurrent test run. The timeout
+  // fixture still sleeps well beyond this limit and the UI's 6s wait.
+  saveConfig(live,{timeoutSeconds:3})
   const lines=Object.fromEntries(previewBubbles({tone:'warm'}).map(({key,text})=>[key,text.split('\n')[1]]))
   lines.idle='今天一起慢慢向前走吧！'
   const fixture={
@@ -32,8 +34,17 @@ try {
   for(const [agent,reply] of Object.entries(fixture)) {
     writeFileSync(join(live.home,agent),'#!/bin/sh\n[ "$SUPER_POKEMON_WORKER" = 1 ] || exit 2\n/usr/bin/grep -q 气泡 || exit 3\n'+reply+'\n',{mode:0o700})
   }
+  const calls=[]
+  const generator=bubbleGenerator(live)
+  const run=generator.run
+  generator.run=(spec,options)=>{
+    calls.push(options.agent)
+    assert.equal(spec.bin,join(live.home,options.agent))
+    return run(spec,options)
+  }
   const test=startDaemon(live,{binary,show:true,testDir,pollMs:250})
-  assert.equal(await test.done,0,'正式模式气泡生成进程与异常回退')
+  assert.equal(await test.done,0,'正式模式气泡生成进程与异常回退，已调用 '+calls.join('、'))
+  assert.deepEqual(calls,['codex','dsh','claude','pi','dsh'])
   assert.deepEqual(live.get('smartBubbles').packs.warm.lines,lines)
   assert.equal(live.one('SELECT count(*) n FROM jobs').n,0)
   assert.equal(live.one('SELECT count(*) n FROM events').n,0)
@@ -67,7 +78,7 @@ try {
   monitor.set('paused',true)
   // Keep the two test workers alive for inspection until the UI cancels them.
   const runner=async(spec,options)=>{
-    if(spec.input.includes('复查离线数据源')) throw new Error('数据源未连接，请检查工作区配置。')
+    if(spec.input.includes('复查离线数据源')) throw Object.assign(new Error('数据源未连接，请检查工作区配置。'),{evidence:'target_exit'})
     if(spec.input.includes('为溪流检查搜索接口') || spec.input.includes('排查移动端搜索结果重复')) {
       await delay(30000, undefined, {signal:options.signal})
       throw new Error('没有收到测试取消请求')

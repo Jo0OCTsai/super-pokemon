@@ -18,13 +18,14 @@ const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
 async function verifyWorkbench(folder) {
-  for(const file of ['src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
+  for(const file of ['src/targets.mjs','src/transport.mjs','web/targets.js',
+    'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
     ...['idle','waiting','busy','happy','sleep','success','error'].map(name=>'web/pikachu/'+name+'.gif')]) {
     assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
   }
   const load=JSON.parse(quiet(process.execPath,[join(folder,'bin/super-pokemon.mjs'),'monitor','--home',join(dir,'monitor-check')]))
-  assert.deepEqual(load,{online:false,blocked:false,paused:false,limit:2,running:[],queued:[],recent:[]})
+  assert.deepEqual(load,{online:false,blocked:false,paused:false,limit:2,running:[],queued:[],unverified:[],recent:[]})
   const routing=JSON.parse(quiet(process.execPath,[join(folder,'bin/super-pokemon.mjs'),'routing','status','--home',join(dir,'monitor-check')]))
   assert.deepEqual(routing,{enabled:false,agent:'codex',spaces:[]})
 
@@ -33,7 +34,7 @@ async function verifyWorkbench(folder) {
   const {Store}=await bundled('store')
   const {seedDemo}=await bundled('demo')
   const {perform,snapshot}=await bundled('app')
-  const store=new Store(mkdtempSync(join(dir,'bubble-check-')))
+  const store=new Store(mkdtempSync(join(dir,'route-check-')))
   try {
     seedDemo(store)
     assert.equal(snapshot(store).bubble,null)
@@ -44,6 +45,29 @@ async function verifyWorkbench(folder) {
     perform(store,'smartBubbles',{enabled:true,tone,agent,packs:{[tone]:{agent,lines}}})
     assert.equal(snapshot(store).bubble.text,'2 个任务待确认\n'+lines.proposal)
     assert.equal(snapshot(store).jobs.length,4)
+    const prompt='为首次使用的同事写一份新手入门指南'
+    perform(store,'semanticRouting',{enabled:true,agent:'codex',spaces:['stream','notes']})
+    const {scope}=perform(store,'suggest',{prompt,withScope:true})
+    assert.deepEqual(scope.cards.map(card=>card.id).sort(),['notes','stream'])
+    const {route,token}=await perform(store,'semanticSuggest',{prompt,scopeStamp:scope.stamp})
+    assert.equal(route.kind,'semantic')
+    assert.equal(route.space,'notes')
+    const save=()=>perform(store,'propose',{prompt,space:route.space,routeToken:token})
+    const job=save()
+    assert.equal(job.status,'proposed')
+    assert.deepEqual(perform(store,'job',{id:job.id}).route.recommendation,route)
+    assert.throws(save,/失效/)
+    const {claim,beginDispatch,recover}=await bundled('jobs')
+    perform(store,'space',{space:{id:'remote',ssh:'dev.invalid',container:'api-dev',root:'/work',resource:'api'}})
+    const data={space:'remote',prompt:'离线测试目标'}
+    const preview=perform(store,'context',data)
+    assert.equal(preview.space.kind,'ssh-docker')
+    const {id}=perform(store,'dispatch',{...data,stamp:preview.stamp})
+    beginDispatch(store,claim(store),[],'a'.repeat(64))
+    recover(store)
+    assert.equal(perform(store,'monitor').unverified[0].id,id)
+    perform(store,'verify',{id,stopped:true})
+    assert.equal(perform(store,'job',{id}).dispatch.basis,'verified')
   } finally { store.close() }
 }
 try {
@@ -53,7 +77,7 @@ try {
   await verifyWorkbench(pkg)
   assert.match(quiet(process.execPath,[join(pkg,'bin/super-pokemon.mjs'),'--help']),/spm start/)
   assert.equal(readFileSync(join(pkg,'web/pikatail.png'),'base64'),readFileSync(join(root,'web/pikatail.png'),'base64'))
-  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包、智能气泡生成与保存、命令行监控与语义路由默认配置')
+  console.log('✓ 压缩包校验和、图标、桌宠素材、独立解包、智能气泡生成与保存、命令行监控与离线语义推荐、保存和防重')
   if(existsSync(desktop)) {
     const target=join(env.DSH_HOME,'profiles','desktop')
     mkdirSync(target,{recursive:true})
@@ -80,7 +104,8 @@ try {
     }
     const bundle=join(dir,'super-pokemon.app')
     await verifyWorkbench(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png','docs/screens/semantic.png']) {
+    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png','docs/screens/semantic.png',
+      'docs/screens/ssh-docker.png','docs/screens/unverified.png','docs/screens/verify.png']) {
       for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
     }
     quiet('/usr/bin/codesign',['--verify','--strict',bundle])

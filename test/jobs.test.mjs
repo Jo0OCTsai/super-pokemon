@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fixture, until } from './fixture.mjs'
 import { Store } from '../src/store.mjs'
+import { saveConfig } from '../src/settings.mjs'
 import { defaults } from '../src/common.mjs'
 import { saveSpace } from '../src/spaces.mjs'
 import { submit, approve, claim, retry, cancel, recover, settle } from '../src/jobs.mjs'
@@ -139,6 +142,126 @@ test('本地真实进程 stdin、异常、取消、超时、输出上限',async 
   await assert.rejects(proc,/测试取消/)
   await assert.rejects(runProcess({bin:join(root,'不存在'),args:[],input:''},
     {agent:'test',signal:new AbortController().signal,timeoutMs:200}),/找不到/)
+})
+
+test('取消时本机父进程先退出且子进程关闭了管道，仍须终止同组的残留写入者', {skip:process.platform==='win32'}, async t=>{
+  const {root}=fixture(t)
+  const controller=new AbortController()
+  const marker=join(root,'child.pid')
+  const child=[
+    'process.on("SIGTERM",()=>{})',
+    'require("node:fs").writeFileSync("child.pid",String(process.pid))',
+    'setTimeout(()=>process.exit(0),10000)',
+  ].join('\n')
+  const parent='require("node:child_process").spawn(process.execPath,["-e",'+JSON.stringify(child)+'],{stdio:"ignore"})'
+  const task=runProcess({bin:process.execPath,args:['-e',parent],cwd:root,input:''},
+    {agent:'probe',signal:controller.signal,timeoutMs:8000})
+  await until(()=>existsSync(marker) && readFileSync(marker,'utf8'))
+  const pid=Number(readFileSync(marker,'utf8'))
+  const gone=()=>{
+    try {process.kill(pid,0);return false}
+    catch (e) {return e.code==='ESRCH'}
+  }
+  try {
+    controller.abort(new Error('本机取消'))
+    await assert.rejects(task,/本机取消/)
+    await until(gone,1200)
+  } finally {
+    if(!gone()) process.kill(pid,'SIGKILL')
+  }
+})
+
+test('本机已知正常退出，输出管道关闭前的取消不丢失结果',async t=>{
+  const {root}=fixture(t)
+  const controller=new AbortController()
+  const result=await runProcess({bin:process.execPath,args:['-e','console.log("真实结果")'],cwd:root,input:''},{
+    agent:'probe',signal:controller.signal,timeoutMs:5000,
+    spawnChild(...args){
+      const proc=spawn(...args)
+      proc.once('exit',()=>controller.abort(new Error('迟到取消')))
+      return proc
+    },
+  })
+  assert.ok(controller.signal.aborted)
+  assert.equal(result,'真实结果')
+})
+
+test('本机派发事务中目录被替换，回滚派发标记与引用，拒绝在新目录执行', {skip:process.platform==='win32'},async t=>{
+  const {root,store,local,note}=fixture(t)
+  saveConfig(store,{agents:{probe:{bin:process.execPath,args:['-e','require("fs").writeFileSync("started","1");console.log("ran")']}}})
+  for (const kind of ['link','directory']) {
+    const space=local(kind,{agent:'probe',policy:'vault'})
+    const n=note(kind,'检查工作目录')
+    const a=add(store,kind)
+    const replacement=join(root,'other-'+kind)
+    mkdirSync(replacement)
+    const run=store.run
+    let changed=false
+    store.run=function(sql,...params) {
+      const result=run.call(this,sql,...params)
+      if (!changed && sql.startsWith('UPDATE job_dispatch SET dispatched=')) {
+        changed=true
+        renameSync(space.root,space.root+'-old')
+        if (kind==='link') symlinkSync(replacement,space.root)
+        else mkdirSync(space.root)
+      }
+      return result
+    }
+    try {
+      const workers=new Workers(store)
+      workers.tick()
+      await workers.active.get(a.id).task
+    } finally {store.run=run}
+    assert.ok(changed)
+    assert.ok(!existsSync(join(space.root,'started')))
+    assert.equal(store.job(a.id).status,'proposed')
+    assert.equal(store.job(a.id).inputs,'[]')
+    assert.equal(store.one('SELECT hits FROM notes WHERE id=?',n.id).hits,0)
+    assert.equal(store.one('SELECT * FROM job_dispatch WHERE job=?',a.id),undefined)
+  }
+})
+
+test('本机父进程正常返回后仍有同组进程写入，保留目录且不擅自杀死该进程', {skip:process.platform==='win32'},async t=>{
+  const {store,local}=fixture(t)
+  const child=`const fs=require('node:fs')
+    fs.writeFileSync('child.pid',String(process.pid))
+    setInterval(()=>fs.appendFileSync('progress','.'),75)
+    setTimeout(()=>process.exit(0),10000)`
+  const parent=`require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(child)}],{stdio:'ignore'}).unref()
+    console.log('父进程完成')`
+  saveConfig(store,{agents:{probe:{bin:process.execPath,args:['-e',parent]}}})
+  const {root}=local('api',{agent:'probe'})
+  const a=add(store), b=add(store)
+  const workers=new Workers(store)
+  workers.tick()
+  const task=workers.active.get(a.id).task
+  const marker=join(root,'child.pid'), progress=join(root,'progress')
+  const pid=Number(await until(()=>existsSync(marker) && readFileSync(marker,'utf8')))
+  try {
+    await task
+    const length=existsSync(progress)?readFileSync(progress).length:0
+    await until(()=>existsSync(progress) && readFileSync(progress).length>length)
+    assert.equal(store.job(a.id).status,'unverified')
+    assert.equal(claim(store),undefined)
+    assert.equal(store.job(b.id).status,'queued')
+  } finally {
+    try {process.kill(pid,'SIGKILL')} catch(e){if(e.code!=='ESRCH') throw e}
+    await workers.close()
+  }
+})
+
+test('返回的候选笔记类型错误或清理控制符后出现凭据时，不影响可靠完成和资源释放', t=>{
+  const {store,local}=fixture(t)
+  local()
+  for(const candidate of [{kind:['memory'],body:'不应收录'},{kind:'memory',body:'to\u0001ken=private'}]) {
+    const a=add(store)
+    claim(store)
+    const result=settle(store,a.id,'succeeded','核对完成\nSUPER_POKEMON_NOTE '+JSON.stringify(candidate))
+    assert.equal(result.status,'succeeded')
+    assert.match(result.result,/核对完成/)
+    assert.ok(store.one('SELECT released FROM job_dispatch WHERE job=?',a.id).released)
+    assert.equal(store.one('SELECT count(*) n FROM notes').n,0)
+  }
 })
 test('Docker 上下文指向远端时禁止送出任务内容',async t=>{
   const {root}=fixture(t)

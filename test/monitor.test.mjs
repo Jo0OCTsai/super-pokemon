@@ -258,7 +258,7 @@ test('超时使用独立类型标记，进程错误和中断能分开查看',asy
   assert.equal(plan.steps.length,0)
 })
 
-test('新旧客户端共用版本 2 数据库，历史任务无评分与结束时间时不补算',t=>{
+test('元数据缺失的旧任务无评分与结束时间时不补算，多个新版客户端共享队列',t=>{
   const {store,home,local}=fixture(t)
   local('api',{keywords:'分页'})
   const old=queue(store,'api')
@@ -272,7 +272,7 @@ test('新旧客户端共用版本 2 数据库，历史任务无评分与结束�
   store.db.exec('DROP TABLE execution_records; DROP TABLE job_routes')
   const other=new Store(home)
   try {
-    assert.equal(other.one('PRAGMA user_version').user_version,2)
+    assert.equal(other.one('PRAGMA user_version').user_version,3)
     const view=detail(other,old.id)
     assert.equal(view.route,null)
     assert.equal(view.result,'原始结果')

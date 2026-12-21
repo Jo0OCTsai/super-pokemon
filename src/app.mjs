@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { now, line, check, clean, redact, configAt } from './common.mjs'
+import { approvedDestination, location } from './targets.mjs'
 import { saveSpace, suggest, inspectLocal } from './spaces.mjs'
 import { initialRoute, routeRecord } from './router.mjs'
 import { semanticRouter } from './semantic.mjs'
 import { bubbleGenerator, bubbleOptions, bubbleSettings, bubbleTones, petBubbles, previewBubbles } from './bubbles.mjs'
 import { executionDetail, executionMonitor } from './monitor.mjs'
-import { submit, approve, retry, feedback, cancel, planOf } from './jobs.mjs'
+import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planOf, jobView } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability } from './execution.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
@@ -19,7 +20,7 @@ export function snapshot(store) {
 }
 function boardState(store) {
   const spaces = store.spaces()
-  const jobs = store.many('SELECT ' + jobFields + " FROM jobs ORDER BY (status IN ('queued','running','proposed')) DESC,id DESC LIMIT 200")
+  const jobs = store.many('SELECT ' + jobFields + " FROM jobs ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
   const notes = recentNotes(store)
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
   const sessions = store.many("SELECT * FROM sessions WHERE phase<>'idle' AND touched>? ORDER BY touched DESC", now() - 3600_000)
@@ -38,7 +39,7 @@ function boardState(store) {
   const quiet = store.get('quiet', 0)
   const hidden = store.get('hidden', false)
   const smartBubbles = bubbleSettings(store)
-  const waiting = sessions.some(s => s.phase !== 'busy')
+  const waiting = counts.unverified || sessions.some(s => s.phase !== 'busy')
   const activity = monitor.running.length || sessions.length
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
@@ -67,16 +68,25 @@ function draftRoute(store, data, prompt) {
     ? initialRoute(store,{space:data.space,agent:data.agent,prompt})
     : suggest(store,prompt)
 }
+function commitDraft(store, data, write) {
+  // A stale preview can be refreshed and retried. Only a committed write
+  // consumes the recommendation, so replay cannot create a second job.
+  const job = store.tx(write)
+  if (data.routeToken) semanticRouter(store).discard(data.routeToken)
+  return jobView(job)
+}
 function preview(store,data) {
   const space=store.requireSpace(data.space)
-  const prompt=clean(data.prompt,6000)
-  const route=draftRoute(store,data,prompt)
   const job=data.id && store.job(data.id)
+  const prompt=clean(data.prompt ?? job?.prompt,6001)
+  check(prompt.length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
+  const route=draftRoute(store,data,prompt)
   const prior=job && (!job.space || job.space===space.id) && job.agent
   const agent=data.agent || prior || (route?.space===space.id && route.agent) || space.agent
   check(store.agents.includes(agent),'请选择可用的 Agent')
   const payload=contextFor(store,space,prompt).payload
-  const stamp=createHash('sha256').update(JSON.stringify([planOf(store,space,agent),prompt,payload,data.id||null,route])).digest('hex')
+  const plan=planOf(store,space,agent,prompt,payload.items)
+  const stamp=createHash('sha256').update(JSON.stringify([plan,data.id||null,route])).digest('hex')
   return {...payload,stamp,space,route,agent,agentInfo:availability(store)[agent]}
 }
 
@@ -91,11 +101,15 @@ export function perform(store, action, data = {}) {
       if (item.kind==='local' && item.root===store.get('directoryHint')?.path) store.set('directoryHint',null)
       return item
     }
-    case 'suggest': return suggest(store, clean(data.prompt,6000))
+    case 'suggest': {
+      const prompt = clean(data.prompt,6000)
+      return data.withScope ? semanticRouter(store).preview({prompt,id}) : suggest(store,prompt)
+    }
     case 'semanticSuggest': return semanticRouter(store).suggest({
       prompt:data.prompt, id, space:data.space, agent:data.agent, request:data.request, expected:data.expected,
+      scopeStamp:data.scopeStamp,
     })
-    case 'cancelSemantic': return semanticRouter(store).cancel(data.request)
+    case 'cancelSemantic': return semanticRouter(store).cancel(data.request,data.routeToken)
     case 'semanticRouting': {
       const options = setSemanticRouting(store, data)
       semanticRouter(store).invalidate()
@@ -108,27 +122,31 @@ export function perform(store, action, data = {}) {
     })
     case 'requestPlan': return requestPlan(store,data)
     case 'cancelPlan': return cancelPlan(store,id)
-    case 'propose': return store.tx(()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt },
+    case 'propose': return commitDraft(store,data,()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt },
       draftRoute(store,{...data,id:null},clean(data.prompt,6000))))
     case 'dispatch': {
-      if (!store.demo) store.config=configAt(store.home)
-      return store.tx(()=>{
+      return commitDraft(store,data,()=>{
+        if (!store.demo) store.config=configAt(store.home)
         const current=preview(store,data)
         check(data.stamp===current.stamp,'工作区、资料或程序配置有变化。请核对更新后的预览再确认。')
         const job=id?store.job(id):submit(store,{space:data.space,agent:current.agent,prompt:data.prompt},current.route)
-        return approve(store,job.id,{...data,agent:current.agent},id ? current.route : null)
+        return approve(store,job.id,{...data,agent:current.agent},id ? current.route : null,current.items)
       })
     }
-    case 'cancel': return cancel(store, id)
-    case 'retry': return retry(store, id, data.correction)
-    case 'feedback': return feedback(store, id, data.value)
+    case 'cancel': return jobView(cancel(store, id))
+    case 'verify': return jobView(verify(store, id, data))
+    case 'retry': return jobView(retry(store, id, data.correction))
+    case 'feedback': return jobView(feedback(store, id, data.value))
     case 'job': return store.read(()=>{
       const item=store.one("SELECT i.plan,i.position,i.after_job AS afterJob,p.goal,j.feedback AS priorFeedback " +
         "FROM plan_items i JOIN plans p ON p.id=i.plan LEFT JOIN jobs j ON j.id=i.after_job WHERE i.job=?",id)
       const {plan, ...job}=store.job(id)
-      return {...job,item,route:routeRecord(store,job),execution:executionDetail(store,'job',job)}
+      const destination = job.status === 'proposed' && job.space ? location(store.requireSpace(job.space)) : approvedDestination(plan)
+      const dispatch = dispatchRecord(store,id)
+      if (destination && dispatch?.containerId) destination.containerId = dispatch.containerId
+      return {...job,item,destination,dispatch,route:routeRecord(store,job),execution:executionDetail(store,'job',job)}
     })
-    case 'context': return preview(store,data)
+    case 'context': return store.read(()=>preview(store,data))
     case 'recall': return recall(store, data.scope, clean(data.query), { workspaceOnly: true })
     case 'atlas': return workspaceIndex(store,clean(data.query))
     case 'audit': return auditMemory(store,data.scope)
@@ -149,7 +167,7 @@ export function perform(store, action, data = {}) {
     case 'convert': {
       const event = check(store.one('SELECT * FROM events WHERE id=?', id), '未找到消息')
       check(event.kind === 'message' && event.body, '请选择可转换的消息')
-      return submit(store, { prompt: event.body, origin: event.source, event: id })
+      return jobView(submit(store, { prompt: event.body, origin: event.source, event: id }))
     }
     case 'seen':
       if (id === 'all') store.run('UPDATE events SET seen=1 WHERE seen=0')

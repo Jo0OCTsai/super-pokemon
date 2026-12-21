@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fixture } from './fixture.mjs'
+import { Store } from '../src/store.mjs'
+import { startDaemon } from '../src/daemon.mjs'
+import { saveConfig } from '../src/settings.mjs'
 import { perform, snapshot } from '../src/app.mjs'
 import { cancel, claim, retry, approve, settle, feedback, submit } from '../src/jobs.mjs'
 import { getPlan, requestPlan, cancelPlan, parseSteps, stagePlan, Planner } from '../src/plans.mjs'
@@ -73,6 +76,71 @@ test('规划只含选中的名片和已认可的 Agent，无历史正文、路�
   assert.equal(perform(store,'job',{id:y.id}).item.priorFeedback,'useful')
   await planner.close()
 })
+test('规划器同步启动失败也要结算并归还名额',async t=>{
+  const {store}=scene(t)
+  const plan=requestPlan(store,input)
+  const planner=new Planner(store,()=>{throw new Error('启动失败')})
+  planner.tick()
+  await planner.current.task
+  assert.equal(getPlan(store,plan.id).status,'failed')
+  assert.ok(perform(store,'plan',{id:plan.id}).execution.finished)
+  assert.equal(perform(store,'monitor').running.length,0)
+  await planner.close()
+})
+
+test('只有规划排队时也要在领取前刷新并发配置',async t=>{
+  const {store,home}=scene(t)
+  const writer=new Store(home)
+  const job=approve(store,submit(store,{space:'api',prompt:'等待核对'}).id)
+  let calls=0
+  const daemon=startDaemon(store,{headless:true,pollMs:60000,
+    runner:async (spec,{signal})=>delay(10000,'未取消',{signal}),
+    planRunner:async()=>{calls++;return output}})
+  try {
+    assert.equal(store.job(job.id).status,'running')
+    const plan=requestPlan(writer,input)
+    saveConfig(writer,{parallel:1})
+    daemon.tick()
+    assert.equal(calls,0)
+    assert.equal(getPlan(store,plan.id).status,'queued')
+    saveConfig(writer,{parallel:2})
+    daemon.tick()
+    await daemon.planner.current.task
+    assert.equal(calls,1)
+    assert.equal(getPlan(store,plan.id).status,'ready')
+  } finally {
+    writer.close()
+    await daemon.close()
+  }
+})
+test('规划结果写库遇到争用时不重复调用，取消或恢复后迟到的结果不得创建步骤',async t=>{
+  const {store,home}=scene(t)
+  const writer=new Store(home)
+  t.after(()=>writer.close())
+  store.db.exec('PRAGMA busy_timeout=5')
+  let calls=0
+  for (const action of ['complete','cancel','recover']) {
+    const pending=Promise.withResolvers()
+    const planner=new Planner(store,async()=>{calls++;return pending.promise})
+    const p=requestPlan(store,input)
+    planner.tick()
+    writer.db.exec('BEGIN IMMEDIATE')
+    if(action==='cancel') cancelPlan(writer,p.id)
+    if(action==='recover') new Planner(writer)
+    pending.resolve(output)
+    const task=planner.current.task
+    await delay(35)
+    writer.db.exec('COMMIT')
+    await task
+    const result=perform(store,'plan',{id:p.id})
+    assert.equal(result.status,{complete:'ready',cancel:'cancelled',recover:'failed'}[action])
+    assert.equal(result.steps.length,action==='complete'?2:0)
+    if(action==='recover') assert.equal(result.execution.issue,'interrupted')
+    await planner.close()
+  }
+  assert.equal(calls,3)
+})
+
 test('非法规划不生成任何任务，输出包含未授权目标、重复、循环、过长或凭据则拒绝',async t=>{
   const {store}=scene(t)
   const p=requestPlan(store,input)

@@ -47,3 +47,7 @@
   .run-time small{font-size:11px}
   .run-row .round{width:30px;height:30px}
 }
+#unverified .rows{background:#fffaf0;border-color:#efdfbf}
+#unverified .run-row:hover{background:#fff3d9}
+#unverified h2,#unverified h2 small{color:var(--warn)}
+.dispatch-trace{border-top:1px solid var(--stroke);margin-top:12px;padding-top:11px;overflow-wrap:anywhere}

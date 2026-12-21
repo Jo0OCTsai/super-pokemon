@@ -1,5 +1,6 @@
+import { location } from './targets.mjs'
 import { now } from './common.mjs'
-import { waitingReasons } from './scheduler.mjs'
+import { resourceIndex, waitingReasons } from './scheduler.mjs'
 import { executionRecord } from './records.mjs'
 
 export function daemonOnline(service) {
@@ -13,12 +14,13 @@ function liveLoad(store) {
   const rows = store.many(`
     SELECT 'job' AS kind, j.id, j.space, j.agent, j.status, j.stop, substr(j.prompt,1,160) AS title,
       CASE WHEN j.status='queued' THEN j.updated ELSE r.queued END AS queued,
-      j.started, r.timeout_seconds AS timeoutSeconds
+      j.started, r.timeout_seconds AS timeoutSeconds, d.disconnected, d.connection, r.issue
     FROM jobs j LEFT JOIN execution_records r ON r.kind='job' AND r.ref=j.id
-    WHERE j.status IN ('running','queued')
+    LEFT JOIN job_dispatch d ON d.job=j.id
+    WHERE j.status IN ('running','queued','unverified')
     UNION ALL
     SELECT 'plan', p.id, NULL, p.planner, p.status, p.stop, substr(p.goal,1,160),
-      p.created, r.started, r.timeout_seconds
+      p.created, r.started, r.timeout_seconds, NULL, NULL, r.issue
     FROM plans p LEFT JOIN execution_records r ON r.kind='plan' AND r.ref=p.id
     WHERE p.status IN ('running','queued')
     ORDER BY queued, id`)
@@ -26,12 +28,18 @@ function liveLoad(store) {
     online:daemonOnline(daemon), blocked:store.config.parallel==null || !!daemon?.state.includes('配置异常'),
     paused:store.get('paused',false), limit:store.config.parallel,
     running:rows.filter(r=>r.status==='running').sort((a,b)=>a.started-b.started),
+    unverified:rows.filter(r=>r.status==='unverified'),
     queued:rows.filter(r=>r.status==='queued'),
   }
-  if (load.queued.length) {
-    const spaces = new Map(store.many('SELECT id,kind,target,root FROM spaces').map(s=>[s.id,s]))
-    for (const row of load.queued) row.reasons = waitingReasons(row, load, spaces)
+  if (!load.queued.length && !load.unverified.length) return load
+  const index = resourceIndex(store)
+  for (const row of load.unverified) {
+    const place = index.reservations.get(row.id)
+    row.destination = place ? location(place) : null
+    row.warning = '目标可能仍在写入，相关资源保持占用。核实进程已停止后方可解除，不会回滚文件。'
+    row.verify = 'spm verify ' + row.id + ' --stopped'
   }
+  for (const row of load.queued) row.reasons = waitingReasons(row, load, index)
   return load
 }
 
@@ -42,9 +50,11 @@ export function executionMonitor(store) {
       SELECT r.kind, r.ref AS id, j.space, coalesce(j.agent,p.planner) AS agent,
         coalesce(j.status,p.status) AS status, substr(coalesce(j.prompt,p.goal),1,160) AS title,
         substr(coalesce(j.error,p.error),1,160) AS error, r.queued, coalesce(j.started,r.started) AS started,
-        r.finished, r.timeout_seconds AS timeoutSeconds, r.issue
+        r.finished, r.timeout_seconds AS timeoutSeconds, r.issue,
+        CASE WHEN d.basis='verified' THEN d.released END AS verified
       FROM execution_records r
       LEFT JOIN jobs j ON r.kind='job' AND j.id=r.ref
+      LEFT JOIN job_dispatch d ON d.job=j.id
       LEFT JOIN plans p ON r.kind='plan' AND p.id=r.ref
       WHERE r.finished IS NOT NULL
       ORDER BY r.finished DESC, r.ref DESC, r.kind LIMIT 50`)

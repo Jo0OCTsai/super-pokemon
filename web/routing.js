@@ -3,12 +3,21 @@
 function routingChanged(previous,next) {
   return previous.enabled!==next.enabled || previous.agent!==next.agent || previous.spaces.join(',')!==next.spaces.join(',')
 }
+document.addEventListener('toggle',event=>{
+  const details=event.target
+  if(details.id==='routingScope' && details.open && details.isConnected)
+    details.parentElement.scrollIntoView({block:'nearest'})
+},true)
 function routingSettings() {
   const {enabled,agent,spaces}=state.semanticRouting
   return `<div class="row"><div class="grow"><h3>智能语义路由</h3>${hint(enabled?
     agentLabel(agent)+' · 已授权 '+spaces.length+' 个工作区 · 仅在规则无法确定时可用':
     '默认关闭。匹配分不足或并列时，可请 Agent 根据工作区职责推荐去向。')}</div>
     ${action('routingEdit',enabled?'管理':'配置','small-btn','settings')}</div>`
+}
+function routingCard(s) {
+  return `<span class="grow routing-card"><span>${esc(s.label)} · #${esc(s.id)}</span>
+    <small class="plan-description">${esc([s.summary,s.keywords].filter(Boolean).join('　')||'尚未填写用途和关键词')}</small></span>`
 }
 function routingSheet() {
   const {enabled,agent,spaces}=state.semanticRouting
@@ -17,8 +26,7 @@ function routingSheet() {
     .map(([id,a])=>[id,agentLabel(id)+(a.path||state.demo?'':' · 未检测到')])
   const choices=state.spaces.map(s=>`<label class="check-line row">
     <input name="routeSpace" type="checkbox" value="${s.id}" ${spaces.includes(s.id)?'checked':''}>
-    <span class="grow"><span class="ell">${esc(s.label)} · #${s.id}</span>
-    <small class="plan-description">${esc([s.summary,s.keywords].filter(Boolean).join('　')||'尚未填写用途和关键词')}</small></span></label>`).join('')
+    ${routingCard(s)}</label>`).join('')
   const warning=state.demo?'演示模式不会调用真实模型。可勾选山野手册，再新建任务「写一份新手入门指南」试用。':
     '本机 Agent 可能将任务正文和候选工作区的 ID、名称、用途、关键词发送给模型服务，并产生费用。使用 ZCode 时，这些内容也会出现在本机进程参数中。'
   sheet('routing','智能语义路由',
@@ -50,27 +58,41 @@ function routingHelp() {
   if (!config.enabled) return `<div class="tint between route-help">
     ${hint('可手动选择，或启用智能语义路由，请 Agent 根据工作区职责推荐。')}
     ${action('routingEdit','配置语义路由','small-btn','settings')}</div>`
-  const agent=agentLabel(config.agent)
+  const scope=draft.routingScope
+  if (!scope || scope.overridden || !scope.cards.length) {
+    const issue=scope?.overridden?'路由 Agent 已被自定义程序覆盖，请更换内置 Agent。':
+      '本次候选中没有已授权的工作区，可调整授权或手动选择。'
+    return `<div class="tint between route-help">${hint(issue)}${action('routingEdit','管理语义路由','small-btn','settings')}</div>`
+  }
+  const agent=agentLabel(scope.agent)
   const description=state.demo?'演示使用模拟回复，不调用外部程序。':
-    '将任务和获准的工作区摘要交给 '+agent+'，可能产生费用。'+(config.agent==='zcode'?'提示会出现在进程参数中。':'')
+    '任务正文和以下摘要将交给 '+agent+'，可能产生费用。'+(scope.agent==='zcode'?'提示会出现在进程参数中。':'')
   const waiting=!!draft.routingRequest
+  const compare=action('semanticSuggest',route.kind==='semantic'?'重新推荐':'语义推荐','ghost','star')
+  const summary=`<details id="routingScope"><summary>本次比较的工作区 · ${scope.cards.length} 个</summary>
+    <div class="col">${scope.cards.map(routingCard).join('')}</div></details>`
   return `<div class="tint between route-help" role="status"><div class="grow">
     <h3>${waiting?icon('busy',15)+' 正在比较工作区职责…':'按任务意图推荐'}</h3>
     ${hint(waiting?'可随时取消或手动选择工作区。':description)}</div>
-    ${waiting?action('stopRouting','取消推荐','small-btn'):action('semanticSuggest',route.kind==='semantic'?'重新推荐':'语义推荐','ghost','star')}</div>`
+    ${waiting?action('stopRouting','取消推荐','small-btn'):group(square('routingEdit','settings','管理语义路由'),compare)}</div>${waiting?'':summary}`
 }
 function resetRouting() {
   if (!draft) return
-  const request=draft.routingRequest
+  const {routingRequest:request,routeToken}=draft
   draft.routingRequest=null
   draft.routeToken=null
-  if (request) rpc('cancelSemantic',{request}).catch(()=>{})
+  if (request || routeToken) rpc('cancelSemantic',{request,routeToken}).catch(()=>{})
 }
 function applySuggestion(route) {
   draft.suggestion=route
   $('#space').value=route.space||''
   $('#agent').innerHTML=options(draftAgents(space(route.space)),draft.requestedAgent||route.agent)
-  showRouteText(route,ruleText(route))
+  // Refresh eligible cards without replacing a saved explanation or treating
+  // the old model reply as a new recommendation.
+  const saved=draft.route?.recommendation
+  if(saved?.kind==='semantic' && !draft.space && val('prompt')===draft.prompt && route.kind==='rules' && !route.space)
+    showRouteText(saved,'提交时的依据 · '+ruleText(saved))
+  else showRouteText(route,ruleText(route))
 }
 function showRouteText(route,text) {
   const el=$('#route')
@@ -78,14 +100,18 @@ function showRouteText(route,text) {
   el.textContent=text
 }
 async function requestSuggestion() {
-  if (val('space') || draft.fixed || draft.routingRequest) return
+  const scopeStamp=draft.routingScope?.stamp
+  if (!scopeStamp || val('space') || draft.fixed || draft.routingRequest) return
+  revision++
+  resetRouting()
+  $('#inline-error').classList.remove('on')
   const request=String(++seq)
   draft.routingRequest=request
   $('#scopeSummary').innerHTML=routingHelp()
   const save=$('[data-action="draftOnly"]')
   if (save) save.disabled=true
   try {
-    const result=await rpc('semanticSuggest',{prompt:val('prompt'),id:draft.id||null,request,expected:state.semanticRouting})
+    const result=await rpc('semanticSuggest',{prompt:val('prompt'),id:draft.id||null,request,scopeStamp,expected:state.semanticRouting})
     if (draft?.routingRequest!==request) return
     draft.routeToken=result.token
     applySuggestion(result.route)
@@ -94,7 +120,7 @@ async function requestSuggestion() {
   } finally {
     if (draft?.routingRequest===request) {
       draft.routingRequest=null
-      await updateDraft(false)
+      await updateDraft(!draft.routeToken)
     }
   }
 }

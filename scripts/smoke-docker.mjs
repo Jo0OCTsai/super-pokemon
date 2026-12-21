@@ -1,25 +1,102 @@
 // Opt-in integration test. Uses an existing image, no downloads, mounts or network.
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { defaults } from '../src/common.mjs'
-import { launchSpec, runProcess } from '../src/execution.mjs'
+import { unixEndpoint } from '../src/transport.mjs'
+import { launchSpec, runProcess, Workers } from '../src/execution.mjs'
+import { Store } from '../src/store.mjs'
+import { saveConfig } from '../src/settings.mjs'
+import { saveSpace } from '../src/spaces.mjs'
+import { approve, cancel, claim, dispatchRecord, settle, submit, verify } from '../src/jobs.mjs'
+import { until } from '../test/fixture.mjs'
+import { privateSSH } from '../test/ssh/fixture.mjs'
 
 const name = 'super-pokemon-test-' + randomUUID()
-const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 12000 }).trim()
-const endpoint = process.env.DOCKER_HOST || docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
-assert.ok(endpoint.startsWith('unix://'), '仅在本机 Docker 运行')
+const endpoint = unixEndpoint((!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) ||
+  execFileSync('docker', ['context','inspect','--format','{{.Endpoints.docker.Host}}'],
+    { encoding:'utf8', timeout:12000 }).replace(/\n$/, ''))
+delete process.env.DOCKER_CONTEXT
+process.env.DOCKER_HOST = endpoint
+const docker = (...args) => execFileSync('docker', ['--host',endpoint,...args], { encoding:'utf8', timeout:12000 }).trim()
+const image = docker('image','inspect','--format','{{.Id}}','alpine:latest')
+assert.match(image, /^sha256:[a-f0-9]{64}$/)
 const container = docker('run', '--pull=never', '--detach', '--rm', '--read-only', '--network=none', '--cap-drop=ALL',
-  '--security-opt=no-new-privileges', '--user=65534:65534', '--name', name, 'alpine:latest', 'sleep', '30')
+  '--security-opt=no-new-privileges', '--user=65534:65534', '--name', name, image, 'sleep', '60')
+let stopped = false
+async function cancellation(target) {
+  const home = mkdtempSync(join(tmpdir(),'super-pokemon-docker-'))
+  const store = new Store(home)
+  const workers = new Workers(store)
+  try {
+    saveConfig(store,{parallel:1,agents:{probe:{bin:'/bin/sh',args:['-c','cat >/dev/null; exec sleep 20']}}})
+    saveSpace(store,{...target,id:'box',agent:'probe',resource:'sample'})
+    for (const id of ['mirror','other']) {
+      const root = join(home,id)
+      mkdirSync(root)
+      saveSpace(store,{id,root,agent:'probe',resource:id==='mirror'?'sample':''})
+    }
+    const queue = space=>approve(store,submit(store,{space,prompt:'隔离取消测试'}).id)
+    const a=queue('box'), b=queue('mirror'), c=queue('other')
+    workers.tick()
+    const task=workers.active.get(a.id).task
+    const live = ()=>docker('top',container,'-eo','pid,args').split('\n').some(row=>/^\s*\d+\s+sleep 20\s*$/.test(row))
+    await until(()=>dispatchRecord(store,a.id).dispatched && live(),8000)
+    cancel(store,a.id)
+    workers.tick(true)
+    await task
+    assert.equal(store.job(a.id).status,'unverified')
+    assert.equal(dispatchRecord(store,a.id).outcome,'unknown')
+    assert.equal(claim(store).id,c.id)
+    settle(store,c.id,'succeeded','独立任务可领取')
+    assert.equal(claim(store),undefined)
+    const observed=live()
+    // Stop only this script's isolated container before acknowledging it.
+    docker('stop','--time=1',container)
+    stopped=true
+    assert.equal(docker('ps','-q','--filter','id='+container),'')
+    verify(store,a.id,{stopped:true,reason:'测试容器已停止，已核对完整 ID'})
+    assert.equal(claim(store).id,b.id)
+    console.log('✓ 取消真实 Docker 客户端后'+(observed?'仍观察到容器内进程':'未观察到容器内进程')+
+      '。关联任务保持等待，独立任务可领取，确认容器停止并核实后才解除。')
+  } finally {
+    await workers.close()
+    store.close()
+    rmSync(home,{recursive:true,force:true})
+  }
+}
 try {
   const config = defaults()
   config.agents = { test: { bin: '/bin/sh', args: ['-c', 'pwd; echo "$SUPER_POKEMON_WORKER"; cat'] } }
-  const target = { kind: 'docker', target: name, root: '/tmp', mode: 'plan' }
+  const target = { kind:'docker', target:name, containerId:container, root:'/tmp', mode:'plan' }
   const input = '测试一条消息\n$(echo 123) * -- " \'' + '\n' + '结束。'
   const spec = launchSpec(config, target, 'test', input)
-  const result = await runProcess(spec, { signal: new AbortController().signal, agent: 'test', timeoutMs: 8000 })
+  const sent = []
+  const options = { signal:new AbortController().signal, agent:'test', timeoutMs:8000, beforeSend:id=>sent.push(id) }
+  const result = await runProcess(spec, options)
   assert.equal(result, '/tmp\n1\n' + input)
-  console.log('✓ Docker 真实容器的工作目录、环境标记、中文、多行、特殊字符和 stdin 均正确。')
+  await assert.rejects(runProcess(launchSpec(config, { ...target, root:'/missing' }, 'test', input),options), /目录/)
+  await assert.rejects(runProcess(launchSpec(config, { ...target, containerId:'0'.repeat(64) }, 'test', input),options), /身份/)
+  assert.deepEqual(sent, [container])
+  console.log('✓ Docker 本机已有镜像验证了容器身份、工作目录、环境标记和多行 stdin，身份或路径异常时未发送。')
+  if(process.argv.includes('--ssh')) {
+    const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-ssh-docker-')))
+    try {
+      const peer=privateSSH(dir,endpoint)
+      const remote={ssh:peer.target,container:name,containerId:container,root:'/tmp',mode:'plan'}
+      const run=changes=>runProcess(launchSpec(config,{...remote,...changes},'test',input),
+        {...options,timeoutMs:12000,spawnChild:peer.spawnChild})
+      assert.equal(await run(),result)
+      await assert.rejects(run({containerId:'0'.repeat(64)}),/身份/)
+      await assert.rejects(run({root:'/missing'}),/目录/)
+      assert.deepEqual(sent,[container,container])
+      console.log('✓ 私有 OpenSSH 管道调用真实 Docker，验证完整容器 ID、工作目录和标准输入。')
+    } finally { rmSync(dir,{recursive:true,force:true}) }
+  }
+  await cancellation(target)
 } finally {
-  docker('stop', '--time=1', container)
+  if (!stopped) docker('stop', '--time=1', container)
 }

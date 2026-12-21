@@ -6,6 +6,7 @@ import { check, agentIds, line, clean, now, redact } from './common.mjs'
 import { ExecutionTimeout, advisorySpec, runProcess } from './execution.mjs'
 import { submit } from './jobs.mjs'
 import { enqueueRecord, startRecord, finishRecord } from './records.mjs'
+import { recordResult } from './store.mjs'
 import { terms, overlap } from './spaces.mjs'
 
 // Only project cards explicitly selected in the UI are made available to the planner.
@@ -144,6 +145,7 @@ function claimPlan(store) {
   })
 }
 export class Planner {
+  closing=false
   constructor(store,run=runLocalPlanner) {
     this.store=store
     this.run=run
@@ -155,6 +157,7 @@ export class Planner {
   }
   tick(blocked=false) {
     const store=this.store
+    if(this.closing) return
     if(this.current) {
       if(store.one('SELECT stop FROM plans WHERE id=?',this.current.id)?.stop) this.current.controller.abort()
       return
@@ -163,24 +166,38 @@ export class Planner {
     const plan=claimPlan(store)
     if(!plan) return
     const controller=new AbortController()
-    const task=this.run(store,plan,controller.signal).then(output=>{
-      if(controller.signal.aborted) throw new Error('已取消')
-      return stagePlan(store,plan,output)
-    }).catch(error=>store.tx(()=>{
-      const cancelled=store.one('SELECT stop FROM plans WHERE id=?',plan.id)?.stop
-      const issue=cancelled?null:controller.signal.aborted?'interrupted':error instanceof ExecutionTimeout?'timeout':null
-      const body=cancelled?'规划已取消':issue==='interrupted'?'后台退出，规划已中断，请重新拆分。':line(redact(error.message),360)
+    const task=this.work(plan,controller.signal).finally(()=>{this.current=null})
+    task.catch(()=>console.error('[值守] 规划 #'+plan.id+' 未能保存状态，请检查数据库并重启后台'))
+    this.current={id:plan.id,controller,task}
+  }
+  async work(plan,signal) {
+    const store=this.store
+    const save=write=>recordResult(write,()=>this.closing)
+    let failure
+    try {
+      const output=await this.run(store,plan,signal)
+      return await save(()=>{
+        signal.throwIfAborted()
+        return stagePlan(store,plan,output)
+      })
+    } catch (error) { failure=error }
+    return save(()=>store.tx(()=>{
+      const current=store.one("SELECT stop FROM plans WHERE id=? AND status='running'",plan.id)
+      if(!current) return
+      const cancelled=current.stop
+      const issue=cancelled?null:signal.aborted?'interrupted':failure instanceof ExecutionTimeout?'timeout':null
+      const body=cancelled?'规划已取消':issue==='interrupted'?'后台退出，规划已中断，请重新拆分。':line(redact(failure?.message || '规划失败'),360)
       const time=now()
       store.run('UPDATE plans SET status=?,error=?,updated=? WHERE id=?',cancelled?'cancelled':'failed',body,time,plan.id)
       finishRecord(store,'plan',plan.id,time,issue)
       if(!cancelled) store.emit({source:'planner',key:'plan:'+plan.id,kind:'error',title:'目标拆分失败',body})
-    })).finally(()=>{this.current=null})
-    this.current={id:plan.id,controller,task}
+    }))
   }
   async close() {
+    this.closing=true
     if(this.current) {
       this.current.controller.abort(new Error('后台退出，规划已中断，请重新拆分。'))
-      await this.current.task
+      await Promise.allSettled([this.current.task])
     }
   }
 }

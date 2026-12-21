@@ -1,5 +1,4 @@
-import { DatabaseSync } from 'node:sqlite'
-import { join } from 'node:path'
+import { acquire } from './store.mjs'
 import { randomUUID } from 'node:crypto'
 import { configAt, now, line, redact } from './common.mjs'
 import { syncVault } from './memory.mjs'
@@ -12,30 +11,28 @@ import { listenFeishu } from './events.mjs'
 import { demoRunner } from './demo.mjs'
 import { attachDesktop, nativePath } from './desktop.mjs'
 
-// Keep a transaction open on a separate, data-free database. The OS releases
-// this lock even after SIGKILL. A laptop sleeping for hours cannot lose its lease.
-export function acquire(store) {
-  const lock = new DatabaseSync(join(store.home, 'daemon.lock'))
-  try { lock.exec('BEGIN EXCLUSIVE') }
-  catch (error) {
-    lock.close()
-    if (error.errcode === 5) return null
-    throw error
-  }
-  return () => lock.close()
-}
+export { acquire }
+
 export function startDaemon(store, options = {}) {
   const release = acquire(store)
   if (!release) {
     if (options.show) store.set('openRequested', now())
     return null
   }
+  try { return startLocked(store, options, release) }
+  catch (error) {
+    release()
+    throw error
+  }
+}
+
+function startLocked(store, options, release) {
   const owner = randomUUID()
   const workers = new Workers(store, options.runner || (store.demo ? demoRunner : undefined))
   const planner = new Planner(store,options.planRunner)
   let closing = false, desktop, retries = 0, restart, lastVersion = '', lastBeat = 0, lastConfig = 0, lastSync = 0
   let lastFrame = 0, lastOpen = store.get('openRequested',0), quietUntil = store.get('quiet',0)
-  let feishu, stopFeed, blocked = false
+  let feishu, stopFeed, blocked = false, lastConfigValue = store.config
   let complete
   const done = new Promise(resolve => { complete = resolve })
   function warn(service, error) {
@@ -53,13 +50,14 @@ export function startDaemon(store, options = {}) {
     if (store.demo) return
     try {
       const nextConfig = configAt(store.home)
-      if (nextConfig.parallel !== store.config.parallel) lastVersion = ''
-      if (JSON.stringify(nextConfig.semanticRouting) !== JSON.stringify(store.config.semanticRouting) ||
-          Object.hasOwn(nextConfig.agents,nextConfig.semanticRouting.agent) !== Object.hasOwn(store.config.agents,store.config.semanticRouting.agent)) {
+      // Another action can refresh store.config between ticks. Compare with
+      // the configuration the daemon last applied to its own clients.
+      if (JSON.stringify(nextConfig) !== JSON.stringify(lastConfigValue)) lastVersion = ''
+      if (JSON.stringify(nextConfig.semanticRouting) !== JSON.stringify(lastConfigValue.semanticRouting) ||
+          Object.hasOwn(nextConfig.agents,nextConfig.semanticRouting.agent) !== Object.hasOwn(lastConfigValue.agents,lastConfigValue.semanticRouting.agent)) {
         semanticRouter(store).invalidate()
-        lastVersion = ''
       }
-      store.config = nextConfig
+      lastConfigValue = store.config = nextConfig
       if (blocked) store.service('config', '已恢复')
       blocked = false
       const next = JSON.stringify(store.config.feishu)
@@ -80,7 +78,10 @@ export function startDaemon(store, options = {}) {
     if (closing) return
     try {
       if (store.get('stopRequested') === owner) return void close()
-      if (now() - lastConfig >= 3000 || store.one("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1")) config()
+      const syncDue = force || !lastSync || now()-lastSync>60000 ||
+        (now() - lastSync > 2000 && store.one('SELECT space FROM dirty LIMIT 1'))
+      if ((!blocked && syncDue) || now() - lastConfig >= 3000 ||
+          store.one("SELECT 1 FROM jobs WHERE status='queued' UNION ALL SELECT 1 FROM plans WHERE status='queued' LIMIT 1")) config()
       const live = blocked ? '配置异常，暂停分发' : '值守中'
       const daemon = store.services().daemon
       if (now() - lastBeat >= 5000 || daemon?.state !== live) {
@@ -99,8 +100,7 @@ export function startDaemon(store, options = {}) {
       lastOpen = open
       planner.tick(blocked)
       workers.tick(blocked)
-      if (!blocked && (force || !lastSync || now()-lastSync>60000 ||
-          (now() - lastSync > 2000 && store.one('SELECT space FROM dirty LIMIT 1')))) {
+      if (!blocked && syncDue) {
         lastSync = now()
         try {
           syncVault(store)
@@ -143,7 +143,6 @@ export function startDaemon(store, options = {}) {
     }
   }
   recover(store)
-  config()
   tick(true)
   const interval = setInterval(tick, options.pollMs || 750)
   const stop = () => void close()
@@ -160,9 +159,20 @@ export function startDaemon(store, options = {}) {
     stopFeed?.()
     try {
       await Promise.all([workers.close(),planner.close(),semanticRouter(store).close(),bubbleGenerator(store).close()])
-      try { syncVault(store) } catch (err) { warn('vault', err) }
+      // The last task can finish after the user changed or revoked the
+      // configured vault. Never write those changes to a stale location.
+      if (!store.demo) {
+        try { store.config = configAt(store.home); blocked = false }
+        catch (err) { blocked = true; warn('config',err) }
+      }
+      if (!blocked) {
+        try { syncVault(store) } catch (err) { warn('vault', err) }
+      }
       if (desktop) store.service('desktop','已停止')
       store.service('daemon', '已停止')
+    } catch (error) {
+      code = 1
+      console.error('[值守] 关闭时未能保存状态', line(redact(error.message)))
     } finally {
       release()
       complete(code)

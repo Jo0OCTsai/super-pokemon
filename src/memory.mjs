@@ -58,7 +58,7 @@ export function syncVault(store) {
   const spaces = store.spaces()
   const links = ['# 工作区索引', '', '> 超级精灵维护此页。个人偏好写入 [[个人/记忆]]，通用资料写入 [[个人/知识]]。', '']
   for (const s of spaces) {
-    const stats = store.one("SELECT count(*) AS n FROM jobs WHERE space=? AND status IN ('queued','running','proposed')", s.id)
+    const stats = store.one("SELECT count(*) AS n FROM jobs WHERE space=? AND status IN ('queued','running','proposed','unverified')", s.id)
     links.push('- [[工作区/' + s.id + '/概览|' + safeMd(s.label) + ']] · ' + s.kind + ' · ' + stats.n + ' 待处理')
   }
   for (const { space, revision } of changed) try {
@@ -66,7 +66,7 @@ export function syncVault(store) {
     const dir = seedNotes(store, space)
     const lines = [
       '# ' + safeMd(s.label), '', '> 自动生成。补充内容请写入 [[工作区/'+s.id+'/记忆|记忆]]、[[工作区/'+s.id+'/知识|知识]] 或编辑超级精灵中的工作区介绍。', '',
-      safeMd(s.summary), '', '## 位置', '', '- 类型 ' + s.kind + ' · ' + safeMd(s.target + ' ' + s.root),
+      safeMd(s.summary), '', '## 位置', '', '- 类型 ' + s.kind + ' · ' + safeMd([s.ssh, s.container, s.root].filter(Boolean).join(' → ')),
       '- 默认 Agent ' + s.agent + ' · ' + s.mode, '- 个人上下文 ' + (s.personal ? '已授权' : '关闭'),
       '', '## 原始资料', '',
     ]
@@ -93,7 +93,7 @@ export function syncVault(store) {
 function noteName(note) { return names[note.kind] + '-' + note.id + '.md' }
 function validateNote(store, scope, kind, text) {
   if (scope !== 'personal') store.requireSpace(scope)
-  check(Object.hasOwn(names, kind), '笔记类型无效')
+  check(typeof kind === 'string' && Object.hasOwn(names, kind), '笔记类型无效')
   const value = clean(text, 1600)
   check(value && text.trim().length <= 1600, '笔记须为 1 至 1600 字')
   check(redact(value) === value, '疑似包含凭据，请先移除')
@@ -224,9 +224,11 @@ export function extractCandidate(text) {
   if (!match) return { text }
   try {
     const note = JSON.parse(match[1])
-    if (!Object.hasOwn(names, note?.kind) || !clean(note.body) || note.body.length > 1600 ||
-      redact(note.body) !== note.body) return { text }
-    return { text: text.slice(0, match.index).trim(), note: { kind: note.kind, body: note.body } }
+    const body = clean(note?.body, 1601)
+    const answer = text.slice(0, match.index).trim()
+    if (redact(body) !== body) return { text:answer }
+    if (typeof note?.kind !== 'string' || !Object.hasOwn(names, note.kind) || !body || note.body.length > 1600) return { text }
+    return { text:answer, note:{ kind:note.kind, body } }
   } catch { return { text } }
 }
 
@@ -241,7 +243,7 @@ export function workspaceIndex(store, query = '') {
       'FROM jobs WHERE space=? ORDER BY updated DESC,id DESC LIMIT 5',s.id)
     const values=[s.id,s.label,s.summary,s.keywords,...refs,...recent.map(j=>j.title||'')].join(' ').toLowerCase()
     const hits=needle ? overlap(words,terms(values))+(values.includes(needle)?10:0) : 0
-    const totals=store.one("SELECT count(*) AS total,count(*) FILTER (WHERE status IN ('proposed','queued','running')) AS active, "+
+    const totals=store.one("SELECT count(*) AS total,count(*) FILTER (WHERE status IN ('proposed','queued','running','unverified')) AS active, "+
       "count(*) FILTER (WHERE feedback='useful') AS useful FROM jobs WHERE space=?",s.id)
     return {id:s.id,label:s.label,kind:s.kind,summary:s.summary,keywords:s.keywords,agent:s.agent,
       mode:s.mode,personal:s.personal,policy:s.policy,refs,totals,recent,hits,

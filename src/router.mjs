@@ -1,13 +1,21 @@
 import { realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import { contains } from './common.mjs'
+import { contains, foldedPath, registeredRoot } from './common.mjs'
 
 export function findSpace(store, cwd) {
   if (!cwd || typeof cwd !== 'string' || !isAbsolute(cwd)) return
   let real
-  try { real = realpathSync(cwd) } catch { return }
-  return store.spaces().filter(s => s.kind === 'local' && contains(s.root, real))
-    .sort((a, b) => b.root.length - a.root.length)[0]
+  try { real = realpathSync.native(cwd) } catch { return }
+  const folded = foldedPath(real)
+  const matches = []
+  for (const space of store.spaces()) {
+    if (space.kind !== 'local' || !contains(foldedPath(space.root),folded)) continue
+    const root = registeredRoot(space.root)
+    if (root && contains(root,real)) matches.push({ root, space })
+  }
+  matches.sort((a,b) => b.root.length - a.root.length)
+  // Ambiguous legacy duplicates cannot choose the session's private context.
+  if (matches[0] && matches[0].root !== matches[1]?.root) return matches[0].space
 }
 
 export function terms(text) {

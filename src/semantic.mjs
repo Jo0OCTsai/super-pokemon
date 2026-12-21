@@ -58,13 +58,18 @@ export function routingPrompt(prompt, workspaces) {
 export function parseRoute(output, cards) {
   check(typeof output === 'string' && output.length <= 2048, '语义回复为空或过长')
   const body = output.trim()
-  const data = JSON.parse(body.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu)?.[1] ?? body)
-  check(data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 3, '语义回复字段无效')
+  const json = body.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu)?.[1] ?? body
+  const data = JSON.parse(json)
+  // JSON.parse keeps only the last value for duplicate keys. This protocol
+  // is flat, so count field separators outside strings before accepting it.
+  const fields = json.replace(/"(?:[^"\\]|\\.)*"/gu, '').match(/:/gu)
+  check(data && typeof data === 'object' && !Array.isArray(data) &&
+    fields?.length === 3 && Object.keys(data).length === 3, '语义回复字段无效')
   const { space, confidence, reason } = data
   check(space === null || cards.some(s=>s.id === space), '工作区不在候选范围内')
   check(Number.isFinite(confidence) && confidence >= 0 && confidence <= 1, '语义置信度无效')
   check(typeof reason === 'string' && reason.length <= 160 && line(reason) && reason === redact(reason) &&
-    !/[\x00-\x1f\x7f]/u.test(reason), '语义理由无效')
+    !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(reason), '语义理由无效')
   return { space, confidence, reason:line(reason,160) }
 }
 
@@ -109,9 +114,14 @@ export class SemanticRouter {
     this.store = store
     this.run = run
   }
-  assess(data) {
+  preview(data) {
+    const { route, cards, router, overridden, fingerprint } = this.assess(data, this.store.config)
+    if (!fingerprint) return { route }
+    return { route, scope:{ agent:router, cards, overridden, stamp:fingerprint } }
+  }
+  assess(data, config) {
     const store = this.store
-    const config = store.demo ? store.config : configAt(store.home)
+    config ??= store.demo ? store.config : configAt(store.home)
     return store.read(()=>assessment(store, config, data))
   }
   async suggest(data) {
@@ -120,11 +130,13 @@ export class SemanticRouter {
     if (data.space) return { route:initialRoute(this.store, data) }
     const query = { prompt, cwd:data.cwd, id:data.id }
     const input = this.assess(query)
+    if (data.scopeStamp != null) check(data.scopeStamp === input.fingerprint, expired)
     if (!input.fingerprint) return { route:input.route }
     // A concurrent CLI settings change must not silently switch the model or
     // broaden the scope shown on the workbench just before the user clicked.
     if (data.expected) check(isDeepStrictEqual(data.expected, input.config.semanticRouting), expired)
     check(!this.active, '语义路由正在运行，请稍后再试')
+    this.last = null
     const controller = new AbortController()
     const task = classify(this.store, input, prompt, controller.signal, this.run)
     this.active = { controller, task, request:data.request }
@@ -133,7 +145,7 @@ export class SemanticRouter {
       if (controller.signal.aborted) return { route:decision(input, 'cancelled') }
       check(input.fingerprint === this.assess(query).fingerprint, expired)
       const token = randomUUID()
-      this.last = { token, route, fingerprint:input.fingerprint, until:now()+10*60_000 }
+      this.last = { token, route:structuredClone(route), fingerprint:input.fingerprint, until:now()+10*60_000 }
       return { route, token }
     } finally { this.active = null }
   }
@@ -141,9 +153,13 @@ export class SemanticRouter {
     const last = this.last
     check(last && last.token === token && last.until > now() &&
       this.assess({...query,prompt:clean(query.prompt,6001)}).fingerprint === last.fingerprint, expired)
-    return last.route
+    return structuredClone(last.route)
   }
-  cancel(request) {
+  discard(token) {
+    if (token && this.last?.token === token) this.last = null
+  }
+  cancel(request, token) {
+    this.discard(token)
     if (this.active && this.active.request === request) this.active.controller.abort()
   }
   invalidate() {

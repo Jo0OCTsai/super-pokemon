@@ -33,6 +33,7 @@ try {
   check(archive===meta.name+'-'+meta.version+'.tgz','压缩包名称无效')
   check(pack.files.every(f=>!/(^|\/)(node_modules|\.build|\.env|\.git|dist|state.sqlite|test)(\/|$)/.test(f.path)),'包中包含构建数据')
   for (const name of ['bin/super-pokemon.mjs','scripts/build-native.mjs','native/SuperPokemon.swift','src/plugin.mjs',
+    'src/targets.mjs','src/transport.mjs','web/targets.js',
     'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikatail-256.png',
     'web/pikachu/idle.png','web/pikachu/idle.gif','locale/zh.json','cordis.patch.yml'])
