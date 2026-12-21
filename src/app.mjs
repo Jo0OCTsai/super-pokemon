@@ -46,7 +46,7 @@ function boardState(store) {
   return {
     spaces, jobs, plans, notes, events, sessions, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
-    agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store), skinCycle:store.get('skinCycle',false),
+    agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
     smartBubbles, bubbleTones:Object.entries(bubbleTones),
     bubble:petBubbles(smartBubbles, { events, counts, sessions, monitor, paused, quiet, hidden }),
@@ -184,7 +184,7 @@ export function perform(store, action, data = {}) {
       store.set('smartBubbles',options)
       return options
     }
-    case 'paused': case 'hidden': case 'compact': case 'reduced': case 'skinCycle':
+    case 'paused': case 'hidden': case 'compact': case 'reduced':
       store.set(action, !!data.on)
       return
     case 'position':
@@ -198,7 +198,6 @@ export function perform(store, action, data = {}) {
       return
     case 'skin':
       getSkin(store, data.name)
-      store.set('skinCycle',false)
       store.set('skin', data.name)
       return
     case 'importSkin': return addSkin(store, data.path)

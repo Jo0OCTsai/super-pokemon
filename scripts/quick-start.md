@@ -17,7 +17,7 @@
 
 任务一直在等时，点侧栏「执行监控」查看占用者。显示「待核实」时，先到目标环境检查 Agent 和相关子进程，核对文件变更。只在确认已停止写入后解除占用。解除不会停止进程或回滚文件，排队的任务可能马上开始。
 
-此包供 Apple Silicon Mac 本机使用，采用临时签名，未经公证。应用需要 Node.js 24+，支持常见安装位置和兼容的 DeepSeek Harness 运行时。默认形象为皮卡丘，还可选青柚、杏仁、星莓或导入有使用权限的本地 PNG / GIF。
+此包供 Apple Silicon Mac 本机使用，采用临时签名，未经公证。应用需要 Node.js 24+，支持常见安装位置和兼容的 DeepSeek Harness 运行时。默认形象为皮卡丘，也可导入有使用权限的本地 PNG / GIF。
 
 独立应用里的 CLI 入口为 `super-pokemon.app/Contents/Resources/bin/super-pokemon.mjs`。安装 Node 24 后，可在这个文件夹里运行以下命令。
 

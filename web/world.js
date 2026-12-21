@@ -1,9 +1,9 @@
 // A low-resolution orchard and river landscape. Draw once per resize, no asset requests.
 (() => {
   const cache = new Map()
-  function landscape(canvas, palette = '青柚') {
+  function landscape(canvas) {
     const w = Math.max(270, Math.round(canvas.clientWidth / 2.25)), h = 84
-    const key = [w,palette].join('-')
+    const key = w
     if (cache.has(key)) {
       canvas.width = w; canvas.height = h
       canvas.getContext('2d').drawImage(cache.get(key),0,0)
@@ -13,9 +13,8 @@
     let seed = 79
     function rng(n) { seed = (seed * 16807) % 2147483647; return Math.floor(seed/2147483647*n) }
     const sky = c.createLinearGradient(0,0,0,65)
-    const berry = palette === '星莓', autumn = palette === '杏仁'
-    sky.addColorStop(0,berry?'#c2c4f5':autumn?'#ffc7a0':'#a1ddf3')
-    sky.addColorStop(.75,berry?'#ffe7e5':autumn?'#ffeab9':'#d9f4ef')
+    sky.addColorStop(0,'#a1ddf3')
+    sky.addColorStop(.75,'#d9f4ef')
     sky.addColorStop(1,'#fff9cd')
     r(0,0,w,h,sky)
     const sunX = Math.round(w*.59)
@@ -42,7 +41,7 @@
     }
     hills(42,6,22,1,'#97cbc2','#b0dccc')
     hills(47,6,18,6,'#6caf9f','#88c6a2')
-    const treeC = berry?['#44547c','#6975a7','#819ec0','#98bfd2']:autumn?['#436b52','#859e50','#dbab4d','#ffd574']:['#205b51','#348265','#55a65d','#a4d763']
+    const treeC = ['#205b51','#348265','#55a65d','#a4d763']
     function fir(x,y,k,color,light) {
       for (let j=0;j<3;j++) {
         const dy=y-k+(j*k*.22), size=k*.21+j

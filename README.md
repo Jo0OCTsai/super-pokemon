@@ -129,4 +129,4 @@ node bin/super-pokemon.mjs job 1
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
 - [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍和 0.5.0 至 1.0.0 的建议里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
-- 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。另有青柚、杏仁与星莓三款内置形象。导入本地素材时请确认你具有使用权限。
+- 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。导入本地素材时请确认你具有使用权限。

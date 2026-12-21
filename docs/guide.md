@@ -222,9 +222,9 @@ node bin/super-pokemon.mjs plan-show 1
 
 ## 6. 桌宠外观
 
-新配置默认显示皮卡丘。可在「设置」中改名、改大小、减少动态效果，或者按本地时间轮换。轮换使用三个时段，早上 6 点为青柚，下午 2 点为杏仁，晚上 8 点为星莓。手动选择会关闭轮换。
+新配置默认显示皮卡丘。可在「设置」中改名、改大小、减少动态效果。
 
-<img alt="皮卡丘" src="screens/pet-wait.png" width="165"> <img alt="青柚" src="screens/pet-skin-1.png" width="165"> <img alt="杏仁" src="screens/pet-skin-2.png" width="165"> <img alt="星莓" src="screens/pet-skin-3.png" width="165">
+<img alt="皮卡丘" src="screens/pet-wait.png" width="165">
 
 可导入一张有使用权限的 PNG、GIF 或一整个文件夹。单图使用文件名作为外观名。多状态素材文件名如下，扩展名可为 `.png` 或 `.gif`。
 

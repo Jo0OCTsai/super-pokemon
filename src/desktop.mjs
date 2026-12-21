@@ -34,7 +34,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       activeSkin = state.skin
       let images = null
       try { images = getSkin(store, state.skin) }
-      catch { store.set('skin', '青柚') }
+      catch { store.set('skin', '皮卡丘') }
       send({ type: 'skin', name: activeSkin, images })
     }
     send({ type: 'state', state })

@@ -71,8 +71,8 @@ function drawArt(root=document) {
     const name=el.dataset.skin || state.skin
     SuperPokemonArt.avatar(el, name, el.dataset.pose || 'idle', name === state.skin ? frames : null, state.reduced || !!el.dataset.skin)
   })
-  const picture = root.querySelector('.hero canvas.view')
-  if(picture) SuperPokemonWorld(picture, state.skin)
+    const picture = root.querySelector('.hero canvas.view')
+    if(picture) SuperPokemonWorld(picture)
 }
 window.receive = message => {
   if(message.type === 'reply') {
@@ -458,14 +458,13 @@ function notesPage() {
 }
 function settingsPage() {
   const skinCards=state.skins.map((s,i)=>`<button class="skin ${s===state.skin?'active':''}" data-action="skin/${i}">${
-    i<4||s===state.skin ? `<div class="sprite" data-skin="${esc(s)}"></div>` : icon('leaf',42)}<span>${esc(s)}</span></button>`).join('')
+    i<1||s===state.skin ? `<div class="sprite" data-skin="${esc(s)}"></div>` : icon('leaf',42)}<span>${esc(s)}</span></button>`).join('')
   const env=Object.entries(state.agents).map(([id,item])=>`<div class="card" title="${esc(item.path||'')}"><div class="group"><i class="dot ${item.path?'':'off'}"></i>${esc(agentLabel(id))}</div>
     ${hint(item.path?item.custom?'自定义程序':'找到程序':'未找到程序')}</div>`).join('')
   const status=(key, fallback)=>state.services[key]?.state || fallback
   return `<section class="panel col"><div class="between"><h2>${esc(state.nickname)}的外观</h2>${group(action('rename','改名','small-btn','edit'),action('importSkin','导入外观','small-btn','plus'))}</div>
     <div class="avatar-list">${skinCards}</div>${hint('可导入单张 PNG、GIF 或含 idle.png / idle.gif 的外观文件夹。点击互动，拖动换位置，双击打开工作台。')}
     <div>${toggle('hidden','显示桌宠','隐藏后仍能从菜单栏的闪电尾巴图标打开工作台。',!state.hidden)}
-      ${toggle('skinCycle','按时间切换形象','早上 6 点换青柚，下午 2 点换杏仁，晚上 8 点换星莓。手动选定后停止轮换。',state.skinCycle)}
       ${toggle('compact','小号桌宠','缩小桌面上的浮窗。',state.compact)}
       ${toggle('reduced','减少动态效果','停止内置形象的循环动画。',state.reduced)}</div></section>
     <section class="panel col"><h2>值守和通知</h2>
@@ -858,7 +857,7 @@ async function handle(cmd) {
       break
     }
     case 'saveLogin': await rpc('login',{on:currentSheet.on});dismiss();toast('已更新，下次登录生效');break
-    case 'paused': case 'hidden': case 'compact': case 'reduced': case 'quiet': case 'skinCycle':
+    case 'paused': case 'hidden': case 'compact': case 'reduced': case 'quiet':
       await rpc(key,{on:key==='quiet'?!quiet():!state[key]});break
     case 'skin': await rpc(key,{name:state.skins[id]});break
     case 'rename':
@@ -944,7 +943,7 @@ document.addEventListener('keydown',event=>{
   if(event.metaKey&&event.key==='n'&&!modal.open) { event.preventDefault(); jobDraft() }
   if(event.metaKey&&event.key==='f'&&!modal.open&&$('#search')) { event.preventDefault();$('#search').focus() }
 })
-window.addEventListener('resize',()=>{ const scene=$('.hero canvas.view'); if(scene) SuperPokemonWorld(scene,state.skin) })
+window.addEventListener('resize',()=>{ const scene=$('.hero canvas.view'); if(scene) SuperPokemonWorld(scene) })
 if(!window.webkit?.messageHandlers?.superPokemon) {
   $('#page').innerHTML='<section class="panel col"><h2>超级精灵</h2><p>此页面供原生工作台使用。请启动超级精灵应用，或在项目目录运行 <code>npm run demo</code> 打开独立演示。</p></section>'
 }

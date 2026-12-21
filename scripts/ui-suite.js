@@ -602,15 +602,6 @@ void (async () => {
     await click('dismiss')
     await click('page/settings')
     await take('settings')
-    for(const n of [1,2,3,0]) {
-      await click('skin/'+n)
-      await waitFor(()=>state.skin===state.skins[n],'切换外观')
-      if(n!==0) await take('pet-skin-'+n)
-    }
-    await click('skinCycle')
-    await waitFor(()=>state.skinCycle,'按时间轮换')
-    await click('skin/0')
-    await waitFor(()=>!state.skinCycle && state.skin===state.skins[0],'手动选择停止轮换')
     await click('quiet')
     await waitFor(()=>state.mood==='sleep','免打扰')
     await take('pet-rest')

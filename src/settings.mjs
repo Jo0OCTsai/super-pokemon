@@ -5,11 +5,9 @@ import { vault, syncVault } from './memory.mjs'
 
 export const skinStates = ['idle', 'busy', 'waiting', 'success', 'error', 'sleep', 'happy']
 export const defaultSkin = '皮卡丘'
-const rotation = ['青柚', '杏仁', '星莓']
-export const builtins = [defaultSkin, ...rotation]
-export function currentSkin(store, hour = new Date().getHours()) {
-  if (!store.get('skinCycle')) return store.get('skin',defaultSkin)
-  return hour >= 20 || hour < 6 ? rotation[2] : hour >= 14 ? rotation[1] : rotation[0]
+export const builtins = [defaultSkin]
+export function currentSkin(store) {
+  return store.get('skin', defaultSkin)
 }
 export function saveConfig(store, update, current = configAt(store.home)) {
   const merged = { ...current, ...update }
@@ -118,7 +116,6 @@ export function addSkin(store, path) {
     writeFileSync(join(dest, state + '.' + type), data, { flag: 'wx', mode: 0o600 })
   }
   store.set('skin', name)
-  store.set('skinCycle',false)
   return name
 }
 export function skins(store) {

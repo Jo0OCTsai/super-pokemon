@@ -159,7 +159,7 @@ test('导入本机 PNG 外观，拒绝无效格式和指向外部的文件',t=>{
   assert.throws(()=>addSkin(store,dir),/同名/)
   assert.ok(skins(store).includes('小橙'))
   assert.match(getSkin(store,'小橙').idle,/^data:image\/png;base64,/)
-  assert.equal(getSkin(store,'青柚'),null)
+  assert.equal(getSkin(store,'皮卡丘'),null)
 })
 
 test('资料检查只读报告文件漂移、过时条目和断链，个人索引不带笔记正文或未确认任务',async t=>{
@@ -188,7 +188,7 @@ test('资料检查只读报告文件漂移、过时条目和断链，个人索�
   assert.ok(auditMemory(store,'api').findings.some(f=>f.kind==='missing'))
   assert.equal(auditMemory(store,'personal').notes,0)
 })
-test('单张图片可直接导入，轮换使用本地时间，手动选择会取消轮换',async t=>{
+test('单张图片可直接导入并手动选用',async t=>{
   const {currentSkin}=await import('../src/settings.mjs')
   const {perform}=await import('../src/app.mjs')
   const {store,root}=fixture(t)
@@ -197,10 +197,8 @@ test('单张图片可直接导入，轮换使用本地时间，手动选择会�
   addSkin(store,file)
   assert.equal(currentSkin(store),'新朋友')
   assert.ok(getSkin(store,'新朋友').idle)
-  perform(store,'skinCycle',{on:true})
-  assert.deepEqual([0,6,13,14,19,20].map(hour=>currentSkin(store,hour)),['星莓','青柚','青柚','杏仁','杏仁','星莓'])
-  perform(store,'skin',{name:'杏仁'})
-  assert.equal(currentSkin(store,0),'杏仁')
+  perform(store,'skin',{name:'皮卡丘'})
+  assert.equal(currentSkin(store),'皮卡丘')
 })
 
 test('新配置默认使用皮卡丘，手动切换保留用户昵称',async t=>{
@@ -209,7 +207,7 @@ test('新配置默认使用皮卡丘，手动切换保留用户昵称',async t=>
   assert.equal(snapshot(store).skin,'皮卡丘')
   assert.equal(snapshot(store).nickname,'皮卡丘')
   perform(store,'nickname',{name:'伙伴'})
-  perform(store,'skin',{name:'青柚'})
-  assert.equal(snapshot(store).skin,'青柚')
+  perform(store,'skin',{name:'皮卡丘'})
+  assert.equal(snapshot(store).skin,'皮卡丘')
   assert.equal(snapshot(store).nickname,'伙伴')
 })
