@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
-import { fixture } from './fixture.mjs'
+import { asV4, fixture } from './fixture.mjs'
 import { Store, acquire } from '../src/store.mjs'
 import { findSpace, saveSpace } from '../src/spaces.mjs'
 import { saveConfig } from '../src/settings.mjs'
@@ -395,6 +395,7 @@ test('按名登记的旧容器可在空闲时预填完整 ID，绑定后不能�
 // Recreate the exact v2 spaces layout, single_writer predicate and serialized
 // approvals on a populated store. The other tables are unchanged in v3.
 function asV2(store) {
+  asV4(store)
   for (const j of store.many('SELECT * FROM jobs WHERE plan IS NOT NULL')) {
     const { kind, target, root, mode, agent, personal, policy, refs, vault, summary, override } = JSON.parse(j.plan)
     store.run('UPDATE jobs SET plan=? WHERE id=?', JSON.stringify({
@@ -447,7 +448,7 @@ test('v2 升级与重复打开保留历史、关联、授权和有效队列，�
   const migrated = new Store(home)
   const other = new Store(home)
   try {
-    assert.equal(other.one('PRAGMA user_version').user_version,4)
+    assert.equal(other.one('PRAGMA user_version').user_version,5)
     assert.equal(other.one('PRAGMA foreign_keys').foreign_keys,1)
     assert.equal(other.one('PRAGMA foreign_key_check'),undefined)
     assert.equal(other.one('PRAGMA integrity_check').integrity_check,'ok')
@@ -489,7 +490,7 @@ test('更高版本拒绝打开，旧库异常关联使整个迁移回滚', t => 
   try {
     assert.equal(db.prepare('PRAGMA user_version').get().user_version,2)
     assert.equal(db.prepare('SELECT kind FROM spaces').get().kind,'local')
-    db.exec('PRAGMA user_version=5')
+    db.exec('PRAGMA user_version=6')
     assert.throws(()=>new Store(home),/更高版本/)
   } finally { db.close() }
 })

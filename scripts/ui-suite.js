@@ -514,7 +514,68 @@ void (async () => {
     assert(val('agent')==='pi','补选工作区不覆盖已选 Agent')
     await click('dismiss')
   }
+  const runnerScenario = async () => {
+    const s=space('remote')
+    assert(s.ssh==='fixture.invalid' && s.runner==='lab','只允许临时 Runner')
+    await click('page/spaces')
+    await click('spaceNew')
+    const choose=(key,value)=>{
+      $('#'+key).value=value
+      $('#'+key).dispatchEvent(new Event('change',{bubbles:true}))
+    }
+    choose('transport','runner')
+    assert(!$('#runnerFields').hidden && $('#localScan').hidden,'显示 Runner 身份和版本')
+    for (const k of ['runner','runnerId','agentVersion','ssh']) $('#'+k).value=s[k]
+    $('#root').value='/srv/sample'
+    choose('runtime','docker')
+    assert(!val('runnerId') && !val('root') && !$('#identity').hidden,'不跨运行环境复用身份和路径')
+    choose('runtime','host')
+    assert(val('runnerId')===s.runnerId && val('root')==='/srv/sample','恢复 Runner 草稿')
+    $('#spaceId').value='sample'
+    await take('runner-fields')
+    await click('saveSpace')
+    await waitFor(()=>space('sample')?.runnerId===s.runnerId,'保存 Runner')
+    await click('dismiss')
+    await click('editSpace/sample')
+    assert($('#runnerId').disabled && $('#transport').disabled && !$('#agentVersion').disabled,'绑定实例不能替换')
+    await click('dismiss')
+    await click('runner/remote')
+    assert($('#runnerProbeStatus').textContent.includes('尚未检查'),'查看时不自动连接')
+    await click('probeRunner/remote')
+    await waitFor(()=>$('#runnerProbeStatus')?.textContent.includes('检查通过'),'实际检查 Runner')
+    assert($('.content').textContent.includes('工具事件') && $('.content').textContent.includes('0 / 2'),'显示能力和节点限额')
+    await take('runner-probe')
+    await click('dismiss')
+    await click('starter/remote')
+    await click('starterJob/remote')
+    await waitFor(()=>!$('#sendNow').disabled,'Runner 预览')
+    assert($('#scopeSummary').textContent.includes(s.runnerId) && $('#scopeSummary').textContent.includes(s.agentVersion),'预览绑定实例与版本')
+    await click('sendNow')
+    await click('page/monitor')
+    await waitFor(()=>$('#unverified')?.textContent.includes('Runner 连接中断'),'失去登记回执后保护现场')
+    await click('job/1')
+    await waitFor(()=>$('#runnerTrace'),'Runner 任务详情')
+    $('#runnerTrace').open=true
+    assert($('#runnerTrace').textContent.includes(s.runnerId) && $('#runnerTrace').textContent.includes('最后确认'),'展示 Runner 连接身份')
+    assert(!$('.content').textContent.includes('private-session'),'活动隐藏原始标识')
+    await take('runner-lost')
+    await click('cancel/1')
+    await waitFor(()=>state.monitor.recent.some(r=>r.id===1 && r.status==='cancelled'),'收到远端取消回执与停止依据')
+    await click('job/1')
+    await waitFor(()=>$('#runnerTrace')?.textContent.includes('进程组已停止'),'取消与停止分开记录')
+    $('#runnerTrace').open=true
+    assert($('#runnerTrace').textContent.includes('节点已接收'),'取消回执')
+    await rpc('testSize',{compact:true})
+    await waitFor(()=>innerWidth<=800,'最小窗口')
+    $('#runnerTrace').scrollIntoView({block:'center'})
+    await take('runner-stopped')
+  }
   try {
+    if(!state.demo && space('remote')?.runner) {
+      await runnerScenario()
+      await rpc('testDone')
+      return
+    }
     if(!state.demo) {
       await bubbleProcessScenario()
       await rpc('testDone')

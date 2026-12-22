@@ -4,21 +4,28 @@ function showRoot(s) {
   return state.demo && s.root.startsWith(state.home+'/sample/') ? s.root.replace(state.home+'/sample/','~/超级精灵示例/') : s.root
 }
 function environment(s) {
-  return [(s.ssh?'SSH · '+s.ssh:'本机'),s.container?'Docker · '+s.container:'宿主'].join(' → ')
+  return [(s.ssh?'SSH · '+s.ssh:'本机'),s.runner?'Runner · '+s.runner:'',s.container?'Docker · '+s.container:'宿主'].filter(Boolean).join(' → ')
 }
 function showPath(s) {
-  return [s.ssh,s.container,showRoot(s)].filter(Boolean).join(' → ')
+  return [s.ssh,s.runner?'Runner · '+s.runner:'',s.container,showRoot(s)].filter(Boolean).join(' → ')
 }
 
 function locationFields(s,edit) {
   const fixed=edit?'disabled':''
   const resources=[...new Set(state.spaces.map(item=>item.resource).filter(Boolean))]
+  const transports=[['local','本机'],['ssh','远程主机 · SSH 直连']]
+  if(!state.demo) transports.push(['runner','Remote Runner · SSH'])
   return `<div class="cols">
-    ${select('执行节点','transport',[['local','本机'],['ssh','远程主机 · SSH']],s.transport)}
+    ${select('执行节点与连接','transport',transports,s.transport)}
     ${select('运行环境','runtime',[['host','宿主进程'],['docker','已有 Docker 容器']],s.runtime)}</div>
     <div class="node-fields" id="nodeFields">
       ${field('SSH 别名或 user@host','ssh',s.ssh,'例如 dev-01',fixed)}
       ${field('运行中的容器名或 ID','container',s.container,'例如 api-dev',fixed)}</div>
+    <div class="tint col" id="runnerFields" hidden>
+      <div class="cols">${field('Runner 节点名','runner',s.runner,'例如 build-01',s.runner?fixed:'')}
+        ${field('固定 Agent 版本','agentVersion',s.agentVersion,'例如 0.179.0')}</div>
+      ${field('Runner 实例 UUID','runnerId',s.runnerId,'来自节点的 spm-runner init 或 status',s.runnerId?fixed:'')}
+      ${hint('需预先部署受限服务。仅使用下方选定的 Agent，保存后可检查连接。实例绑定后不能切换或退回直连。')}</div>
     <div class="col" id="identity">
       ${field('固定容器 ID（可选）','containerId',s.containerId,'64 位完整 ID，留空时首次派发前按名称绑定',s.containerId?fixed:'')}
       ${hint('使用执行节点上的本地 Docker 引擎。绑定后，同名容器被替换会停止分发。')}</div>
@@ -36,11 +43,12 @@ function locationFields(s,edit) {
 // Each environment keeps its own unsaved document hints, permissions and
 // container identity. Carry the SSH node over only for a new SSH draft.
 function locationDraft() {
-  const fields=['root','container','containerId','resource','spaceId','label','summary','keywords','agent','mode','outputMode','policy','refs']
+  const fields=['root','container','containerId','resource','spaceId','label','summary','keywords','agent','mode','outputMode','policy','refs',
+    'runner','runnerId','agentVersion']
   return {values:Object.fromEntries(fields.map(k=>[k,val(k)])),personal:checked('personal'),ssh:val('ssh')}
 }
 function updateLocation() {
-  const remote=val('transport')==='ssh', docker=val('runtime')==='docker', local=!remote&&!docker
+  const runner=val('transport')==='runner',remote=runner||val('transport')==='ssh',docker=val('runtime')==='docker',local=!remote&&!docker
   const {id,locations,last}=currentSheet
   const key=val('transport')+'-'+val('runtime')
   if(!last) currentSheet.defaults=locationDraft()
@@ -54,11 +62,17 @@ function updateLocation() {
     $('#refBox').hidden=val('policy')==='vault'
   }
   currentSheet.last=key
-  $('#transport').disabled=$('#runtime').disabled=!!id
+  const upgrade=!!id && !!space(id)?.ssh && !space(id).runner && !state.demo
+  $('#transport').disabled=!!id && !upgrade
+  $('#transport option[value="local"]').disabled=upgrade
+  $('#runtime').disabled=!!id
   $('#nodeFields').hidden=local
   $('#ssh').parentElement.hidden=!remote
   $('#container').parentElement.hidden=!docker
   $('#identity').hidden=!docker
+  $('#runnerFields').hidden=!runner
+  $('#containerId').parentElement.firstChild.textContent=runner?'固定容器 ID（必填）':'固定容器 ID（可选）'
+  $('#containerId').placeholder=runner?'请在目标节点核对 64 位完整 ID':'64 位完整 ID，留空时首次派发前按名称绑定'
   $('#localScan').hidden=!local || !!id
   $('#root').parentElement.firstChild.textContent=docker?'容器内绝对路径':remote?'远端绝对路径':'本机绝对路径'
   $('#root').placeholder=docker?'/workspace':remote?'/srv/app':'/Users/me/work'
@@ -71,7 +85,44 @@ function destinationInfo(s,actual) {
   const place=s?`<b>执行环境</b><span class="path">${esc(environment(s))}</span>
     <b>工作目录</b><span class="path">${esc(showRoot(s))}</span>`:'<b>执行目标</b>'+hint('未记录完整的原执行目标')
   return place+(id?`<b>容器 ID</b><span class="path mono container-id">${esc(id)}</span>`:'')+
+    (s?.runner?`<b>Runner 实例</b><span class="path mono">${esc(s.runnerId)}</span>`:'')+
     (s?.resource?`<b>共享资源</b><span class="path">${esc(s.resource)}</span>`:'')
+}
+
+function runnerCapabilities(r) {
+  return [r.capabilities?.structuredEvents?'结构化活动':'文本交付',r.capabilities?.toolEvents?'工具事件':'',
+    r.capabilities?.usage?'用量':'','断线补发','取消回执'].filter(Boolean).join(' · ')
+}
+function runnerCard(s) {
+  if(!s.runner) return ''
+  const c=s.runnerCheck
+  return `<div class="between runner-card">
+    ${hint('v'+s.agentVersion+' · '+(!c?'尚未检查':c.status==='ready'?'上次检查通过':'需要检查'))}
+    ${action('runner/'+s.id,'检查 Runner','link','shield')}</div>`
+}
+function runnerSheet(s,c=s.runnerCheck) {
+  const r=c?.report
+  const rows=r?`<b>上次能力</b><span>${esc(runnerCapabilities(r))}</span>
+    <b>最后确认</b><span>${traceTime(c.confirmed)} · 协议 v${r.v}</span>
+    <b>节点名额</b><span>已占用 ${r.used} / ${r.limit} · 执行用户 UID ${r.uid}</span>`:''
+  const status=!c?'尚未检查':c.status==='ready'?'检查通过':c.detail+' · '+traceTime(c.checked)
+  sheet('runner','检查 Runner · '+s.label,`<div class="tint summary-grid selectable">
+    ${destinationInfo(s)}
+    <b>执行 Agent</b><span>${esc(agentLabel(s.agent))} ${esc(s.agentVersion)} · ${modes[s.mode]}</span>
+    ${rows}</div>
+    <div id="runnerProbeStatus" role="status">${notice(esc(status),c?.status==='ready'?'done':'shield',c&&c.status!=='ready'?'warm':'')}</div>
+    ${hint('检查会连接指定的 SSH 节点，核对目录、容器、权限和程序版本。不会发送任务或引用资料。')}`,
+    action('dismiss','关闭')+action('probeRunner/'+s.id,'检查连接','btn','retry'),{id:s.id})
+}
+async function checkRunner(id) {
+  const panel=currentSheet
+  const button=$('[data-action="probeRunner/'+id+'"]')
+  button.disabled=true
+  $('#runnerProbeStatus').textContent='正在检查 SSH 主机和 Runner 能力…'
+  try {
+    const c=await rpc('runnerProbe',{space:id})
+    if(currentSheet===panel) runnerSheet(space(id),c)
+  } finally { button.disabled=false }
 }
 
 async function verifySheet(id) {
@@ -81,10 +132,14 @@ async function verifySheet(id) {
   if(job.status!=='unverified') return showJob(id,source)
   const waiting=state.monitor.queued.filter(r=>r.reasons.some(reason=>reason.job===id))
   const next=waiting.length?waiting.length+' 个等待任务可能立即执行。':'其他任务将能使用此资源。'
+  const runner=job.runner
+  const runId=runner?.runId || (job.destination?.runner && job.attempts[0]?.runId)
   sheet('verify','核实任务 #'+id+' 的执行现场',
     notice('请在目标环境检查 Agent 和相关子进程，确认已停止写入，并核对文件变更。','shield','warm')+
     `<div class="tint summary-grid"><b>工作区</b><span class="path">${esc(labelOf(job.space))} · ${esc(agentLabel(job.agent))}</span>
-      ${destinationInfo(job.destination,job.dispatch?.containerId)}</div>`+
+      ${destinationInfo(job.destination,job.dispatch?.containerId)}
+      ${runId?`<b>执行 ID</b><span class="path mono selectable">${esc(runId)}</span>`:''}</div>`+
+    (job.destination?.runner?notice('请先在原节点核对 spm-runner status 和未决请求。本机解除后不再接收这次执行的结果，节点占用需在节点单独核实。','shield','warm'):'')+
     field('核实依据（可选）','verificationReason','','例如已核对进程和工作目录，请勿填写凭据','maxlength="240"')+
     hint(next+'解除占用不会停止进程、回滚文件或重试原任务。'),
     '<label class="check-line push"><input type="checkbox" id="targetStopped">已核实目标端的相关进程已停止</label>'+

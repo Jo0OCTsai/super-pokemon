@@ -30,11 +30,12 @@ const pending = new Map()
 const tabs = {home:'工作台', inbox:'消息', plans:'智能分工', monitor:'执行监控', spaces:'工作区', notes:'记忆库', settings:'设置'}
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
-const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + kindLabel(s.kind)])
+const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.runner?'Runner '+s.runner:kindLabel(s.kind))])
 const noteScopes = () => [['personal','个人'], ...spaceOptions()]
 const modes = { plan:'分析模式', work:'允许工作区改动' }
 const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key, agentLabel(key) + (info.custom ? ' · 自定义' : s?.kind === 'local' && !info.path ? ' · 未检测到' : '')])
-const draftAgents = s => s ? agentOptions(s) : [['','按工作区推荐'],...agentOptions(s)]
+const draftAgents = s => s?.runner ? agentOptions(s).map(([id,name])=>[id,name+(id===s.agent?' · '+s.agentVersion:' · 未授权')]) :
+  s ? agentOptions(s) : [['','按工作区推荐'],...agentOptions(s)]
 const quiet = () => state.quiet > Date.now()
 const sprite = (mood='idle') => `<div class="sprite" data-pose="${mood}"></div>`
 const formatTime = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
@@ -49,7 +50,7 @@ function rpc(action,data={}) {
   return new Promise((resolve,reject) => {
     const id = String(++seq)
     const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) },
-      action === 'choose' ? 300000 : ['semanticSuggest','generateBubbles'].includes(action) ? 40000 : 20000)
+      action === 'choose' ? 300000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
     pending.set(id,{resolve,reject,wait})
     window.webkit.messageHandlers.superPokemon.postMessage({ id,action,data })
   })
@@ -88,7 +89,8 @@ window.receive = message => {
   } else if(message.type === 'state') {
     const before = state
     state = message.state
-    const monitor={...state.monitor,running:state.monitor.running.map(({activity,...row})=>row)}
+    const monitor={...state.monitor,running:state.monitor.running.map(stableMonitorRow),
+      unverified:state.monitor.unverified.map(stableMonitorRow),recent:state.monitor.recent.map(stableMonitorRow)}
     const key = JSON.stringify({...state,monitor,counts:{...state.counts,tools:undefined,issues:undefined},
       bubble:undefined,now:undefined,services:Object.entries(state.services).map(([k,s])=>[k,s.state]),
       quietNow:quiet(), minute:Math.floor(Date.now()/60000)})
@@ -116,6 +118,7 @@ window.receive = message => {
       }
     }
     updateActivities()
+    updateRunnerTimes()
   } else if(message.type === 'boardClosed') {
     stopBubbles()
     if (currentSheet?.kind==='space') currentSheet.scan=null
@@ -369,7 +372,7 @@ function spacePage() {
       <div class="flex">${round(s.kind)}<div class="grow"><h3 class="ell">${esc(s.label)}</h3><small>#${s.id} · ${kindLabel(s.kind)}</small></div>
         ${square('sources/'+s.id,'search','检索原文')}${square('editSpace/'+s.id,'edit','修改工作区')}</div>
       <div class="grow col"><p class="text">${esc(s.summary || '未填写工作区介绍')}</p>
-        <p class="path">${esc(showPath(s))}</p>${s.resource?hint('共享资源 · '+s.resource):''}</div>
+        <p class="path">${esc(showPath(s))}</p>${s.resource?hint('共享资源 · '+s.resource):''}${runnerCard(s)}</div>
       <div class="tags">${chip(agentLabel(s.agent))}${chip(modes[s.mode],s.mode==='work'?'warm':'')}
         ${chip(s.policy==='vault'?'仅笔记库':s.refs.length+' 个引用')}${s.personal?chip('个人上下文','sky'):''}</div>
       <div class="between space-card-actions">${action('focus/'+s.id,'查看任务 ('+total+')','link','arrow')}${total?action('newJob/'+s.id,'新建任务','small-btn','plus'):action('starter/'+s.id,'起步引导','small-btn','leaf')}</div>
@@ -434,6 +437,7 @@ function quickStart(s) {
     <div class="tint col"><p class="reading">${esc(s.summary||'可以在工作区设置里补充职责和目标。')}</p>
     ${hint((s.personal?'已授权个人资料':'个人资料关闭')+' · '+(refs.length?refs.length+' 条工作区引用':'仅工作区笔记'))}
     <div class="tags">${refs.map(ref=>chip(ref)).join('')}</div></div>
+    ${runnerCard(s)}
     <div class="between">${hint('预览在本机完成，不会发起模型调用。')}${action('sources/'+s.id,'检索原文','link','search')}</div>
     <div class="sep"></div><h3>建议的第一个任务</h3><p class="reading">${esc(starterPrompt(s))}</p>
     ${notice('下一步会显示任务、目标和引用摘录。确认分发后才会调用 Agent。','shield')}`,
@@ -550,9 +554,12 @@ async function saveWorkspace() {
   const values=Object.fromEntries(['label','transport','runtime','resource','agent','summary','mode','policy','keywords'].map(k=>[k,val(k).trim()]))
   values.output=val('outputMode')
   values.root=val('root')
-  if(values.transport==='ssh') {
+  if(values.transport==='ssh'||values.transport==='runner') {
     values.ssh=val('ssh').trim()
     if(!values.ssh) throw new Error('请填写 SSH 别名或 user@host')
+  }
+  if(values.transport==='runner') {
+    for(const key of ['runner','runnerId','agentVersion']) values[key]=val(key).trim()
   }
   if(values.runtime==='docker') {
     values.container=val('container').trim()
@@ -574,6 +581,7 @@ function scopeSummary(s,agent,info=state.agents[agent]) {
   if (!s) return notice('输入任务内容，或从下方选择一个工作区。','branch')
   const text=`<b>${esc(s.label)} · ${esc(agentLabel(agent))} · ${modes[s.mode]}</b>
     <small class="path">${esc(environment(s))} → ${esc(showRoot(s))}</small>
+    ${s.runner?`<small class="path">实例 ${esc(s.runnerId)} · 固定版本 ${esc(s.agentVersion)} · 断线后可在节点继续运行</small>`:''}
     <small>执行输出 · ${info?.protocol==='text'||s.output==='text'?'文本模式，仅记录执行状态':'结构化活动，需目标 CLI 支持'}</small>
     ${s.containerId?'<small class="path">容器 ID　<span class="mono container-id">'+esc(s.containerId)+'</span></small>':''}
     ${s.resource?hint('共享资源 · '+s.resource):''}
@@ -712,7 +720,8 @@ async function showJob(id,refresh) {
   const delivery=result + (candidate?`<div class="between tint"><div class="grow">${hint('从结果提取了一条候选笔记')}<p class="ell">${esc(candidate.body)}</p></div>${action('note/'+candidate.id,'审核','small-btn','book')}</div>`:'')
   sheet('result','任务 #'+j.id,meta + error + executionInfo(j,'job',traceOpen,timelinePanel(j)+delivery) + planLink(j) +
     (j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
-    j.status==='unverified'?action('dismiss','关闭')+action('verify/'+id,'核实现场','btn','shield'):
+    j.status==='unverified'?(j.runner?.runId && !j.stop?action('cancel/'+id,'请求取消','danger push'):'')+
+      action('dismiss','关闭')+action('verify/'+id,'核实现场','btn','shield'):
     live?action('cancel/'+id,'取消任务','danger','',''+(j.stop?'disabled':''))+action('dismiss','关闭'):
     (j.status==='succeeded'? action('extract/'+id,'记一笔','link push','book')+action('revise/'+id,'补充要求','ghost','edit')+
     (j.feedback==='useful'?action('dismiss','完成','btn'):action('useful/'+id,'有帮助','btn','check')):
@@ -797,6 +806,8 @@ async function handle(cmd) {
     case 'chooseSpace': return inspect()
     case 'inspect': return inspect(val('root'))
     case 'saveSpace': return saveWorkspace()
+    case 'runner': return runnerSheet(space(arg))
+    case 'probeRunner': return checkRunner(arg)
     case 'planNew': return planSheet()
     case 'requestPlan': return savePlan()
     case 'plan': return showPlan(id)

@@ -3,6 +3,7 @@ import { now } from './common.mjs'
 import { resourceIndex, waitingReasons } from './scheduler.mjs'
 import { executionRecord } from './records.mjs'
 import { currentActivity } from './activity.mjs'
+import { runnerStatus } from './runner-sync.mjs'
 
 export function daemonOnline(service) {
   return !!service?.owner && now() - service.heartbeat < 15000
@@ -10,7 +11,8 @@ export function daemonOnline(service) {
 
 // Don't derive concurrency from the paged lists in the workbench. The view
 // includes plans but never dsh sessions or proposals awaiting confirmation.
-function liveLoad(store) {
+const runnerSpaces = store => new Set(store.many("SELECT id FROM spaces WHERE runner<>''").map(s=>s.id))
+function liveLoad(store,remote=runnerSpaces(store)) {
   const daemon = store.services().daemon
   const rows = store.many(`
     SELECT 'job' AS kind, j.id, j.space, j.agent, j.status, j.stop, substr(j.prompt,1,160) AS title,
@@ -32,7 +34,14 @@ function liveLoad(store) {
     unverified:rows.filter(r=>r.status==='unverified'),
     queued:rows.filter(r=>r.status==='queued'),
   }
-  for (const row of load.running) if (row.kind === 'job') row.activity = currentActivity(store,row.id)
+  for (const row of [...load.running,...load.unverified,...load.queued]) {
+    if (row.kind!=='job') continue
+    if (row.status==='running') row.activity = currentActivity(store,row.id)
+    if (!remote.has(row.space)) continue
+    const runner = runnerStatus(store,row.id,store.job(row.id))
+    if (runner) row.runner = runner
+    if (runner && row.status==='unverified') row.activity = currentActivity(store,row.id)
+  }
   if (!load.queued.length && !load.unverified.length) return load
   const index = resourceIndex(store)
   for (const row of load.unverified) {
@@ -47,7 +56,8 @@ function liveLoad(store) {
 
 export function executionMonitor(store) {
   return store.read(() => {
-    const load = liveLoad(store)
+    const remote = runnerSpaces(store)
+    const load = liveLoad(store,remote)
     const recent = store.many(`
       SELECT r.kind, r.ref AS id, j.space, coalesce(j.agent,p.planner) AS agent,
         coalesce(j.status,p.status) AS status, substr(coalesce(j.prompt,p.goal),1,160) AS title,
@@ -60,6 +70,10 @@ export function executionMonitor(store) {
       LEFT JOIN plans p ON r.kind='plan' AND p.id=r.ref
       WHERE r.finished IS NOT NULL
       ORDER BY r.finished DESC, r.ref DESC, r.kind LIMIT 50`)
+    for (const row of recent) {
+      const runner = row.kind==='job' && remote.has(row.space) && runnerStatus(store,row.id)
+      if (runner) row.runner = runner
+    }
     return { ...load, recent }
   })
 }

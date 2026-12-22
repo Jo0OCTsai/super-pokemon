@@ -11,6 +11,7 @@ import { check, which, defaultHome, line, redact, configAt, defaults } from '../
 import { availability } from '../src/execution.mjs'
 import { inspectLocal, saveSpace, suggest } from '../src/spaces.mjs'
 import { location } from '../src/targets.mjs'
+import { runnerCheck } from '../src/runner-sync.mjs'
 import { initialRoute } from '../src/router.mjs'
 import { semanticRouter } from '../src/semantic.mjs'
 import { proposeNote, reviewNote, recentNotes, recall, syncVault, vault, workspaceIndex, auditMemory } from '../src/memory.mjs'
@@ -40,9 +41,11 @@ const usage = [
   '  spm space list',
   '  spm space add ID PATH [--ssh HOST] [--docker NAME] [--agent codex]',
   '      [--container-id 完整ID] [--resource 共享资源标识]  SSH 与 Docker 可组合',
+  '      [--runner 节点名 --runner-id 实例UUID --agent-version 版本]  仅经 SSH，容器需固定 ID',
   '      [--label 名称] [--summary 用途] [--keywords 关键词] [--ref FILE ...]',
   '      [--policy hybrid|vault] [--mode plan|work] [--output auto|text] [--personal]',
   '  spm space edit ID [同上] [--no-personal] [--no-resource]',
+  '  spm runner probe ID            主动核对工作区的 Runner、权限、能力和并发上限，不派发任务',
   '  spm routing [status|disable]   查看或关闭智能语义路由（默认关闭）',
   '  spm routing enable --space a,b [--agent codex]  允许用本机 Agent 比较所选工作区摘要',
   '  spm suggest "任务" [--rules-only]  推荐工作区并解释依据，不创建任务',
@@ -72,7 +75,7 @@ const usage = [
 
 const opts = {
   string: ['home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
-    'output','run-id','after','before','limit'],
+    'output','run-id','after','before','limit','runner','runner-id','agent-version'],
   boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','stopped','follow'],
 }
 function parse(argv) {
@@ -102,10 +105,10 @@ function status(store) {
   }
 }
 function spaceCommand(store,[operation,id,path],args) {
-  if (operation==='list' || !operation) return store.spaces()
+  if (operation==='list' || !operation) return store.spaces().map(s=>s.runner?{...s,runnerCheck:runnerCheck(store,s.id)}:s)
   check(['add','edit'].includes(operation),'space add|list|edit')
   check(!args['no-resource'] || args.resource == null,'共享资源选项冲突')
-  for (const field of ['ssh','docker','container-id','resource'])
+  for (const field of ['ssh','docker','container-id','resource','runner','runner-id','agent-version'])
     check(args[field] == null || args[field].trim(), '--'+field+' 不能为空')
   check(!args.personal || !args['no-personal'],'个人上下文选项冲突')
   const edit=operation==='edit'
@@ -114,6 +117,7 @@ function spaceCommand(store,[operation,id,path],args) {
   check(path||old,'请提供工作区路径')
   const result=saveSpace(store,{
     id,root:path?(local?resolve(path):path):old.root,ssh:args.ssh,container:args.docker,
+    runner:args.runner,runnerId:args['runner-id'],agentVersion:args['agent-version'],
     containerId:args['container-id'],resource:args['no-resource']?'':args.resource,
     mode:args.mode,output:args.output,agent:args.agent,label:args.label,policy:args.policy,refs:args.ref,
     summary:args.summary,keywords:args.keywords,personal:args['no-personal']?false:args.personal,
@@ -135,6 +139,7 @@ function preview(store, space, prompt, agent) {
   const s=result.space
   const {workspace,overview,references,items,stamp}=result
   return {workspace,overview,references,items,stamp,agent:result.agent,destination:location(s),
+    ...(s.runner?{runnerCheck:runnerCheck(store,s.id),capabilities:result.agentInfo.capabilities}:{}),
     personal:s.personal,mode:s.mode,policy:s.policy,custom:result.agentInfo.custom,protocol:result.agentInfo.protocol,
     warning:[s.kind!=='local' && '任务和引用资料将发送至目标环境。断线或取消后可能需核实现场。',
       s.container && !s.containerId && '首次派发前按名称绑定完整容器 ID。',
@@ -196,6 +201,7 @@ async function activityCommand(store,id,args) {
   }
 }
 async function* followActivities(store,query) {
+  let gaps=0
   for (;;) {
     const page = perform(store,'executionEvents',query)
     if (page.status === 'queued' && !query.runId) {
@@ -203,11 +209,15 @@ async function* followActivities(store,query) {
       continue
     }
     query.runId = page.runId
+    if (page.runner?.gaps>gaps) {
+      gaps=page.runner.gaps
+      console.error('Runner 保留窗口以外累计缺少 '+gaps+' 条远端活动')
+    }
     if (page.firstSeq > query.after+1) console.error('更早的活动已清理，从 #'+page.firstSeq+' 继续')
     for (const event of page.events) yield JSON.stringify({...event,simulated:page.simulated})+'\n'
     query.after = page.nextSeq
     if (page.hasMore) continue
-    if (page.runStatus !== 'running') return
+    if (page.runStatus !== 'running' && !(page.status==='queued' && page.runStatus==='queued')) return
     await delay(400)
   }
 }
@@ -230,10 +240,17 @@ async function command(store,action,rest,args) {
       const owner=store.services().daemon?.owner
       if(!owner) return '值守未在运行'
       store.set('stopRequested',owner)
-      return '已请求停止值守，进行中的任务会中断。'
+      return '已请求停止值守。直连任务可能中断，已交给 Runner 的任务可在节点继续运行。'
     }
     case 'service':return service(store,a||'status',args.headless)
     case 'space':return spaceCommand(store,rest,args)
+    case 'runner': {
+      check(a==='probe' && b && !tail.length,'请使用 spm runner probe 工作区ID')
+      check(Object.keys(args).every(key=>key==='home'),'runner probe 只核对已登记的配置，不支持额外执行选项')
+      const result=await perform(store,'runnerProbe',{space:b})
+      if (result.status!=='ready') process.exitCode=1
+      return result
+    }
     case 'routing':return routingCommand(store,a,args)
     case 'suggest':case 'ask':return routeCommand(store,action,rest.join(' '),args)
     case 'plan':return requestPlan(store,{planner:args.agent||'codex',goal:rest.join(' '),spaces:args.space?.split(',')})
@@ -244,7 +261,7 @@ async function command(store,action,rest,args) {
     case 'approve':return approveCommand(store,id,args)
     case 'cancel': {
       const job=jobView(cancel(store,id))
-      return job.status==='running'?{...job,warning:'已请求取消。请查看任务状态，目标未确认停止时仍会保留资源占用。'}:job
+      return ['running','unverified'].includes(job.status)?{...job,warning:'已请求取消。请查看任务状态，目标未确认停止时仍会保留资源占用。'}:job
     }
     case 'verify': {
       return store.tx(()=>{
@@ -295,9 +312,10 @@ async function main() {
   process.env.PATH = searchPath()
   const {values:args,positionals:[action,...rest]}=parse(process.argv.slice(2))
   if(!action||args.help||action==='help') return print(usage)
+  check(process.env.SUPER_POKEMON_WORKER!=='1','执行进程无权使用控制机 CLI，请在本机工作台或终端操作')
   const editing=action==='space' && ['add','edit'].includes(rest[0])
   if (editing) check(rest.length<=3,'每次只能指定一个工作目录，含空格的路径请加引号')
-  for (const flag of ['ssh','docker','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
+  for (const flag of ['ssh','docker','runner','runner-id','agent-version','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
     if (args[flag] != null) check(editing,'--'+flag+' 只能用于登记或编辑工作区')
   }
   for (const flag of ['agent','space','home']) if (args[flag]!=null) check(args[flag].trim(),'--'+flag+' 不能为空')
@@ -315,9 +333,9 @@ async function main() {
   if(action==='inspect') return print(inspectLocal(resolve(rest[0]||'.')))
   const demo=action==='demo'
   const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
-  // A broken dispatch configuration must not prevent checking, cancelling
-  // or explicitly resolving an existing reservation. Never enqueue here.
-  const recovery=['monitor','job','events','cancel','verify','stop'].includes(action)
+  // The daemon validates config before each dispatch. Let it start blocked
+  // so an invalid config cannot strand an existing Runner or its cancellation.
+  const recovery=['start','open','monitor','job','events','cancel','verify','stop'].includes(action)
   const store=new Store(home,recovery?defaults():undefined)
   try {
     if(recovery) {

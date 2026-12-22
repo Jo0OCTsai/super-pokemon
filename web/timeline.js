@@ -29,7 +29,7 @@ function liveActivity(row) {
 }
 
 function updateActivities() {
-  for(const row of state.monitor.running) {
+  for(const row of [...state.monitor.running,...state.monitor.unverified]) {
     if(row.kind!=='job') continue
     const live=page==='monitor' && $('#current-'+row.id)
     if(live && live.dataset.seq!==String(row.activity?.seq)) {
@@ -95,7 +95,8 @@ function activityText(e,live) {
     detail=e.status==='failed'?'失败':e.status==='completed'?'完成':'状态未知'
     if(e.durationMs!=null && e.count===1) detail+=' · '+(e.durationMs<1000?e.durationMs+' ms':(e.durationMs/1000).toFixed(1)+' 秒')
   } else if(e.type==='agent_completed' && !live) text='Agent 已返回结果'
-  return `<span class="event-time" title="${esc(traceTime(e.timestamp))}">${activityTime(e.timestamp)}</span>
+  const origin=e.remoteSeq?' · 远端 #'+e.remoteSeq+' · 本机 #'+e.seq:''
+  return `<span class="event-time" title="${esc(traceTime(e.timestamp)+origin)}">${activityTime(e.timestamp)}</span>
     <span class="event-icon">${icon(activityIcon(e),14)}</span><span class="event-text">${esc(text)}
     ${e.count>1?' × '+e.count:''}</span>${detail?`<span class="event-detail">${esc(detail)}</span>`:''}`
 }
@@ -128,7 +129,8 @@ function drawTimeline(view,mode) {
   }
   const older=$('[data-action="timelineOlder"]')
   older.hidden=!view.earlier
-  $('#timelineRange').textContent=(view.truncated?'早期已清理 · ':'')+(rows.length?'已显示 '+rows.length+' 项活动':'暂无活动')
+  $('#timelineRange').textContent=(view.gaps?'远端缺少 '+view.gaps+' 条 · ':'')+
+    (view.truncated?'早期已清理 · ':'')+(rows.length?'已显示 '+rows.length+' 项活动':'暂无活动')
   $('[data-action="timelineIssue"]').hidden=!view.issueSeq
   if(follow) list.scrollTop=list.scrollHeight
   else if(anchor?.isConnected) list.scrollTop=anchor.offsetTop-offset
@@ -173,6 +175,7 @@ async function readTimeline(view,mode='update') {
     if(!view.history && list.scrollHeight-list.clientHeight-list.scrollTop<=12) rows=rows.slice(-100)
     view.entries=rows
     view.truncated=page.truncated
+    view.gaps=page.runner?.gaps
     view.earlier=rows[0]?.seq>page.firstSeq
     timelineStatus(view)
     drawTimeline(view,mode)

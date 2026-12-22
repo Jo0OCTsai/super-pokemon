@@ -94,3 +94,11 @@
   #timeline:has(#timelineRun) .timeline-list{max-height:clamp(96px,calc(100vh - 480px),190px)}
   .timeline-list li{min-height:33px;padding-block:4px}
 }
+
+.runner-card{border-top:1px solid var(--stroke);padding-top:9px;gap:10px;flex-wrap:wrap}
+#runnerTrace{padding:10px 14px;background:#f5f8f9;border-color:#dde6ec}
+#runnerTrace summary{font-size:13px;line-height:1.65}
+#runnerTrace summary small{margin-left:12px;display:inline-block;font-variant-numeric:tabular-nums}
+#runnerTrace .trace-grid{overflow-wrap:anywhere}
+.runner-line{font-variant-numeric:tabular-nums}
+#runnerFields{padding:14px;gap:12px}

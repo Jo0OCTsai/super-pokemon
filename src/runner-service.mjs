@@ -1,0 +1,176 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { chmodSync, lstatSync, unlinkSync } from 'node:fs'
+import { createServer, createConnection } from 'node:net'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { check } from './common.mjs'
+import { acquire } from './store.mjs'
+import { authorize, probeTarget } from './runner-runtime.mjs'
+import { conflicts, readPolicy, runnerDirectory, RunnerStore } from './runner-store.mjs'
+import { digest, fields, fingerprint, hash, limits, requireRunner, RunnerError, wire } from './runner-contract.mjs'
+import { encode, frames, nextFrame } from './runner-wire.mjs'
+
+function socketPath(home,required=false) {
+  const path = join(home,'runner.sock')
+  check(Buffer.byteLength(path)<=103,'Runner 数据目录过长，请使用较短的私有路径')
+  const file = lstatSync(path,{throwIfNoEntry:false})
+  check((!file && !required) || (file?.isSocket() && file.uid===process.getuid() && !(file.mode&0o077)),
+    'Runner 私有套接字不可用或权限异常')
+  return path
+}
+
+// The SSH account can be restricted to this fixed bridge. It neither opens
+// the controller database nor accepts a path or a command from stdin.
+export async function bridge(directory) {
+  const path = socketPath(runnerDirectory(directory),true)
+  const socket = createConnection({path,allowHalfOpen:true})
+  const done = once(socket,'close')
+  const stop = () => socket.destroy()
+  process.stdin.on('error',stop)
+  process.stdout.on('error',stop)
+  socket.setTimeout(limits.timeout+2000,stop)
+  process.stdin.pipe(socket)
+  socket.pipe(process.stdout)
+  socket.on('end',stop)
+  try { await done }
+  finally { process.stdin.unpipe(socket); process.stdin.pause(); socket.destroy() }
+}
+
+function launch(home,message) {
+  const worker = fileURLToPath(new URL('./runner-worker.mjs',import.meta.url))
+  const child = spawn(process.execPath,[worker,home],{stdio:['pipe','ignore','ignore'],detached:true})
+  // If the handoff fails, the registration must stay reserved. There is no
+  // retry of spawn on errors, timeouts, client disconnects or listener boot.
+  child.on('error',()=>{})
+  child.stdin.on('error',()=>{})
+  child.stdin.end(JSON.stringify(message))
+  child.unref()
+}
+
+export async function serveRunner(directory) {
+  const db = new RunnerStore(directory)
+  const {home,policy} = db
+  const {node,instance,limit} = policy
+  const boot = randomUUID()
+  const pending = new Map(), connections = new Set()
+  const server = createServer({allowHalfOpen:true},accept)
+  let release, sweep, closing = false
+  function reserve(target,resource) {
+    const candidate = db.tx(()=>db.available(target,resource))
+    requireRunner(db.used()+pending.size<limit &&
+      ![...pending.values()].some(p=>conflicts(p,candidate)),'capacity')
+    return candidate
+  }
+  async function handle(socket,signal) {
+    const reader = frames(socket,limits.request,2)
+    const send = message => socket.write(encode(message,limits.response))
+    const finish = message => socket.end(encode(message,limits.response))
+    send({v:wire,node,instance,boot,limit,used:db.tx(()=>db.used())+pending.size})
+    const {op,...message} = await nextFrame(reader)
+    // The client half-closes after its last frame. Validate that boundary
+    // before a query can acknowledge data, cancel a job or run a probe.
+    if (op!=='start') requireRunner((await reader.next()).done)
+    if (op==='query' || op==='cancel') {
+      requireRunner(fields(message,['runId','fingerprint','ticket','after']) && hash(message.fingerprint))
+      if (op==='cancel') {
+        const p = pending.get(message.runId)
+        if (p?.ticket===message.ticket && p.fp===message.fingerprint && message.after===0) p.cancel = true
+      }
+      return finish(db.page({...message,cancel:op==='cancel'}))
+    }
+    if (op==='probe') {
+      requireRunner(fields(message,['target']))
+      requireRunner(digest(readPolicy(home))===digest(policy),'policy')
+      const {report} = await probeTarget(policy,message.target,signal,home)
+      return finish({type:'probe',report})
+    }
+    requireRunner((op==='start' || op==='lookup') &&
+      fields(message,['runId','approval','inputHash','timeoutSeconds','target','fingerprint']))
+    const {fingerprint:fp,...request} = message
+    const {runId,target} = request
+    requireRunner(fingerprint(policy,request)===fp,'conflict')
+    const previous = db.tx(()=>db.lookup(runId,fp))
+    if (previous) {
+      // The controller may itself have restored an earlier queued snapshot.
+      // Return the original ticket, without another permit or payload.
+      return finish({type:'existing',runId,fingerprint:fp,ticket:previous.ticket,report:JSON.parse(previous.report)})
+    }
+    // A restored controller may have lost its ticket. A lookup cannot
+    // reserve a slot, start checks, accept a permit or launch anything.
+    const other = pending.get(runId)
+    if (other) throw new RunnerError(other.fp===fp?'registering':'conflict')
+    requireRunner(op==='start','missing')
+    requireRunner(digest(readPolicy(home))===digest(policy),'policy')
+    const {resource} = authorize(policy,target)
+    const slot = {...reserve(target,resource),ticket:randomUUID(),fp}
+    pending.set(runId,slot)
+    try {
+      const {report} = await probeTarget(policy,target,signal,home)
+      signal.throwIfAborted()
+      send({type:'ready',runId,fingerprint:fp,ticket:slot.ticket,report})
+      const permit = await nextFrame(reader)
+      requireRunner(fields(permit,['op','ticket','input']) && permit.op==='permit' && permit.ticket===slot.ticket &&
+        typeof permit.input==='string' && permit.input && !permit.input.includes('\0') &&
+        Buffer.byteLength(permit.input)<=limits.input && digest(permit.input)===request.inputHash,'conflict')
+      requireRunner((await reader.next()).done)
+      // New policy takes effect on restart. Never admit a job under a stale
+      // policy while an administrator is changing permissions on this node.
+      requireRunner(!closing && digest(readPolicy(home))===digest(policy),'policy')
+      signal.throwIfAborted()
+      // A concurrent cancel may have overtaken the permit. Consume the
+      // ticket once with cancellation already committed before handoff.
+      db.register(request,fp,slot.ticket,report,resource,slot.cancel)
+      launch(home,{id:runId,fp,ticket:slot.ticket,input:permit.input})
+      finish({type:'registered',runId,fingerprint:fp,ticket:slot.ticket})
+    } finally { pending.delete(runId) }
+  }
+  function accept(socket) {
+    if (connections.size>=limits.connections || closing) return socket.destroy()
+    const abort = new AbortController()
+    const timer = setTimeout(()=>socket.destroy(),limits.timeout)
+    const task = handle(socket,abort.signal).catch(e=>{
+      if (!socket.destroyed && !socket.writableEnded)
+        socket.end(encode({type:'error',code:e instanceof RunnerError ? e.code :
+          e?.code==='ERR_SQLITE_ERROR' ? 'storage' : 'protocol'},limits.response))
+    })
+    connections.add(socket)
+    socket.task = task
+    socket.on('error',()=>socket.destroy())
+    socket.on('close',()=>{
+      abort.abort()
+      clearTimeout(timer)
+      connections.delete(socket)
+    })
+    task.finally(()=>{ if (!socket.destroyed) socket.resume() })
+  }
+  try {
+    release = check(acquire(db),'此目录的 Runner 正在运行')
+    const path = socketPath(home)
+    try { unlinkSync(path) } catch (e) { if (e.code!=='ENOENT') throw e }
+    server.listen(path)
+    await once(server,'listening')
+    chmodSync(path,0o600)
+    db.prune()
+    sweep = setInterval(()=>{ try { db.prune() } catch { /* fail closed on the next registration */ } },60000)
+  } catch (error) {
+    server.close()
+    release?.()
+    db.close()
+    throw error
+  }
+  return {
+    node,instance,boot,limit,
+    async close() {
+      if (closing) return
+      closing = true
+      clearInterval(sweep)
+      const stopped = new Promise(resolve=>server.close(resolve))
+      const work = [...connections].map(s=>{s.destroy();return s.task})
+      await Promise.allSettled([...work,stopped])
+      db.close()
+      release()
+    },
+  }
+}

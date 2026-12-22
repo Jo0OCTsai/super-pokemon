@@ -72,6 +72,7 @@ export function directoryIdentity(root) {
 
 export function launchSpec(config, space, agent, prompt) {
   const place = destination(space)
+  check(!place.runner, 'Runner 任务只能通过已核对的服务派发')
   const { bin, args, env:extra, argv, custom, protocol } = adapter(config, agent, { ...space, ...place })
   const env = { SUPER_POKEMON_WORKER:'1', ...extra }
   if (place.kind === 'local') {

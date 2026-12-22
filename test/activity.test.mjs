@@ -15,7 +15,7 @@ import { approve, beginDispatch, cancel, claim, feedback, recover, reviewTarget,
 import { Workers } from '../src/execution.mjs'
 import { startDaemon } from '../src/daemon.mjs'
 import { seedDemo } from '../src/demo.mjs'
-import { fixture, until } from './fixture.mjs'
+import { asV4, fixture, until } from './fixture.mjs'
 
 const queue = (store,space='api')=>approve(store,submit(store,{space,prompt:'请核对分页约定'}).id)
 const page = (store,id,query)=>executionEvents(store,{id,...query})
@@ -40,6 +40,7 @@ test('v3 升级持有 daemon.lock，保留历史、旧审批、任务占用和�
   settle(store,old.id,'succeeded','升级前的回答')
   const held=start(store)
   const next=queue(store)
+  asV4(store)
   store.db.exec('DROP TABLE execution_events; DROP TABLE execution_runs; ALTER TABLE spaces DROP COLUMN output; PRAGMA user_version=3')
   const unlock=acquire(store)
   try {
@@ -49,7 +50,7 @@ test('v3 升级持有 daemon.lock，保留历史、旧审批、任务占用和�
   } finally { unlock() }
   const upgraded=new Store(home)
   try {
-    assert.equal(upgraded.one('PRAGMA user_version').user_version,4)
+    assert.equal(upgraded.one('PRAGMA user_version').user_version,5)
     assert.deepEqual(upgraded.many('PRAGMA foreign_key_check'),[])
     assert.equal(upgraded.space('api').output,'auto')
     const job=detail(upgraded,old.id)

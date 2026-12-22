@@ -8,6 +8,7 @@ import { semanticRouter } from './semantic.mjs'
 import { bubbleGenerator, bubbleOptions, bubbleSettings, bubbleTones, petBubbles, previewBubbles } from './bubbles.mjs'
 import { executionDetail, executionMonitor } from './monitor.mjs'
 import { attempts, currentActivity, executionEvents } from './activity.mjs'
+import { probeSpace, runnerCheck, runnerStatus } from './runner-sync.mjs'
 import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planOf, jobView } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability, capabilities, protocolFor } from './harness.mjs'
@@ -21,6 +22,7 @@ export function snapshot(store) {
 }
 function boardState(store) {
   const spaces = store.spaces()
+  for (const s of spaces) if (s.runner) s.runnerCheck = runnerCheck(store,s.id)
   const jobs = store.many('SELECT ' + jobFields + " FROM jobs ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
   const notes = recentNotes(store)
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
@@ -120,6 +122,7 @@ export function perform(store, action, data = {}) {
       return options
     }
     case 'monitor': return executionMonitor(store)
+    case 'runnerProbe': return probeSpace(store,data.space)
     case 'executionEvents': return executionEvents(store,data)
     case 'plan': return store.read(()=>{
       const plan=getPlan(store,id)
@@ -149,7 +152,8 @@ export function perform(store, action, data = {}) {
       const destination = job.status === 'proposed' && job.space ? location(store.requireSpace(job.space)) : approvedDestination(plan)
       const dispatch = dispatchRecord(store,id)
       if (destination && dispatch?.containerId) destination.containerId = dispatch.containerId
-      return {...job,item,destination,dispatch,route:routeRecord(store,job),execution:executionDetail(store,'job',job),
+      const runner = runnerStatus(store,id,{...job,plan})
+      return {...job,item,destination,dispatch,runner,route:routeRecord(store,job),execution:executionDetail(store,'job',job),
         activity:currentActivity(store,id),attempts:attempts(store,id)}
     })
     case 'context': return store.read(()=>preview(store,data))

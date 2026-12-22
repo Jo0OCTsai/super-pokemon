@@ -11,10 +11,46 @@ import { startDaemon } from '../src/daemon.mjs'
 import { demoRunner, seedDemo } from '../src/demo.mjs'
 import { bubbleGenerator, previewBubbles } from '../src/bubbles.mjs'
 import { saveConfig } from '../src/settings.mjs'
+import { saveSpace } from '../src/spaces.mjs'
+import { RunnerError } from '../src/runner-contract.mjs'
+import { setupNode, installBridge, startListener } from '../test/runner-fixture.mjs'
 
 const testDir = join(root, '.build','screens')
 const binary = buildNative()
 mkdirSync(testDir, { recursive: true })
+// Keep both the SSH bridge and the actual Agent private. Drop only the
+// registration reply, then accept the user's queued cancellation by ticket.
+const node=setupNode({structured:true,script:`
+  console.log(JSON.stringify({type:'thread.started',thread_id:'private-session'}))
+  console.log(JSON.stringify({type:'turn.started'}))
+  await new Promise(resolve=>setTimeout(resolve,12000))
+`})
+const controller=new Store(join(node.base,'controller'))
+const priorPath=process.env.PATH
+let listener
+try {
+  installBridge(node)
+  process.env.PATH=node.env.PATH
+  listener=await startListener(node)
+  saveSpace(controller,{...node.space,label:'远端验证',resource:'runner-repo'})
+  const runnerRpc=async (place,message,opts)=>{
+    if (message.op==='query' && !controller.job(1).stop) throw new RunnerError('connection')
+    const result=await node.rpc(place,message,opts)
+    if (message.op==='start') throw new RunnerError('connection')
+    return result
+  }
+  const test=startDaemon(controller,{binary,show:true,testDir,pollMs:200,runnerRpc})
+  assert.equal(await test.done,0,'Runner 连接配置、核对、失联、取消和停止证据')
+  assert.equal(node.launched().length,1)
+  assert.equal(controller.job(1).status,'cancelled')
+  console.log('✓ Runner 登记、主动检查、预览、待核实、重连取消和进程组证据')
+} finally {
+  process.env.PATH=priorPath
+  await listener?.close()
+  controller.close()
+  node.close()
+}
+if (process.argv.includes('--runner')) process.exit(0)
 // Exercise the non-demo bridge with a private PATH consisting only of these
 // fixture executables. No provider, user configuration or actual CLI is used.
 const live=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-bubbles-ui-')))

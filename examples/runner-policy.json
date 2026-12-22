@@ -1,0 +1,26 @@
+{
+  "node": "build-01",
+  "instance": "00000000-0000-4000-8000-000000000000",
+  "limit": 2,
+  "targets": [
+    {
+      "root": "/srv/api",
+      "agent": "codex",
+      "version": "0.179.0",
+      "mode": "plan",
+      "output": "auto",
+      "resource": "api-repo"
+    },
+    {
+      "root": "/workspace",
+      "container": "api-dev",
+      "containerId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "uid": 1000,
+      "agent": "codex",
+      "version": "0.179.0",
+      "mode": "plan",
+      "output": "auto",
+      "resource": "api-repo"
+    }
+  ]
+}

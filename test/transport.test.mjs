@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, existsSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { fixture, until } from './fixture.mjs'
+import { fixture, fixtureClient, until } from './fixture.mjs'
 import { installTransport, containerId } from './transport-fixture.mjs'
 import { cli } from '../src/common.mjs'
 import { saveSpace } from '../src/spaces.mjs'
@@ -408,6 +408,35 @@ test('放行前结构化 stdout 无权发送任务，可靠退出与取消竞争
   }
 })
 
+test('容器进程就绪后等待身份复核，取消、重复就绪、提前输出或断开时不发放许可',async()=>{
+  for (const reason of ['cancel','duplicate','output','close']) {
+    const ctrl=new AbortController()
+    const check=Promise.withResolvers()
+    let sent=0, probes=0
+    const supervision={checkContainer:()=>{probes++;return check.promise},stopContainer:async()=>{}}
+    const child=Object.assign(new EventEmitter(),{
+      stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),
+    })
+    const spec={bin:'offline',args:[],runtime:'docker',input:prompt,gate:'group',protocol:'text',supervision}
+    const task=runProcess(spec,{...options(),signal:ctrl.signal,beforeSend:()=>sent++,spawnChild:()=>child})
+    const rejected=assert.rejects(task)
+    child.stderr.write('\ngroup:ready:123:456\n')
+    assert.equal(probes,1)
+    if (reason==='cancel') ctrl.abort()
+    if (reason==='duplicate') child.stderr.write('\ngroup:ready:321:654\n')
+    if (reason==='output') child.stdout.write('early')
+    if (reason==='close') child.emit('close',0,null)
+    check.resolve()
+    await new Promise(resolve=>setImmediate(resolve))
+    if (reason!=='close') child.emit('close',0,null)
+    await rejected
+    assert.equal(supervision.pid,123)
+    assert.equal(probes,1)
+    assert.equal(sent,0)
+    assert.equal(child.stdin.readableLength,0)
+  }
+})
+
 test('仅按顺序收到一次完整就绪与合法退出码时才采信目标终态', async ()=>{
   const sent=[]
   const permit=()=>sent.push(true)
@@ -524,17 +553,17 @@ test('真实超时在放行前注明未发送，放行后只结束连接并继�
 })
 
 function isolatedCli(t, {root, home, store}) {
-  for (const bin of ['ssh','docker']) assert.ok(!existsSync(join(dirname(process.execPath),bin)))
+  const client=fixtureClient(root,['ssh','docker'])
   const env = { HOME:root, SUPER_POKEMON_HOME:home, PATH:root+':/usr/bin:/bin' }
   const run=(args,expected=0,extra={})=>{
-    const result=spawnSync(process.execPath,[cli,...args],{ cwd:root,timeout:5000,env:{...env,...extra},encoding:'utf8' })
+    const result=spawnSync(client,[cli,...args],{ cwd:root,timeout:5000,env:{...env,...extra},encoding:'utf8' })
     assert.equal(result.status,expected,result.stderr)
     return expected ? result.stderr : result.stdout ? JSON.parse(result.stdout) : null
   }
   const processes = new Set()
   const start = async () => {
     const last = store.services().daemon?.owner
-    const child = spawn(process.execPath,[cli,'start','--headless'],{ cwd:root,env,stdio:['ignore','ignore','pipe'] })
+    const child = spawn(client,[cli,'start','--headless'],{ cwd:root,env,stdio:['ignore','ignore','pipe'] })
     processes.add(child)
     let logs=''
     child.stderr.on('data',data=>{logs+=data})

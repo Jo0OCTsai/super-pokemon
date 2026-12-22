@@ -17,7 +17,10 @@
 | `src/plans.mjs` | 在独立临时目录规划，校验结构化回复，事务性创建提议 |
 | `src/harness.mjs`、`src/protocol.mjs` | 适配器、能力选择、启动参数、JSONL 生命周期与最终答案提取 |
 | `src/agent-events.mjs`、`src/activity.mjs` | 安全字段、展示文案、执行尝试、批量写入、游标查询和保留策略 |
-| `src/execution.mjs`、`src/transport.mjs` | 目标检查、SSH 与 Docker 组合、输入许可、进程组、退出证据、超时和输出上限 |
+| `src/runner-contract.mjs`、`runner-wire.mjs`、`runner-client.mjs` | 校验固定目标、请求指纹、帧和证据，严格 SSH 通道及许可顺序 |
+| `src/runner-service.mjs`、`runner-runtime.mjs`、`runner-worker.mjs`、`runner-store.mjs` | 节点策略、私有套接字、双库登记、监督进程、取消回执和活动窗口 |
+| `src/runner-sync.mjs` | 主动探测、只查原回执、连续前缀导入、持久确认与终态交付 |
+| `src/execution.mjs`、`src/process.mjs`、`src/transport.mjs` | 目标检查、SSH 与 Docker 组合、输入许可、进程组、退出证据、超时和输出上限 |
 | `src/daemon.mjs`、`src/login.mjs`、`src/service.mjs` | 单实例锁、重启恢复、热加载、登录值守 |
 | `native/SuperPokemon.swift`、`src/desktop.mjs`、`web/` | 原生浮窗、菜单栏、JSON 管道、工作台、桌宠和像素场景 |
 | `src/app.mjs`、`bin/super-pokemon.mjs` | 工作台本地操作和面向用户的 CLI |
@@ -56,7 +59,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 ## Harness 能力矩阵
 
-下表记录 0.6.0 的单次普通任务适配能力。于 2026-12-21 在 macOS、Node.js 24.21.0 上对照 CLI 帮助、随包协议与官方资料，用临时 HOME、假凭据和本机回环响应测试。`spm doctor` 中的 `agents[id].capabilities` 描述本项目开放的接口，不能推断其他机器、容器上的程序版本或凭据有效性。
+下表记录自 0.6.0 起的单次普通任务适配能力。0.7.0 的 Runner 实测见[下文](#remote-runner-验证)。于 2026-12-21 在 macOS、Node.js 24.21.0 上对照 CLI 帮助、随包协议与官方资料，用临时 HOME、假凭据和本机回环响应测试。`spm doctor` 中的 `agents[id].capabilities` 描述本项目开放的接口，不能推断其他机器、容器上的程序版本或凭据有效性。
 
 | 适配器与本机版本 | 普通任务附加参数 | 流式 / 结构化 | 工具 / 用量 | 已核对的行为 |
 | --- | --- | --- | --- | --- |
@@ -70,7 +73,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 列名分别对应 `streaming`、`structuredEvents`、`toolEvents` 和 `usage`。所有适配器在此版本均为 `interactive=false`、`approvals=false`、`sessionResume=false`。`cancellation=true` 只表示本机可请求停止执行进程或连接，远端停止仍须独立证据。实现不对不支持的协议自动回退重跑。`--output text` 在分发前选用旧文本契约，工作区权限参数不变。规划、语义路由和智能气泡始终按已有分析契约工作。
 
-核对 DSH 时同时检查了本机 `@deepseek-ai/dsh-acp`、`dsh-sdk-app`、`dsh-sdk-jsonrpc-server`、`dsh-sdk-protocol` 和 `dsh-sdk-minimal` 0.2.1-rc.3 的说明及 `dsh --profile acp --help`、`dsh --profile sdk --help`。[ACP 实现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)支持 `session/resume`，缺少 `session/load` 和历史更新重放，断开会清理。[SDK 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/server/README.md)另有 stdio JSON-RPC 接口。0.6.0 只消费 headless，未接入 ACP 或 SDK 会话。
+核对 DSH 时同时检查了本机 `@deepseek-ai/dsh-acp`、`dsh-sdk-app`、`dsh-sdk-jsonrpc-server`、`dsh-sdk-protocol` 和 `dsh-sdk-minimal` 0.2.1-rc.3 的说明及 `dsh --profile acp --help`、`dsh --profile sdk --help`。[ACP 实现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)支持 `session/resume`，缺少 `session/load` 和历史更新重放，断开会清理。[SDK 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/server/README.md)另有 stdio JSON-RPC 接口。0.7.0 继续只消费 headless，未接入 ACP 或 SDK 会话。
 
 ### 扩展结构化适配器
 
@@ -97,7 +100,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 回复为一个扁平 JSON 对象，含 `proposal`、`attention`、`success`、`error`、`message`、`note`、`plan`、`busy`、`queued`、`idle` 十个键，各出现一次。每个值须为含汉字的 2 至 11 字短句。生成、保存和读取时均校验字段、字符、长度和敏感用词。只在 `smartBubbles` 操作中保存显示偏好，生成不经过任务调度或事件入库。可用 `node --test test/bubbles.test.mjs` 和 `node scripts/smoke-agents.mjs --bubbles` 验证。
 
-## 一次性跨环境执行
+## 一次性直连执行
 
 `destination` 校验新旧两种输入，`location` 生成兼容视图。不要用 `target` 拼接主机与容器，也不要单独用 `kind` 判断是否要经 SSH。`ssh` 指定连接节点，`container` 选择 Docker，`root` 在最终环境解析。`resource` 只影响调度。CLI 的 `space add … --ssh dev-01 --docker api-dev` 和工作台使用相同的保存逻辑。
 
@@ -112,12 +115,12 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 1. 新任务为 `proposed`。本机批准后变为 `queued`。`planOf` 记录工作区、实际 Agent、适配器覆盖、节点、连接、容器与固定 ID、目录、共享资源、权限、引用策略、个人授权、摘要、库和输入指纹。指纹绑定正文与实际摘录。领取、准备命令和交付前复核，交付时还要比对准备命令时保留的完整快照。不匹配则退回待确认，清除失效授权，避免工作区看板导出未获确认的正文。
 2. 同一数据目录的后台由 `daemon.lock` 串行化。在 `BEGIN IMMEDIATE` 内用 `resourceIndex` 同时检查运行中和待核实任务。相同环境的父子路径互斥。挂载和 SSH 别名用同一个 `resource` 显式关联。控制机无法可靠发现未登记的别名。调度器、编辑、重试与等待原因都要遵守占用。
 3. 默认并行 2 个，含规划任务。`parallel` 可设为 1 至 8，`timeoutSeconds` 为 1 至 86400 秒，默认 1200。规划上限 180 秒。配置错误时停止新派发，已开始的任务仍可取消。
-4. `cancel` 记录意图。`settle` 仅处理仍在运行的任务。确认未发出或有可靠终态时可释放。SSH 和容器缺少退出证据、本机进程组未确认停止、派发后后台崩溃均进入 `unverified`。`recover` 保留该状态，禁止重放。只有本机 `verify` 显式确认目标已停止才可手动解除。待核实不计入并发，不可重试。批处理文本和本机分析仍限制 stdout 为 2,000,000 字节，结构化流按下文的独立上限处理。最终结果过长时只保留首尾约 4.8 万字符。
+4. `cancel` 记录意图。直连的 `settle` 仅处理仍在运行的任务。Runner 还可用原执行的可靠停止证据结算待核实任务。确认未发出或有可靠终态时可释放。SSH 和容器缺少退出证据、本机进程组未确认停止、派发后后台崩溃均进入 `unverified`。`recover` 保留该状态，禁止重放。只有本机 `verify` 显式确认目标已停止才可手动解除。待核实不计入并发，不可重试。批处理文本和本机分析仍限制 stdout 为 2,000,000 字节，结构化流按下文的独立上限处理。最终结果过长时只保留首尾约 4.8 万字符。
 5. `SUPER_POKEMON_NOTE {"kind":"knowledge","body":"结论和依据"}` 仅在回答末行解析一条。`kind` 还可以是 `memory`。凭据检测和格式校验通过后成为候选，最多 1600 字。用户审核后才写入 Markdown。
 
-### SQLite v2、v3 升至 v4
+### SQLite v2、v3、v4 升至 v5
 
-`store.mjs` 使用 SQLite WAL 和 `synchronous=FULL`。迁移在写事务内重新读取 `user_version`，与后台争用同一个锁。旧版后台在线时中止升级。从 v2 升级时先按原 `kind` 将 `target` 拆到 `ssh` 或 `container`，保留工作区 ID 和外键。重建 `single_writer` 使其覆盖 `running` 和 `unverified`，创建 `job_dispatch`。随后与 v3 一样创建 `execution_runs`、`execution_events` 和索引，为 `spaces` 增加默认为 `auto` 的 `output`。任务授权快照继续用原来的 `version: 3`，仅显式文本模式添加 `output`，避免使默认选择的既有审批失效。提交前执行 `foreign_key_check`。异常回滚，退出迁移时恢复外键约束。旧版查询不得将新占用当成空闲，禁止手动降低结构版本。
+`store.mjs` 使用 SQLite WAL 和 `synchronous=FULL`。迁移在写事务内重新读取 `user_version`，与后台争用同一个锁。旧版后台在线时中止升级。从 v2 升级时先按原 `kind` 将 `target` 拆到 `ssh` 或 `container`，保留工作区 ID 和外键。重建 `single_writer` 使其覆盖 `running` 和 `unverified`，创建 `job_dispatch`。随后与 v3 一样创建 `execution_runs`、`execution_events` 和索引，为 `spaces` 增加默认为 `auto` 的 `output`。在 v4 基础上添加 `spaces.runner/runnerId/agentVersion`、`runner_keys`、`runner_runs`、`runner_checks` 及 `execution_events.remote_seq` 唯一索引。既有工作区保持直连，快照继续用 `version: 3`，仅显式文本模式添加 `output`。Runner 授权额外绑定实例、版本、适配器摘要、已知的物理身份和执行超时。提交前执行 `foreign_key_check`。异常回滚，退出迁移时恢复外键约束。旧版查询不得将新占用当成空闲，禁止手动降低结构版本。
 
 迁移前检查活动任务的工作区、目标类型、权限和引用格式。缺少派发记录的旧版运行中任务视为未知，后台恢复时进入待核实。旧快照必须精确匹配原授权字段且未增加跨环境组合、固定 ID 或资源映射。旧授权没有摘录指纹，沿用当时的资料范围，但预检期间实际摘录发生变化仍要重新确认。旧历史不补造执行时间或目标端终态。
 
@@ -129,6 +132,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 | 来源 | 类型 | 含义 |
 | --- | --- | --- |
+| Runner 同步 | `runner_waiting`、`runner_found`、`runner_reconnected`、`runner_gap` | 节点容量等待、找回已有登记、跟随原执行、超过远端保留窗口的具体区间。上游活动另带 `remoteSeq`，`seq` 仍由本机分配 |
 | 本机任务事务 | `run_started`、`input_permitted` | 已领取、已通过最后一次授权和目标检查 |
 | Harness | `session_started`、`turn_started`、`step_started`、`step_completed`、`turn_completed` | 已观察的会话、轮次与步骤边界。缺少数据时省略 |
 | Harness | `message_delta`、`message_completed`、`agent_completed` | 一段生成状态、收到消息、已有答案但尚未完成进程结算。活动不保存消息正文 |
@@ -138,7 +142,7 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 | 本机任务事务 | `run_completed`、`run_unverified`、`run_verified` | 有结算依据的终态或退回确认、未确认停止、用户已核实。人工核实不改变原始断开时间 |
 
 - 按 LF 字节分帧，完整行才严格解码 UTF-8，接受 CRLF 和末行无换行。每行至多 1 MiB，超长时丢至下个换行并给出受限提示。单次至多 256 MiB、50 万行，超过即停止本机进程或连接。缺少可靠答案、未完成或损坏尾部不可成功。保留最多 8,192 个近期事件标识及 4,096 个工具标识，指纹、命令、搜索词、工具结果和推理不进入活动库。
-- `message_delta` 每段只记录一次生成状态。每次执行内存缓冲最多 256 条，约 200 ms 合并写入一次。写锁繁忙时延后，缓冲过载时淘汰较早活动并提示。尾批与终态同事务提交。事件顺序反映本机观察次序，不能还原未上报的时刻或完整日志。
+- `message_delta` 每段只记录一次生成状态。直连执行内存缓冲最多 256 条，约 200 ms 合并写入一次。写锁繁忙时延后，缓冲过载时淘汰较早活动并提示。尾批与终态同事务提交。事件顺序反映本机观察次序，不能还原未上报的时刻或完整日志。
 - 每次最多保留 512 条，按序清理前缀。普通已结束尝试只留最近 200 次，daemon 每分钟至多清理 8 次超过 30 天的记录。运行中、待核实的尝试单独保留。清理不影响 `jobs`、`execution_records`、`job_dispatch`、通知、记忆或反馈。
 - `executionEvents` 接收 `{id,runId?,after?,before?,limit?}`。不带游标时取末页，`after` 向后、`before` 向前，均排除游标，单页默认 50、上限 100，按序号升序返回。用 `firstSeq`、`lastSeq`、`nextSeq`、`hasEarlier`、`hasMore` 和 `truncated` 判断保留窗口与翻页。`status` 属于任务，`runStatus` 属于尝试。`issueSeq` 优先指向保留范围内最近的工具异常、协议错误或待核实记录。读取历史不触发状态迁移或调度。
 - 详情先取最近 40 条，打开时按增量刷新。跟随最新时保留约 100 条，主动回看至多保留 512 条。行按执行序号复用，折叠、向上滚动、前翻、跨页定位异常与快速抵达终态均需回归。桌宠只接收聚合计数和经过选择的短句。
@@ -158,11 +162,35 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 时间戳使用 Unix 毫秒，`timeoutSeconds` 使用秒。配置不可读时 `monitor` 仍可查队列，返回 `blocked: true`、`limit: null`。仍可在本机查看详情、取消或核实。单项详情含任务正文和结果，本地 CLI 的 `job` 还保留兼容字段 `plan`，可能含路径和自定义参数。对外分享前请检查内容。工作台不会把这些字段透传给桌宠。
 
+## Remote Runner 验证
+
+部署、限制和恢复见[操作说明](runner.md)。进程边界与两端提交顺序见[架构](architecture.md#remote-runner-的两端事务)。本机和节点最低 Node.js 24。以下命令从源码根目录执行。
+
+```sh
+npm run test:runner
+node --test test/runner-service.test.mjs
+node --test test/runner.test.mjs
+node --test test/runner-recovery.test.mjs
+npm run test:ui -- --runner
+```
+
+| 覆盖面 | 如何验证 |
+| --- | --- |
+| 服务和监督进程 | 使用临时目录、私有 Unix 套接字和模拟程序。覆盖空策略、参数漂移、容量竞争、重复请求、截断或多余帧、指纹冲突、登记后崩溃、强杀监督进程、超时和后台子进程。持有数据库写锁时插入取消或替换程序，在容器就绪前模拟同 ID 重启，检查正文发送、启动次数和停止证据 |
+| 两端存储 | 以 `VACUUM INTO` 分别保留已排队和已领取但还没放行的快照。验证登记找回及与取消同时发生的情况。已领取快照即使没有原资料库，也只能发送 `lookup` 查原登记。校验错误不得连接，查无记录不得释放。注入登记簿回退、结果不一致、丢行、单库缺失、游标变化、写事务失败和保留窗口过期。断言不重复启动、不越过缺口确认 |
+| CLI 与后台 | 临时 PATH 中的桥严格匹配固定命令。使用真实进程分别强制结束本机后台和节点监听服务，再按不同顺序重启。核对未决锁、独立工作、离线取消、回执、候选和通知。损坏配置后重启仍能取回原结果，修复前没有新派发 |
+| 真实 CLI | 2026-12-22 在 macOS 与 Node 24.21.0 上，用 `test:agents` 的临时 HOME、固定回环模型和网络隔离，验证 Codex 0.179.0、Claude 2.1.282、Pi 0.87.0、DSH 0.2.1-rc.3 的 Runner 版本探测、帮助参数、结构化事件、回答及进程组退出。DSH 必须查 `--profile headless --help`。ZCode 仅测直连，未测 Qoder 实例 |
+| 私有 SSH 和真实容器 | `test:ssh` 使用临时 ssh2 端、生成的测试密钥、真实 OpenSSH 和模拟 CLI。它还会还原领取时的快照并强制终止监听，验证离线占用、重启后只读找回、逐页接收和最终确认。`test:docker` 仅使用已有 Alpine 的 BusyBox，验证固定完整 ID 与非零 UID、组内取消及遗留子进程，包括进程名含换行的情况。加 `--ssh` 联合验证两层。没有使用外部主机、真实登录或付费模型 |
+| 工作台 | 在临时正式模式实例操作表单、检查连接和预览。主动丢弃登记回执并断开查询，看到待核实后请求取消。恢复查询，分别观察节点回执与停止证据。测试程序只使用本地桥 |
+
+协议修改要同时更新客户端、服务、监督进程与负面测试。禁止从 Agent 字段推断进程状态。SSH 客户端收到的每一帧都要校验大小、字段和身份。滚动升级前核实未决执行，当前协议 v1 不协商降级。`status`、`verify` 仅供节点本地管理员使用，远端接口只支持探测、登记与放行、只读找回登记、查询和请求取消。
+
 ## 复现测试
 
 ```sh
 npm run test:syntax
 npm test
+npm run test:runner
 npm run test:dsh
 npm run test:ui
 npm run test:agents
@@ -175,7 +203,7 @@ npm run test:release
 - `node --test test/{protocol,activity,transport}.test.mjs` 验证四套结构化协议、恶意和损坏帧、2 MB 以上的真实子进程输出、CLI 跟随、跨客户端读取、v3 迁移、写锁与清理。收到完整答案但缺少远端退出回报时，仍须保留共享资源且不得提取记忆。
 - `node --test test/{dispatch,jobs,store,targets,transport}.test.mjs` 回归 0.5.0 的执行保护。可控执行器覆盖取消、超时、截断输入、断线、重启和迟到结果。真实临时 SQLite 覆盖 v2 迁移、回滚、并发打开与领取。临时 SSH 和 Docker 程序覆盖四种组合。独立后台测试在本机或模拟容器收到输入后强制退出并重启，验证共享目录继续等待、无关任务可运行。
 - `test:dsh` 用本机终端 dsh 临时 profile 离线安装并加载插件。`test:desktop` 用 Desktop 自带的 CLI 与临时 profile，检查正式 tgz 的命令、工具、图标、会话事件与 `/spm open`。不调用真实模型。
-- `test:ui` 在 macOS 依次打开四个临时实例。第一个实例使用仅含测试程序的 PATH，走正式模式的气泡生成、超时和异常回退。三个演示实例覆盖首次使用、SSH + Docker 配置、预览、跨挂载等待、核实后恢复、监控与改派、长时间线增量更新、向前翻页时保持阅读位置、跨页异常定位、结果纯文本渲染、语义授权与推荐、待确认任务、气泡生成和点击跳转。实际点击 WKWebView 页面，检查最小窗口和两种桌宠尺寸，保存 `.build/screens` 截图。测试结束会关闭窗口。
+- `test:ui` 在 macOS 依次打开五个临时实例。首个实例验证 Runner。第二个实例使用仅含测试程序的 PATH，走正式模式的气泡生成、超时和异常回退。三个演示实例覆盖首次使用、SSH + Docker 配置、预览、跨挂载等待、核实后恢复、监控与改派、长时间线增量更新、向前翻页时保持阅读位置、跨页异常定位、结果纯文本渲染、语义授权与推荐、待确认任务、气泡生成和点击跳转。实际点击 WKWebView 页面，检查最小窗口和两种桌宠尺寸，保存 `.build/screens` 截图。测试结束会关闭窗口。
 - `test:agents` 使用本机 CLI、临时 HOME、假登录信息和只允许本机回环端口的固定响应服务器。检查普通任务、工具、规划、语义路由和气泡生成。工具用例可单独运行。未安装的 CLI 会标注跳过。Qoder 另用 `npm run test:qoder -- /path/to/qoder` 在禁网环境核对参数，预期止于登录。
   - `node scripts/smoke-agents.mjs --tools` 检查读取。Claude Code、Pi、DSH 均能读回随机标记。Codex 的命令在外层网络隔离下遇到嵌套沙箱错误 71，验证了真实失败关联。成功命令与补丁仍用协议夹具验证。
   - `node scripts/smoke-agents.mjs --mcp` 在临时配置中登记本机 [Codex MCP](https://developers.openai.com/codex/mcp/) 测试服务。该服务只提供一个[只读工具](https://modelcontextprotocol.io/specification/latest/server/tools)，不能指定路径。Codex 成功读回标记，开始与结束正确配对。活动不含原始工具名及文件正文。

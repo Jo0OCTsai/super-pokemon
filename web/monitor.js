@@ -22,10 +22,58 @@ function refreshClocks() {
 }
 document.addEventListener('visibilitychange',refreshClocks)
 
+// Heartbeats and cursor advances must not scroll or replace an open sheet.
+function stableMonitorRow({activity,runner,...row}) {
+  if (!runner) return row
+  const {confirmed,high,cursor,acked,...stable}=runner
+  return {...row,runner:stable}
+}
+function runnerLink(r) {
+  return ({waiting:'等待调度',pending:'正在连接',online:'已连接',lost:'连接中断',unknown:'等待核实',
+    closed:'已收到停止证据',verified:'本机已核实'})[r.link]||'未确认'
+}
+function runnerPhase(r) {
+  return ({pending:'等待登记回执',registered:'已登记',starting:'启动检查中',running:'正在执行',
+    stopped:'目标已停止',unknown:'进程组状态未知',stale:'监督进程无响应',verified:'节点侧已核实'})[r.phase]||'等待检查'
+}
+function updateRunnerTimes() {
+  for (const {runner:r,id} of [...state.monitor.running,...state.monitor.unverified,...state.monitor.recent]) {
+    if (!r?.phase) continue
+    for(const el of $$('[data-runner-time="'+id+'"]')) el.textContent=traceTime(r.confirmed)
+    const pos=$('[data-runner-cursor="'+id+'"]')
+    if(pos) pos.textContent=cursorText(r)
+  }
+}
+const cursorText = r => '本机已保存 '+r.cursor+' / '+r.high+' · 节点已确认 '+r.acked+(r.gaps?' · 窗口外缺少 '+r.gaps+' 条':'')
+function runnerPanel(item) {
+  const r=item.runner
+  if(!r) return ''
+  const proof=r.proof
+  const stopped=proof?.kind==='not_started'?'目标未启动':proof?
+    (proof.containerId?'容器内':'')+'进程组已停止 · '+(proof.signal||'退出码 '+proof.exitCode):''
+  const open=$('#runnerTrace')?.open && currentSheet?.id===item.id
+  const row=(name,value)=>`<span>${name}</span><div>${esc(value)}</div>`
+  const last=r.check?.report
+  const facts=r.phase && r.capabilities?`
+      ${row('节点能力',runnerCapabilities(r))}${row('Agent',agentLabel(item.agent)+' '+r.version+' · '+modes[r.mode]+' · UID '+r.uid)}
+      ${row('并发名额','上次检查时占用 '+r.used+' / '+r.limit)}
+      ${row('执行状态',runnerPhase(r))}<span>远端序号</span><div data-runner-cursor="${item.id}">${cursorText(r)}</div>
+      ${item.stop||r.cancelAck?row('取消回执',r.cancelAck?'节点已接收 · '+traceTime(r.cancelAck):proof?'未收到，已按实际终态结算':'尚未收到'):''}
+      ${proof?row('停止证据',stopped+' · '+traceTime(proof.at)):''}`:
+    row('指定 Agent',agentLabel(item.agent)+' '+(r.version||item.destination?.agentVersion||''))+row('上次能力',last?runnerCapabilities(last):'尚未确认')+
+    (last?row('节点名额','上次检查时占用 '+last.used+' / '+last.limit):'')
+  return `<details id="runnerTrace" ${open?'open':''}>
+    <summary>Runner · ${esc(r.node)} · ${runnerLink(r)}<small>最后确认 <span data-runner-time="${item.id}">${traceTime(r.confirmed)}</span></small></summary>
+    <div class="trace-grid selectable">
+      ${row('实例',r.instance)}${row('执行 ID',r.runId||'未记录')}${facts}
+      ${r.reason?row(r.link==='closed'?'确认提示':'核实原因',r.reason):''}
+    </div></details>`
+}
 function loadChanged(before,kind,id) {
   const live=s=>{
-    const row=s && [...s.monitor.running,...s.monitor.queued,...s.monitor.unverified].find(r=>r.kind===kind && r.id===id)
-    return row && {...row,activity:undefined}
+    const row=s && [...s.monitor.running,...s.monitor.queued,...s.monitor.unverified,
+      ...s.monitor.recent.filter(r=>r.runner)].find(r=>r.kind===kind && r.id===id)
+    return row && stableMonitorRow(row)
   }
   return JSON.stringify(live(before))!==JSON.stringify(live(state))
 }
@@ -49,13 +97,14 @@ function monitorRow(r) {
   const why=r.reasons?.map(x=>x.text).join(' · ')
   const time=queued?duration(r.queued):active?duration(r.started):held?duration(r.disconnected):r.started?duration(r.started,r.finished):'—'
   const detail=queued?'已等待':held?'待核实时长':active?(r.timeoutSeconds?'上限 '+elapsed(r.timeoutSeconds*1000):'已运行'):formatTime(r.finished)
-  const extra=held?connectionText(r.connection)+' · '+(target?.resource?'保护共享资源 '+target.resource:'保护工作目录'):
+  const extra=held?(r.runner?.reason || connectionText(r.connection))+' · '+(target?.resource?'保护共享资源 '+target.resource:'保护工作目录'):
     r.verified?'已核实停止 · '+formatTime(r.verified)+' 解除占用':
     why || (r.status==='failed' || r.status==='interrupted' ? r.error : '')
   return `<button type="button" class="row run-row" data-action="${r.kind}/${r.id}">
     ${round(ic,queued?'warm':tone)}
     <span class="grow"><span class="title ell" title="${esc(r.title)}">${esc(r.title)}</span>
       <span class="meta ell" title="${esc(destination)}">${ref}　·　${esc(destination)}</span>
+      ${r.runner?.runId?`<span class="meta ell runner-line">Runner · ${esc(r.runner.node)} · ${runnerLink(r.runner)} · 最后确认 <span data-runner-time="${r.id}">${traceTime(r.runner.confirmed)}</span></span>`:''}
       ${active&&!plan?`<span id="current-${r.id}" class="run-live" data-seq="${r.activity?.seq}">${liveActivity(r)}</span>`:''}
       ${extra?`<span class="run-reason ${queued||held?'caution':r.verified?'':'error-text'}">${esc(extra)}</span>`:''}</span>
     ${chip(label,'status '+(queued?'warm':tone))}
@@ -151,7 +200,7 @@ function connectionText(status) {
 function dispatchTrace(item) {
   const d=item.dispatch
   if(!d) return ''
-  const basis={target_exit:'目标已返回退出状态',local_exit:'本机执行已结束',verified:'本机用户确认已停止',not_sent:'任务未发出'}
+  const basis={runner_exit:'Runner 已确认目标停止',target_exit:'目标已返回退出状态',local_exit:'本机执行已结束',verified:'本机用户确认已停止',not_sent:'任务未发出'}
   const outcome={unknown:d.disconnected?'无法确认是否停止':'等待执行结果',not_sent:'未派发',stopped:'已核实停止',
     succeeded:'已完成',failed:'执行失败',interrupted:'已中断',cancelled:'已取消'}
   const row=(key,value)=>`<span>${key}</span><div>${esc(value)}</div>`
@@ -183,14 +232,15 @@ function executionInfo(item,kind,expanded=false,process='') {
     </div>`:''
   const blockers=(e.reasons||[]).map(r=>r.job?action('job/'+r.job,esc(r.text),'link','go'):
     r.plan?action('plan/'+r.plan,esc(r.text),'link','go'):esc(r.text))
-  const note=held?notice(connectionText(item.dispatch?.connection)+'，无法确认目标是否停止。相关资源仍被占用，核实前不能重试。','shield','warm'):
+  const note=held?notice((item.runner||item.destination?.runner?esc(item.runner?.reason||item.error)+'。':
+    connectionText(item.dispatch?.connection)+'，无法确认目标是否停止。')+'相关资源仍被占用，核实前不能重试。','shield','warm'):
     queued?notice(blockers.join('<br>')||'等待后台调度','wait','warm'):
     running && !item.stop && !plan?`<div class="between work-continues"><span class="group">${icon('busy',15)}关闭窗口后，任务仍会继续</span><span>${info}</span></div>`:
     running?notice(item.stop?'正在请求取消，请核对目标环境的实际变更。':'正在生成分工建议，完成后会通知你。','busy'):''
   const trace=`<details id="trace" ${expanded?'open':''}>
     <summary>${plan?'规划记录':'分发记录'}　<span>${esc(label)}</span>${info && (!running || plan || item.stop)?'　·　'+info:''}</summary>
     ${plan?'':routeTrace(item)}${timing||hint('未记录执行时间。')}${dispatchTrace(item)}${prior}</details>`
-  return note+process+trace
+  return note+runnerPanel(item)+process+trace
 }
 function hintText(label,html) {
   return '<small>'+label+' '+html+'</small>'

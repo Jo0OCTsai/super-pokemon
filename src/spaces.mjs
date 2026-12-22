@@ -55,13 +55,14 @@ export function saveSpace(store, input, edit = false) {
   const before = store.space(id)
   check(edit ? before : !before, edit ? '未找到工作区' : '工作区 ID 已存在')
   const place = destination(input, before)
-  const { kind, ssh, container, containerId, resource, root:path } = place
+  const { kind, ssh, container, containerId, resource, root:path, runner = '', runnerId = '', agentVersion = '' } = place
   const scan = kind === 'local' ? (before || input.policy === 'vault' ?
     { root:folder(path), label:line(basename(path),60), refs:[] } : inspectLocal(path)) : null
   const root = scan && !before ? realpathSync.native(scan.root) : scan?.root ?? path
   if (root !== path) destination({ root })
   if (before) check(before.root === root && before.ssh === ssh && before.container === container &&
-    (!before.containerId || before.containerId === containerId), '目标变更请新建工作区，避免把旧记忆交给新目标')
+    (!before.containerId || before.containerId === containerId) &&
+    (!before.runner || (before.runner === runner && before.runnerId === runnerId)), '目标变更请新建工作区，避免把旧记忆交给新目标')
 
   const label = line(input.label ?? before?.label, 64) || scan?.label || id
   const policy = input.policy ?? before?.policy ?? scan?.policy ?? 'hybrid'
@@ -98,13 +99,19 @@ export function saveSpace(store, input, edit = false) {
       check(!store.one("SELECT id FROM jobs WHERE space=? AND status='queued'", id),
         '该工作区有排队中的任务，请稍后编辑')
     }
-    store.run('INSERT INTO spaces(id,label,root,ssh,container,containerId,resource,agent,policy,mode,personal,summary,refs,keywords,touched,output) ' +
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)' + (edit ? ' ON CONFLICT(id) DO UPDATE SET label=excluded.label,output=excluded.output,' +
+    store.run('INSERT INTO spaces(id,label,root,ssh,container,containerId,resource,agent,policy,mode,personal,summary,refs,keywords,touched,output,runner,runnerId,agentVersion) ' +
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)' + (edit ? ' ON CONFLICT(id) DO UPDATE SET label=excluded.label,output=excluded.output,' +
+      'runner=excluded.runner,runnerId=excluded.runnerId,agentVersion=excluded.agentVersion,' +
       'agent=excluded.agent, policy=excluded.policy, mode=excluded.mode, personal=excluded.personal,' +
       'containerId=excluded.containerId,resource=excluded.resource,' +
       'summary=excluded.summary,refs=excluded.refs,keywords=excluded.keywords,touched=excluded.touched' : ''),
       id, label, root, ssh, container, containerId, resource, agent, policy, mode, Number(personal), summary,
-      JSON.stringify(refs), keywords, now(), output)
+      JSON.stringify(refs), keywords, now(), output, runner, runnerId, agentVersion)
+    // Renaming a workspace or editing its notes must not silently forget
+    // which physical directory and executable the user last checked.
+    if (edit && (before.agent!==agent || before.agentVersion!==agentVersion || before.mode!==mode ||
+        before.output!==output || before.runner!==runner || before.containerId!==containerId))
+      store.run('DELETE FROM runner_checks WHERE space=?',id)
     store.markDirty(id)
     return store.space(id)
   })

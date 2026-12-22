@@ -4,7 +4,7 @@ import { check, now } from './common.mjs'
 
 export const activityLimits = Object.freeze({ retained:512, closed:200, days:30, batch:256, interval:200, page:100 })
 const runFields = 'run_id AS runId, job AS jobId, agent, protocol, started, finished, status, seq, simulated'
-const eventFields = 'seq, timestamp, type, status, summary, tool_call_id AS toolCallId, duration_ms AS durationMs, metadata'
+const eventFields = 'seq, timestamp, type, status, summary, tool_call_id AS toolCallId, duration_ms AS durationMs, metadata, remote_seq AS remoteSeq'
 
 // Sequence numbers are allocated by the control plane, in the same transaction
 // as the rows they describe. A retried write cannot create a second delivery.
@@ -13,32 +13,69 @@ function append(store,runId,rows,verified = false) {
   const run = store.one('UPDATE execution_runs SET seq=seq+? WHERE run_id=? AND '+
     (verified ? "status='unverified'" : 'finished IS NULL')+' RETURNING seq',rows.length,runId)
   if (!run) return // No writes from an obsolete worker after recovery.
-  const insert = store.db.prepare('INSERT INTO execution_events(run_id,seq,timestamp,type,status,summary,tool_call_id,duration_ms,metadata) VALUES(?,?,?,?,?,?,?,?,?)')
+  const insert = store.db.prepare('INSERT INTO execution_events(run_id,seq,timestamp,type,status,summary,tool_call_id,duration_ms,metadata,remote_seq) VALUES(?,?,?,?,?,?,?,?,?,?)')
   let seq = run.seq - rows.length
   for (const row of rows) {
     insert.run(runId,++seq,row.timestamp,row.type,row.status,row.summary,row.toolCallId ?? null,
-      row.durationMs ?? null,row.metadata ? JSON.stringify(row.metadata) : null)
+      row.durationMs ?? null,row.metadata ? JSON.stringify(row.metadata) : null,row.remoteSeq ?? null)
   }
   if (seq > activityLimits.retained) {
     store.run('DELETE FROM execution_events WHERE run_id=? AND seq<=?',runId,seq-activityLimits.retained)
   }
 }
 
-export function startRun(store,job,protocol,started) {
-  const runId = randomUUID()
+export function startRun(store,job,protocol,started,reserved) {
+  const runId = reserved || randomUUID()
+  if (reserved && store.run("UPDATE execution_runs SET status='running' WHERE job=? AND run_id=? AND status='queued' AND finished IS NULL",
+    job.id,runId).changes) return runId
   store.run("INSERT INTO execution_runs(run_id,job,agent,protocol,started,status,simulated) VALUES(?,?,?,?,?,'running',?)",
     runId,job.id,job.agent,protocol,started,Number(!!store.demo))
   append(store,runId,[{timestamp:started,type:'run_started',status:'running',summary:'领取任务，开始检查执行环境'}])
   return runId
 }
 
+// Only the authenticated Runner consumer calls this, inside its cursor
+// transaction. Project observations again at the local trust boundary.
+export function appendRemote(store,runId,events,gap) {
+  const rows = []
+  if (gap) rows.push({timestamp:now(),type:'runner_gap',status:'warning',
+    summary:'Runner 活动已超出保留窗口，缺少远端 #'+gap.from+' 至 #'+gap.to})
+  for (const {seq,event} of events) {
+    const safe = agentActivity(event) ?? {type:'warning',status:'warning',summary:'已跳过不支持的 Runner 活动'}
+    rows.push({...safe,timestamp:now(),remoteSeq:seq})
+  }
+  append(store,runId,rows)
+}
+
+// A restored cursor alone is insufficient if its local event transaction
+// is missing. Only a bounded prefix or a whole closed attempt may be pruned.
+export function remoteActivityIntact(store,row) {
+  const run = store.one('SELECT seq FROM execution_runs WHERE job=? AND run_id=?',row.job,row.run_id)
+  if (!run) return !!row.proof
+  const {n,lo,hi,remote,first,last} = store.one(`SELECT count(*) n,min(seq) lo,max(seq) hi,
+    count(remote_seq) remote,min(remote_seq) first,max(remote_seq) last FROM execution_events WHERE run_id=?`,row.run_id)
+  if (n!==Math.min(run.seq,activityLimits.retained) || hi!==run.seq || lo!==hi-n+1) return false
+  if (remote>row.cursor-row.gaps || last>row.cursor || (lo===1 && remote!==row.cursor-row.gaps)) return false
+  return !remote || (first>=1 && (row.gaps>0 || (last===row.cursor && last-first+1===remote)))
+}
+
+export function runnerTransition(store,jobId,status,summary) {
+  const runId = currentRun(store,jobId)
+  if (!runId) return
+  if (store.run('UPDATE execution_runs SET status=? WHERE run_id=? AND status<>?',status,runId,status).changes) {
+    append(store,runId,[{timestamp:now(),type:status==='unverified'?'run_unverified':
+      status==='queued'?'runner_waiting':'runner_reconnected',status,summary}])
+  }
+}
+
 export function currentRun(store,jobId) {
   return store.one('SELECT run_id AS runId FROM execution_runs WHERE job=? AND finished IS NULL',jobId)?.runId
 }
 
-export function recordDispatch(store,jobId,timestamp) {
+export function recordDispatch(store,jobId,timestamp,existing=false) {
   const runId = currentRun(store,jobId)
-  if (runId) append(store,runId,[{timestamp,type:'input_permitted',status:'info',summary:'目标复核通过，放行任务输入'}])
+  if (runId) append(store,runId,[{timestamp,status:'info',type:existing?'runner_found':'input_permitted',
+    summary:existing?'已找回 Runner 原执行，仅查询进度':'目标复核通过，放行任务输入'}])
 }
 
 export function finishRun(store,jobId,status,timestamp,issue) {
@@ -58,7 +95,7 @@ export function verifyRun(store,jobId,status,timestamp) {
   const runId = store.one("SELECT run_id AS runId FROM execution_runs WHERE job=? AND status='unverified'",jobId)?.runId
   if (!runId) return
   append(store,runId,[{timestamp,type:'run_verified',status,summary:'本机用户已核实停止，解除占用'}],true)
-  store.run('UPDATE execution_runs SET status=? WHERE run_id=?',status,runId)
+  store.run('UPDATE execution_runs SET status=?,finished=coalesce(finished,?) WHERE run_id=?',status,timestamp,runId)
   trimClosed(store)
 }
 
@@ -133,6 +170,7 @@ export function pruneActivities(store,time = now()) {
 }
 
 function eventOf(row,run) {
+  if (row.remoteSeq==null) delete row.remoteSeq
   return {id:run.runId+':'+row.seq,jobId:run.jobId,runId:run.runId,agent:run.agent,...row,
     metadata:row.metadata ? JSON.parse(row.metadata) : null}
 }
@@ -176,7 +214,9 @@ export function executionEvents(store,{id,runId,after,before,limit = 50}) {
       (after != null ? '> ? ORDER BY seq' : '< ? ORDER BY seq DESC')+' LIMIT ?',run.runId,after ?? before ?? run.seq+1,limit)
     if (after == null) rows.reverse()
     const nextSeq = rows.at(-1)?.seq ?? after ?? 0
+    const runner = store.one('SELECT node,instance,phase,link,confirmed,reason,cursor,high,acked,gaps FROM runner_runs WHERE run_id=?',run.runId)
     return {jobId:id,status,runId:run.runId,agent:run.agent,protocol:run.protocol,simulated:!!run.simulated,
+      ...(runner ? {runner} : {}),
       runStatus:run.status,firstSeq,lastSeq:run.seq,issueSeq,nextSeq,truncated:firstSeq>1,hasEarlier:rows[0]?.seq>firstSeq,
       hasMore:nextSeq<run.seq,events:rows.map(row=>eventOf(row,run))}
   })

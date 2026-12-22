@@ -60,6 +60,11 @@ function run(dir, bin, args) {
   if (args[0] === 'container') {
     assert.deepEqual(args.slice(0,3),['container','inspect','--format'])
     record({ args, inputBytes:readFileSync(0).length })
+    if (config.runner) {
+      assert.match(args[3],/State.StartedAt/)
+      const started=existsSync(join(dir,'restarted'))?'new':'original'
+      return console.log(id+' '+running+' '+started+' false "" '+JSON.stringify(config.mounts || []))
+    }
     return console.log(id+' '+running)
   }
   record({ args })
@@ -72,6 +77,24 @@ function run(dir, bin, args) {
   assert.equal(env.SUPER_POKEMON_WORKER,'1')
   assert.equal(args.shift(),id)
   assert.equal(args.shift(),'sh')
+  if (config.runner) {
+    assert.equal(args[0],'-c')
+    if (args.at(-1)==='--version') return console.log(process.versions.node)
+    if (args[1].includes('command -v setsid')) return console.log('1001\n1:2\n3:4:5:6\n/bin/mock')
+    assert.match(args[1],/setsid "\$@"/)
+    // Simulate a Docker restart between the version check and exec. The
+    // next group belongs to the same container ID but to a different boot.
+    writeFileSync(join(dir,'restarted'),'')
+    const gate=args[3]
+    process.stderr.write('\n'+gate+':ready:123:456\n')
+    const received=readFileSync(0).length
+    record({received})
+    if (received) {
+      process.stdout.write('unexpected')
+      process.stderr.write('\n'+gate+':exit:0\n')
+    }
+    return
+  }
   if (delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delay)
   if (drop) {
     const gate = args[3]

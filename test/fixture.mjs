@@ -1,10 +1,20 @@
-import { mkdtempSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, realpathSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Store } from '../src/store.mjs'
 import { saveSpace } from '../src/spaces.mjs'
 import { proposeNote, reviewNote } from '../src/memory.mjs'
+
+// searchPath() puts the directory of Node before PATH. A system Node may
+// share /usr/bin with ssh, so keep the fixture commands first in that case.
+export function fixtureClient(root,commands) {
+  for (const name of commands) accessSync(join(root,name),constants.X_OK)
+  if (!commands.some(name=>existsSync(join(dirname(process.execPath),name)))) return process.execPath
+  const binary = join(root,'fixture-node')
+  copyFileSync(process.execPath,binary,constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
+  return binary
+}
 
 export function fixture(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-unit-')))
@@ -34,4 +44,21 @@ export async function until(test,timeout=4500) {
     await delay(25)
   }
   throw new Error('条件等待超时 '+String(test).slice(0,140))
+}
+
+// Downgrade only fixtures without Runner data, for the v2, v3 and v4 migrations.
+export function asV4(store) {
+  store.db.exec(`
+    DROP TRIGGER require_runner_plan;
+    DROP TRIGGER require_dispatch_release;
+    DROP TABLE runner_checks;
+    DROP TABLE runner_keys;
+    DROP TABLE runner_runs;
+    DROP INDEX remote_events;
+    ALTER TABLE execution_events DROP COLUMN remote_seq;
+    ALTER TABLE spaces DROP COLUMN runner;
+    ALTER TABLE spaces DROP COLUMN runnerId;
+    ALTER TABLE spaces DROP COLUMN agentVersion;
+    PRAGMA user_version=4;
+  `)
 }

@@ -1,10 +1,12 @@
-import { foldedPath, registeredRoot } from './common.mjs'
+import { foldedPath, registeredRoot, now } from './common.mjs'
 import { approvedDestination, destination } from './targets.mjs'
+import { publicReport } from './runner-contract.mjs'
 
 const nested = (a,b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
 
 function sameDirectoryTree(a, b) {
-  const sameEnvironment = a.ssh === b.ssh && (a.container === b.container ||
+  const sameNode = a.ssh === b.ssh || (a.runnerId && a.runnerId===b.runnerId) || a.nodes?.has(b.ssh)
+  const sameEnvironment = sameNode && (a.container === b.container ||
     a.aliases?.has(b.container) ||
     (a.containerId && (a.containerId === b.containerId || a.containerId === b.container)) ||
     (b.containerId && b.containerId === a.container))
@@ -35,20 +37,31 @@ function link(groups, left, right) {
 
 // Nested, explicitly mapped mounts can expose the same files through two
 // otherwise unrelated aliases. An unmapped common parent is not a link.
-function resourceGroups(mapped) {
+export function mappedResources(mapped,sameTree=sameDirectoryTree) {
   const groups = new Map()
   for (let i=0; i<mapped.length; i++) {
     for (let j=0; j<i; j++) {
       const a = mapped[i], b = mapped[j]
-      if (a.resource !== b.resource && sameDirectoryTree(a,b)) link(groups, a.resource, b.resource)
+      if (a.resource !== b.resource && sameTree(a,b)) link(groups, a.resource, b.resource)
     }
   }
-  return groups
+  return (space,previous=[])=>{
+    const resources = new Set()
+    function include(name) {
+      if (!name || resources.has(name)) return
+      resources.add(name)
+      for (const other of groups.get(name) || []) resources.add(other)
+    }
+    include(space.resource)
+    for (const name of previous) include(name)
+    for (const m of mapped) if (sameTree(m,space)) include(m.resource)
+    return resources
+  }
 }
 
 // Without subpath translation across mounts lock the whole resource.
 export function resourceIndex(store, candidate) {
-  const spaces = store.many('SELECT id,ssh,container,containerId,root,resource FROM spaces')
+  const spaces = store.many('SELECT id,ssh,container,containerId,root,resource,runner,runnerId,agentVersion,mode FROM spaces')
   const busy = store.many(`SELECT j.id,j.space,j.status,j.plan,d.container_id AS actual
     FROM jobs j LEFT JOIN job_dispatch d ON d.job=j.id
     WHERE j.status IN ('running','unverified') ORDER BY j.id`)
@@ -60,27 +73,23 @@ export function resourceIndex(store, candidate) {
       original.set(job.id, place)
     }
   }
-  const nodes = new Map()
+  const nodes = new Map(), hosts = new Map()
   const locations = [...spaces, ...original.values()]
-  for (const s of candidate ? [...locations, candidate] : locations) {
+  const known = candidate ? [...locations,candidate] : locations
+  for (const s of known) if (s.runnerId) link(hosts,s.ssh,'runner:'+s.runnerId)
+  const nodeKey = s => hosts.get(s.ssh) ?? s.ssh
+  for (const s of known) {
     if (!s.containerId) continue
-    if (!nodes.has(s.ssh)) nodes.set(s.ssh, new Map())
-    link(nodes.get(s.ssh), s.container, s.containerId)
+    const key = nodeKey(s)
+    if (!nodes.has(key)) nodes.set(key, new Map())
+    link(nodes.get(key), s.container, s.containerId)
   }
-  const aliases = s => nodes.get(s.ssh)?.get(s.container)
-  const mapped = locations.filter(s=>s.resource).map(s=>({ ...s, aliases:aliases(s) }))
-  const groups = resourceGroups(mapped)
+  const aliases = s => ({nodes:hosts.get(s.ssh),aliases:nodes.get(nodeKey(s))?.get(s.container)})
+  const mapped = locations.filter(s=>s.resource).map(s=>({ ...s, ...aliases(s) }))
+  const resources = mappedResources(mapped)
   const entries = new Map()
   function describe(space) {
-    const resources = new Set()
-    function include(name) {
-      if (!name || resources.has(name)) return
-      resources.add(name)
-      for (const other of groups.get(name) || []) resources.add(other)
-    }
-    include(space.resource)
-    for (const m of mapped) if (sameDirectoryTree(m,space)) include(m.resource)
-    return { ...space, aliases:aliases(space), resources }
+    return { ...space, ...aliases(space), resources:resources(space) }
   }
   for (const s of spaces) entries.set(s.id, describe(s))
   const reservations = new Map()
@@ -88,7 +97,30 @@ export function resourceIndex(store, candidate) {
   // Retain the original reservation even if the registration has changed.
   const occupied = (space, job) => conflict(space, entries.get(job.space)) ||
     (reservations.has(job.id) && conflict(space,reservations.get(job.id)))
-  return { entries, describe, busy, occupied, reservations }
+  // Until the first handshake only prepare one admission on this node.
+  // The service enforces its limit independently across controllers.
+  const limits = new Map(), waits = new Map(), running = new Map()
+  if (spaces.some(s=>s.runnerId)) {
+    for (const row of store.many('SELECT space,instance,retry,status,report FROM runner_checks ORDER BY confirmed')) {
+      const place = entries.get(row.space)
+      if (!place?.runnerId || place.runnerId!==row.instance) continue
+      if (row.report) {
+        try { limits.set(row.instance,publicReport(row.report,place).limit) }
+        catch { continue } // Invalid observations never increase parallelism.
+      }
+      if (row.status==='capacity' && row.retry>now()) waits.set(row.space,row.retry)
+    }
+    for (const job of busy) {
+      const id = (reservations.get(job.id) ?? entries.get(job.space))?.runnerId
+      if (id && job.status==='running') running.set(id,(running.get(id) || 0)+1)
+    }
+  }
+  function runnerWait(space) {
+    const id = space.runnerId
+    if (id && (waits.has(space.id) || (running.get(id) || 0)>=(limits.get(id) ?? 1)))
+      return {code:'runner_capacity',text:'等待 Runner '+space.runner+' 的并发名额或工作目录'}
+  }
+  return { entries, describe, busy, occupied, reservations, runnerWait }
 }
 
 function conflict(a, b) {
@@ -110,9 +142,9 @@ export function blockingJob(store, space, { unverifiedOnly = false, except } = {
 
 // Queue order is established inside the claim transaction.
 export function nextAvailable(store) {
-  const { entries, busy, occupied } = resourceIndex(store)
+  const { entries, busy, occupied, runnerWait } = resourceIndex(store)
   const queued = store.many("SELECT id,space FROM jobs WHERE status='queued' ORDER BY updated,id")
-  return queued.find(job => !busy.some(b => occupied(entries.get(job.space), b)))
+  return queued.find(job => !runnerWait(entries.get(job.space)) && !busy.some(b => occupied(entries.get(job.space), b)))
 }
 
 // A directory may be blocked by several sibling jobs. Report every real
@@ -122,6 +154,8 @@ export function waitingReasons(item, load, index) {
   if (!load.online) reasons.push({ code:'offline', text:'后台离线，等待重新启动' })
   if (load.blocked) reasons.push({ code:'config', text:'配置异常，已停止分发' })
   if (load.paused) reasons.push({ code:'paused', text:'分发已暂停' })
+  const runner = item.kind==='job' && index.runnerWait(index.entries.get(item.space))
+  if (runner) reasons.push(runner)
   for (const active of [...load.running, ...load.unverified]) {
     if (active.kind !== item.kind) continue
     if (item.kind === 'plan') {

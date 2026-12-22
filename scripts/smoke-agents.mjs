@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { zstdDecompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +14,8 @@ import { advisorySpec, launchSpec, runProcess } from '../src/execution.mjs'
 import { plannerSpec,parseSteps } from '../src/plans.mjs'
 import { routingPrompt,parseRoute } from '../src/semantic.mjs'
 import { bubblePrompt,parseBubbleLines,previewBubbles } from '../src/bubbles.mjs'
+import { setupNode, startListener } from '../test/runner-fixture.mjs'
+import { until } from '../test/fixture.mjs'
 
 assert.equal(process.platform,'darwin','本机命令测试使用 macOS 的进程隔离')
 const temp=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-model-')))
@@ -121,6 +123,41 @@ const policy='(version 1) (allow default) (deny network-outbound (remote ip "*:*
 const write=(path,obj)=>writeFileSync(path,typeof obj==='string'?obj:JSON.stringify(obj),{mode:0o600})
 const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles','--tools','--mcp','--write'].includes(a))
 const selected=mcp?['codex']:writing?['claude','pi','dsh']:toolProbe?['codex','claude','pi','dsh']:['codex','claude','pi','dsh','zcode']
+
+// Exercise the actual version/help probes, fixed argv and detached agent
+// under the same loopback-only sandbox as the direct path. No SSH config.
+async function throughRunner(agent,env) {
+  const f=setupNode()
+  let listener
+  try {
+    const prefix=['/usr/bin/sandbox-exec','-p',policy]
+    const info=execFileSync(prefix[0],[...prefix.slice(1),which(agent),'--version'],
+      {cwd:f.base,env,encoding:'utf8',timeout:8000,stdio:['ignore','pipe','pipe']})
+    const [version]=info.match(/\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?/)
+    Object.assign(f.rule,{agent,version})
+    Object.assign(f.space,{agent,agentVersion:version})
+    f.write()
+    const nodeEnv={...env}
+    delete nodeEnv.SUPER_POKEMON_WORKER
+    listener=await startListener(f,nodeEnv,prefix)
+    seen.delete(agent)
+    const {frame:{runId,fingerprint,ticket}}=await f.rpc(f.space,f.start(input,randomUUID(),undefined,25),
+      {permit:()=>input,timeoutMs:20000})
+    const page=await until(async()=>{
+      const {frame}=await f.rpc(f.space,{op:'query',runId,fingerprint,ticket,after:0})
+      return frame.proof && frame
+    },30000)
+    assert.ok(seen.has(agent),'Runner 未调用回环服务')
+    assert.equal(page.proof.kind,'process_group')
+    assert.equal(page.proof.outcome,'succeeded')
+    assert.equal(page.answer,answer)
+    assert.equal(page.first,1)
+    assert.equal(page.events.at(-1)?.event.type,'agent_completed')
+    assert.doesNotMatch(JSON.stringify(page.events),/fixture-secret|SUPER_POKEMON_OK|super-pokemon-model-/)
+    console.log('✓ '+agent+' '+version+' · Runner 的版本、帮助、进程组、事件及回环回复验证成功')
+  } finally { await listener?.close(); f.close() }
+}
+
 try {
   if (toolProbe && !writing) writeFileSync(join(temp,example),sentinel,{mode:0o600})
   if (mcp) copyFileSync(new URL('../test/mcp-fixture.mjs',import.meta.url),join(temp,'read-tool.mjs'))
@@ -139,7 +176,7 @@ try {
       // Keep background Git refreshes offline even before the OS network
       // sandbox rejects a connection. Do not relax the process-group check.
       GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_ALLOW_PROTOCOL:'',GIT_TERMINAL_PROMPT:'0',
-      SUPER_POKEMON_TEST_KEY:'fixture-secret',
+      CODEX_TEST_KEY:'fixture-secret',PI_TEST_KEY:'fixture-secret',
       DSH_HOME:config,DSH_TELEMETRY_MODE:'DISABLED',DEEPSEEK_BASE_URL:url+'/dsh',DEEPSEEK_API_KEY:'fixture-secret',
       CODEX_HOME:config,PI_CODING_AGENT_DIR:config,PI_OFFLINE:'1',
       CLAUDE_CONFIG_DIR:config,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',
@@ -147,13 +184,13 @@ try {
     if(agent==='codex') write(join(config,'config.toml'),[
       'model = "gpt-5"','model_provider = "super-pokemon_test"','check_for_update_on_startup = false',
       '[model_providers.super-pokemon_test]','name = "SuperPokemon Fixture"','base_url = "'+url+'/codex/v1"',
-      'wire_api = "responses"','env_key = "SUPER_POKEMON_TEST_KEY"','supports_websockets = false','request_max_retries = 0','stream_max_retries = 0',
+      'wire_api = "responses"','env_key = "CODEX_TEST_KEY"','supports_websockets = false','request_max_retries = 0','stream_max_retries = 0',
       ...(mcp?['[mcp_servers.spm_read]','command = '+JSON.stringify(process.execPath),
         'args = '+JSON.stringify([join(temp,'read-tool.mjs')])]:[]),
     ].join('\n'))
     if(agent==='pi') {
       write(join(config,'settings.json'),{defaultProvider:'super-pokemon',defaultModel:'super-pokemon-test'})
-      write(join(config,'models.json'),{providers:{'super-pokemon':{baseUrl:url+'/pi/v1',api:'openai-completions',apiKey:'SUPER_POKEMON_TEST_KEY',models:[{id:'super-pokemon-test'}]}}})
+      write(join(config,'models.json'),{providers:{'super-pokemon':{baseUrl:url+'/pi/v1',api:'openai-completions',apiKey:'PI_TEST_KEY',models:[{id:'super-pokemon-test'}]}}})
     }
     if(agent==='zcode') {
       Object.assign(env,{USERPROFILE:home,ZCODE_DATA_BASE_DIR:config,ZCODE_STORAGE_DIR:join(home,'data'),
@@ -211,6 +248,7 @@ try {
       if (routing) assert.equal(parseRoute(result,catalog).reason,token)
       if (bubbles) assert.deepEqual(parseBubbleLines(result),lines)
       console.log('✓ '+agent+' 真实 CLI · '+(bubbles?'智能气泡生成与回复校验成功':routing?'语义分类与结构化回复验证成功':planning?'规划参数和结构化任务验证成功':spec.protocol==='text'?'批处理回复成功':'结构化活动、用量与最终回答校验成功'))
+      if (!planning && !routing && !bubbles && spec.protocol!=='text') await throughRunner(agent,env)
     } catch(error) {
       console.error('✗ '+agent+' · '+error.message+' · 任务到达 '+seen.has(agent)+'\n'+diag.replaceAll(temp,'<temp>'))
       process.exitCode=1

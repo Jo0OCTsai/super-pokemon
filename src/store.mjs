@@ -78,6 +78,43 @@ const activitySchema = `
   PRAGMA user_version=4;
 `
 
+// Keep the delivery receipt with the job even after the activity window
+// expires. A cursor and its projected events always commit together.
+const runnerSchema = `
+  ALTER TABLE spaces ADD COLUMN runner TEXT NOT NULL DEFAULT '';
+  ALTER TABLE spaces ADD COLUMN runnerId TEXT NOT NULL DEFAULT '';
+  ALTER TABLE spaces ADD COLUMN agentVersion TEXT NOT NULL DEFAULT '';
+  ALTER TABLE execution_events ADD COLUMN remote_seq INTEGER;
+  CREATE UNIQUE INDEX remote_events ON execution_events(run_id,remote_seq) WHERE remote_seq IS NOT NULL;
+  CREATE TABLE runner_checks (
+    space TEXT PRIMARY KEY REFERENCES spaces(id), instance TEXT NOT NULL, checked INTEGER NOT NULL,
+    status TEXT NOT NULL, detail TEXT NOT NULL, report TEXT, retry INTEGER, confirmed INTEGER
+  );
+  CREATE INDEX runner_capacity ON runner_checks(instance,checked DESC);
+  CREATE TABLE runner_keys (
+    job INTEGER PRIMARY KEY REFERENCES jobs(id), run_id TEXT UNIQUE NOT NULL,
+    lookup TEXT, seal TEXT
+  );
+  CREATE TABLE runner_runs (
+    job INTEGER PRIMARY KEY REFERENCES jobs(id), run_id TEXT UNIQUE NOT NULL,
+    ssh TEXT NOT NULL, node TEXT NOT NULL, instance TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    ticket TEXT NOT NULL, approval TEXT NOT NULL, report TEXT NOT NULL, phase TEXT NOT NULL, link TEXT NOT NULL,
+    confirmed INTEGER, reason TEXT NOT NULL DEFAULT '', cancel_ack INTEGER, proof TEXT,
+    cursor INTEGER NOT NULL DEFAULT 0, high INTEGER NOT NULL DEFAULT 0,
+    acked INTEGER NOT NULL DEFAULT 0, gaps INTEGER NOT NULL DEFAULT 0,
+    CHECK(0<=acked AND acked<=cursor AND cursor<=high)
+  );
+  CREATE INDEX runner_sync ON runner_runs(job)
+    WHERE link NOT IN ('closed','verified') OR (link='closed' AND acked<cursor);
+  DROP TRIGGER IF EXISTS require_dispatch_release;
+  CREATE TRIGGER require_runner_plan BEFORE UPDATE OF status ON jobs
+    WHEN NEW.status='running' AND OLD.status='queued'
+      AND EXISTS (SELECT 1 FROM spaces WHERE id=NEW.space AND runner<>'')
+      AND json_extract(NEW.plan,'$.transport') IS NOT 'runner'
+    BEGIN SELECT RAISE(ABORT,'Runner 授权已变更，请升级客户端并复核'); END;
+  PRAGMA user_version=5;
+`
+
 const busy = error => (error?.errcode & 255) === 5
 
 // Only retry transactions that record an already-observed result. Never
@@ -149,10 +186,16 @@ const dispatchGuard = `
   BEFORE UPDATE OF status ON jobs
   WHEN OLD.status IN ('running','unverified') AND NEW.status<>OLD.status
     AND NOT (OLD.status='running' AND NEW.status='unverified')
+    AND NOT (OLD.status='unverified' AND NEW.status='running' AND EXISTS (
+      SELECT 1 FROM runner_runs WHERE job=OLD.id AND link='online' AND phase IN ('registered','starting','running')
+    ))
     AND NOT EXISTS (
       SELECT 1 FROM job_dispatch WHERE job=OLD.id AND (
-        (released IS NOT NULL AND (OLD.status='running' OR basis='verified')) OR
-        (OLD.status='running' AND NEW.status='proposed' AND connection='preparing' AND dispatched IS NULL)
+        (released IS NOT NULL AND (basis='verified' OR
+          (basis='runner_exit' AND EXISTS (SELECT 1 FROM runner_runs WHERE job=OLD.id AND proof IS NOT NULL)) OR
+          (OLD.status='running' AND NOT EXISTS (SELECT 1 FROM runner_runs WHERE job=OLD.id)))) OR
+        (OLD.status='running' AND NEW.status IN ('proposed','queued') AND connection='preparing' AND dispatched IS NULL
+          AND NOT EXISTS (SELECT 1 FROM runner_runs WHERE job=OLD.id))
       )
     )
   BEGIN SELECT RAISE(ABORT,'缺少解除占用的依据，请升级客户端并核实现场'); END;
@@ -194,18 +237,18 @@ function initialize(store, path) {
   const { db } = store
   const version = () => store.one('PRAGMA user_version').user_version
   const initial = version()
-  check(initial >= 0 && initial <= 4, '数据由更高版本的超级精灵创建，请先升级插件')
+  check(initial >= 0 && initial <= 5, '数据由更高版本的超级精灵创建，请先升级插件')
   mode600(path)
   enableWal(store)
-  if (initial === 4) return db.exec(trackingSchema + dispatchGuard)
+  if (initial === 5) return db.exec(trackingSchema + dispatchGuard)
   let release
   // Rebuild the referenced table in one transaction, including the FK check.
   db.exec('PRAGMA foreign_keys=OFF')
   try {
     store.tx(() => {
       const current = version()
-      if (current === 4) return
-      check(current >= 0 && current < 4, '请先升级超级精灵')
+      if (current === 5) return
+      check(current >= 0 && current < 5, '请先升级超级精灵')
       release = check(acquire(store), '请先停止旧版超级精灵后台，再升级数据库')
       if (current < 2) db.exec(schema)
       db.exec(trackingSchema)
@@ -213,7 +256,8 @@ function initialize(store, path) {
         validateLegacy(store)
         db.exec(upgrade)
       }
-      db.exec(dispatchGuard + activitySchema)
+      if (current < 4) db.exec(activitySchema)
+      db.exec(runnerSchema + dispatchGuard)
       check(!store.one('PRAGMA foreign_key_check'), '数据库关联异常，升级已取消')
     })
   } finally {
@@ -225,8 +269,12 @@ function initialize(store, path) {
 export class Store {
   constructor(home = defaultHome(), config) {
     this.home = privateDir(home)
-    this.config = config ?? configAt(this.home)
     const path = databasePath(this.home, 'state.sqlite')
+    if (!lstatSync(path,{throwIfNoEntry:false})) {
+      check(!['runner.sqlite','registry.sqlite'].some(name=>lstatSync(join(this.home,name),{throwIfNoEntry:false})),
+        '不能在 Runner 数据目录中创建控制机数据库')
+    }
+    this.config = config ?? configAt(this.home)
     this.db = new DatabaseSync(path, { timeout: 1500, enableDoubleQuotedStringLiterals: false })
     try {
       this.db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL')

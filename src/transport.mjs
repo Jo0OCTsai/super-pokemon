@@ -6,7 +6,7 @@ import { acceptsContainer } from './targets.mjs'
 // OpenSSH hands one command string to the remote login shell. Quote every
 // static word independently. Neither task text nor excerpts are command words.
 export const quote = arg => "'" + arg.replaceAll("'", "'\\''") + "'"
-function sshCommand(host, words) {
+export function sshCommand(host, words) {
   const options = ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'VerifyHostKeyDNS=no', 'UpdateHostKeys=no',
     'ForwardAgent=no', 'ForwardX11=no', 'Tunnel=no', 'ClearAllForwardings=yes', 'PermitLocalCommand=no',
     'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no', 'EscapeChar=none', 'ConnectTimeout=15',

@@ -18,7 +18,9 @@ const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
 async function verifyWorkbench(folder) {
-  for(const file of ['src/targets.mjs','src/transport.mjs','web/targets.js',
+  for(const file of ['src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
+    'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
+    'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs','src/runner-sync.mjs',
     'src/harness.mjs','src/protocol.mjs','src/agent-events.mjs','src/activity.mjs','web/timeline.js',
     'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
@@ -29,6 +31,12 @@ async function verifyWorkbench(folder) {
   assert.deepEqual(load,{online:false,blocked:false,paused:false,limit:2,running:[],queued:[],unverified:[],recent:[]})
   const routing=JSON.parse(quiet(process.execPath,[join(folder,'bin/super-pokemon.mjs'),'routing','status','--home',join(dir,'monitor-check')]))
   assert.deepEqual(routing,{enabled:false,agent:'codex',spaces:[]})
+  const runnerHome=mkdtempSync(join(dir,'runner-'))
+  const runner=(...args)=>JSON.parse(execFileSync(process.execPath,[join(folder,'bin/spm-runner.mjs'),...args],
+    {cwd:dir,env:{...env,SUPER_POKEMON_RUNNER_HOME:runnerHome},encoding:'utf8',timeout:8000}))
+  const {instance,targets}=runner('init','test-node')
+  assert.deepEqual(targets,[])
+  assert.deepEqual(runner('status'),{node:'test-node',instance,limit:1,active:[]})
 
   // Exercise the extracted code in a fresh offline store for each package.
   const bundled=name=>import(pathToFileURL(join(folder,'src',name+'.mjs')).href)
@@ -112,7 +120,8 @@ try {
     }
     const bundle=join(dir,'super-pokemon.app')
     await verifyWorkbench(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/timeline.png','docs/screens/routing.png','docs/screens/semantic.png',
+    for(const file of ['docs/guide.md','docs/runner.md','examples/runner-policy.json','docs/screens/runner-fields.png','docs/screens/runner-stopped.png',
+      'docs/screens/monitor.png','docs/screens/timeline.png','docs/screens/routing.png','docs/screens/semantic.png',
       'docs/screens/ssh-docker.png','docs/screens/unverified.png','docs/screens/verify.png']) {
       for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
     }

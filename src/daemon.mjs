@@ -29,7 +29,7 @@ export function startDaemon(store, options = {}) {
 
 function startLocked(store, options, release) {
   const owner = randomUUID()
-  const workers = new Workers(store, options.runner || (store.demo ? demoRunner : undefined))
+  const workers = new Workers(store, options.runner || (store.demo ? demoRunner : undefined), options.runnerRpc)
   const planner = new Planner(store,options.planRunner)
   let closing = false, desktop, retries = 0, restart, lastVersion = '', lastBeat = 0, lastConfig = 0, lastSync = 0
   let lastFrame = 0, lastPrune = 0, lastOpen = store.get('openRequested',0), quietUntil = store.get('quiet',0)
