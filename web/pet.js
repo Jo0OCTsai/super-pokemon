@@ -47,7 +47,9 @@
       host.dataset.look = msg.on ? 1 : 0
       if (msg.on && !speech.classList.contains('on') && !quiet()) {
         const n = state.counts?.proposed
-        speak(state.hoverText || (n ? n + ' 个任务等你确认' : '双击打开工作台 · 右键菜单'),2600,state.tipPose)
+        const text=state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
+          state.counts?.issues?'执行中有异常提示':state.counts?.tools?'正在使用工具':'双击打开工作台 · 右键菜单'
+        speak(state.hoverText || text,2600,state.tipPose)
       }
     }
   }

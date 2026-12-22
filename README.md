@@ -2,7 +2,9 @@
 
 [产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md)
 
-**0.5.0** 支持通过 SSH 在远端已有 Docker 容器里执行任务。遇到断线、超时或取消，目标进程可能仍在写文件。工作台会保留相关目录的占用，提示你[核实现场](docs/guide.md#核实失联任务)，其他项目可以继续执行。
+**0.6.0** 可以在任务运行时查看 Agent 的工具调用、文件活动、耗时和异常。打开「执行监控 → 任务 → 执行过程」，向上翻阅旧记录，或在终端用 `spm events 123 --follow` 跟随进度。工作台关闭后，后台仍会收集活动。
+
+支持本机、SSH，以及两者上已有的 Docker 容器。遇到断线、超时或取消，目标进程可能仍在写文件。工作台会保留相关目录的占用，提示你[核实现场](docs/guide.md#核实失联任务)，其他项目可以继续执行。
 
 独立运行的超级精灵工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
 
@@ -16,6 +18,14 @@
 - **从源码启动** 时，使用 Node.js 24 或更高版本，执行 `npm start -- --show`。macOS 首次运行源码需要 Swift 编译器和 Command Line Tools。核心、命令行和插件没有生产 npm 依赖。
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
+
+## 看 Agent 正在做什么
+
+启动演示，打开溪流 API 的待确认任务，确认分发后进入「执行监控」。演示会模拟读取 README 和搜索文件。任务结束后仍可展开「执行过程」，单独查看回答、核对来源、审核候选笔记。演示库与正式任务隔离。
+
+![模拟活动，任务详情中有并行工具、用时和异常定位](docs/screens/timeline.png)
+
+Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qoder、自定义程序保留文本模式。目标 CLI 版本不同，支持的参数也可能不同。工作区的「执行输出」可改为「仅文本」，不会自动重跑或放宽权限。[查看命令、兼容性和保留期限](docs/guide.md#查看执行过程)。
 
 ## 试试智能气泡
 
@@ -43,7 +53,7 @@
 
 同一个仓库如果同时出现在主机和容器里，给两边填写同一个「共享资源标识」。[登记执行目标](docs/guide.md#2-登记执行目标)后，两个入口会串行使用这份代码。未登记的挂载和主机别名可能无法自动识别。
 
-**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。新版首次打开数据库会自动从 SQLite 结构 v2 迁至 v3，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。详见[升级步骤](docs/guide.md#从旧版升级)。
+**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。0.6.0 首次打开数据库会自动把 SQLite 结构 v2 或 v3 升至 v4，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。详见[升级步骤](docs/guide.md#从旧版升级)。
 
 ## 安装到 dsh Desktop
 
@@ -55,10 +65,10 @@
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.5.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.6.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.5.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.6.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
 
@@ -118,7 +128,12 @@ node bin/super-pokemon.mjs ask '检查分页游标' --space api
 node bin/super-pokemon.mjs jobs
 node bin/super-pokemon.mjs monitor
 node bin/super-pokemon.mjs job 1
+node bin/super-pokemon.mjs events 1 --limit 20
+node bin/super-pokemon.mjs events 1 --follow --after 20
+node bin/super-pokemon.mjs events
 ```
+
+`events` 不加任务号时仍显示最近通知。带任务号时返回脱敏活动，`--after` 接受上次读到的序号。`job` 包含最终回答和执行尝试。以上查询不会启动 Agent。
 
 `ask` 默认仅创建提议。用 `node bin/super-pokemon.mjs approve 1` 确认指定任务。也可通过显式指定 `--space api --run` 直接授权该次命令入队。执行、飞书监听和自动同步需要后台运行。
 
@@ -127,6 +142,6 @@ node bin/super-pokemon.mjs job 1
 - [使用手册](docs/guide.md)涵盖飞书、远程目标、权限、Obsidian、外观、后台和卸载。
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
-- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍和 0.5.0 至 1.0.0 的建议里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
+- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍、0.6.0 的实测范围和后续里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
 - 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。导入本地素材时请确认你具有使用权限。

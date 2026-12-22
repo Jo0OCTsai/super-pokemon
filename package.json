@@ -1,6 +1,6 @@
 {
   "name": "super-pokemon-dsh",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Super Pokémon（超级精灵） · 桌宠与可值守的多工作区助手 for DeepSeek Harness",
   "type": "module",
   "private": true,
@@ -46,7 +46,7 @@
     "test:docker": "node scripts/smoke-docker.mjs",
     "test:ui": "node scripts/smoke-ui.mjs",
     "pack:plugin": "node scripts/pack.mjs",
-    "test:agents": "node scripts/smoke-agents.mjs && node scripts/smoke-agents.mjs --plan && node scripts/smoke-agents.mjs --route && node scripts/smoke-agents.mjs --bubbles",
+    "test:agents": "node scripts/smoke-agents.mjs && node scripts/smoke-agents.mjs --tools && node scripts/smoke-agents.mjs --mcp && node scripts/smoke-agents.mjs --write && node scripts/smoke-agents.mjs --plan && node scripts/smoke-agents.mjs --route && node scripts/smoke-agents.mjs --bubbles",
     "test:qoder": "node scripts/smoke-qoder.mjs",
     "test:release": "node scripts/smoke-release.mjs",
     "test:desktop": "node scripts/smoke-desktop.mjs",

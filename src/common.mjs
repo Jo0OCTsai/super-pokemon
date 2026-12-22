@@ -30,9 +30,10 @@ export function redact(input) {
   // Redact the same spelling that will remain after cleaning for display.
   return stripControls(String(input ?? ''))
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[私钥已隐藏]')
-    .replace(/(\b(?:[\w-]+[_-])?(?:api[_-]?key|access[_-]?token|password|secret|authorization|token)\s*["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s"',}]+/gi, '$1[已隐藏]')
-    .replace(/(\bhttps?:\/\/[^/\s@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@')
-    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_\w{15,}|xox[bapr]-[\w-]{12,}|Bearer\s+\S+)/gi, '[凭据已隐藏]')
+    .replace(/\b(?:(?:set-)?cookie|(?:proxy-)?authorization)["']?[ \t]*[:=：][^\n]*/gi, '[认证信息已隐藏]')
+    .replace(/(\b(?:[\w-]{1,128}[_-])?(?:api[ _-]?key|(?:(?:access|refresh|id|session|auth)[ _-]?)?token|password|(?:client[ _-]?)?secret|credentials?)[ \t]*(?:["'][ \t]*)?[:=：][ \t]*|--(?:api-key|password|access-token|token|cookie)[ \t]+)(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|(?:(?:Bearer|Basic)[ \t]+)?[^\s,}]+)/gim, '$1[已隐藏]')
+    .replace(/(\b(?:https?|ssh|postgres(?:ql)?|redis|mysql|mongodb(?:\+srv)?):\/\/[^/\s@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@')
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_\w{15,}|github_pat_\w{12,}|xox[bapr]-[\w-]{12,}|Bearer[ \t]+\S+|Basic[ \t]+[a-z0-9+/]{16,}={0,2}|eyJ[\w-]{5,512}\.[\w-]+\.[\w-]+|AKIA[A-Z0-9]{16})/gi, '[凭据已隐藏]')
 }
 export function privateDir(path) {
   if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 })

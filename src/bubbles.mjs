@@ -96,6 +96,8 @@ export function petBubbles({ enabled, tone, packs }, { events, counts, sessions,
   if (sessions.some(s=>s.phase !== 'busy')) return tip('attention','home')
   if (counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
   if (counts.proposed) return tip('proposal','proposed',count(counts.proposed)+' 个任务待确认')
+  if (counts.issues) return tip('error','monitor','执行中有异常提示')
+  if (counts.tools) return tip('busy','monitor',count(counts.tools)+' 项工具调用中')
   if (monitor.running.length) return tip('busy','monitor',count(monitor.running.length)+' 项工作进行中')
   if (monitor.queued.length) return tip('queued','monitor',paused ? '分发已暂停' : count(monitor.queued.length)+' 项工作排队中')
   if (sessions.length) return tip('busy','home','会话进行中')

@@ -1,0 +1,12 @@
+{"type":"system","subtype":"init","session_id":"private-session","cwd":"/Users/private-home","tools":["private-tool"]}
+{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","role":"assistant","content":[]}},"parent_tool_use_id":null,"uuid":"u1"}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"private-thinking"},{"type":"tool_use","id":"private-a","name":"Read","input":{"file_path":"/workspace/src/分页.ts"}}]},"uuid":"u2"}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"private-b","name":"Grep","input":{"pattern":"private-regex","path":"/workspace/src"}}]},"uuid":"u3"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"private-b","content":"private-tool-output","is_error":true}]},"uuid":"u4"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"private-a","content":"private-file-contents"}]},"uuid":"u5"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private-thinking"}},"uuid":"u6"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"已检查 🍃 "}},"uuid":"u7"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"中文 \"引号\" & <标记>\n第二行"}},"uuid":"u8"}
+{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"已检查 🍃 中文 \"引号\" & <标记>\n第二行"}]},"parent_tool_use_id":null,"uuid":"u9"}
+{"type":"result","subtype":"success","is_error":false,"result":"已检查 🍃 中文 \"引号\" & <标记>\n第二行","usage":{"input_tokens":11,"output_tokens":6,"cache_read_input_tokens":2},"uuid":"u10"}
+{"type":"system","subtype":"informational","content":"private-tail"}

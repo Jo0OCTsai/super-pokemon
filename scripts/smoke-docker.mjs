@@ -1,7 +1,7 @@
 // Opt-in integration test. Uses an existing image, no downloads, mounts or network.
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -26,6 +26,25 @@ const image = docker('image','inspect','--format','{{.Id}}','alpine:latest')
 assert.match(image, /^sha256:[a-f0-9]{64}$/)
 const container = docker('run', '--pull=never', '--detach', '--rm', '--read-only', '--network=none', '--cap-drop=ALL',
   '--security-opt=no-new-privileges', '--user=65534:65534', '--name', name, image, 'sleep', '60')
+// Alpine has no model CLI. Exercise the real wrapper and stdout decoder
+// with fixed protocol frames and the same identity/permission handshake.
+async function structured(target,input,spawnChild) {
+  const config = defaults()
+  const sample=readFileSync(new URL('../test/fixtures/codex.jsonl',import.meta.url),'utf8')
+  config.agents.fixture = { bin:'/bin/sh',args:['-c','grep -q 结束 || exit 9\ncat <<\'EOF\'\n'+sample+'EOF\n'] }
+  const spec=launchSpec(config,target,'fixture',input)
+  const rows=[], sent=[]
+  const answer=await runProcess({...spec,protocol:'codex'},{
+    agent:'fixture',signal:new AbortController().signal,timeoutMs:12000,spawnChild,
+    beforeSend:id=>sent.push(id),onEvent:e=>rows.push(e),
+  })
+  assert.deepEqual(sent,[container])
+  assert.equal(answer,'已检查 🍃 中文 "引号" & <标记>\n第二行')
+  assert.equal(rows.filter(e=>e.type==='tool_completed').length,2)
+  assert.equal(rows.at(-1).type,'agent_completed')
+  assert.doesNotMatch(JSON.stringify(rows),/private-/)
+  console.log('✓ '+(target.ssh?'私有 SSH + ':'')+'真实 Docker 内的固定 JSONL、并行工具和最终回答。')
+}
 let stopped = false
 async function cancellation(target) {
   const home = mkdtempSync(join(tmpdir(),'super-pokemon-docker-'))
@@ -82,6 +101,7 @@ try {
   await assert.rejects(runProcess(launchSpec(config, { ...target, containerId:'0'.repeat(64) }, 'test', input),options), /身份/)
   assert.deepEqual(sent, [container])
   console.log('✓ Docker 本机已有镜像验证了容器身份、工作目录、环境标记和多行 stdin，身份或路径异常时未发送。')
+  await structured(target,input)
   if(process.argv.includes('--ssh')) {
     const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-ssh-docker-')))
     try {
@@ -90,6 +110,7 @@ try {
       const run=changes=>runProcess(launchSpec(config,{...remote,...changes},'test',input),
         {...options,timeoutMs:12000,spawnChild:peer.spawnChild})
       assert.equal(await run(),result)
+      await structured(remote,input,peer.spawnChild)
       await assert.rejects(run({containerId:'0'.repeat(64)}),/身份/)
       await assert.rejects(run({root:'/missing'}),/目录/)
       assert.deepEqual(sent,[container,container])

@@ -1,84 +1,19 @@
 import { spawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import { setTimeout as delay } from 'node:timers/promises'
 import { delimiter, isAbsolute } from 'node:path'
-import { agentIds, check, which, configAt, folder } from './common.mjs'
-import { destination } from './targets.mjs'
+import { check, configAt } from './common.mjs'
+import { directoryIdentity, launchSpec } from './harness.mjs'
+import { createStream, cleanAnswer } from './protocol.mjs'
+import { activityBuffer, currentRun } from './activity.mjs'
 import { recordResult } from './store.mjs'
-import { transportSpec, prepareDocker, TargetChanged } from './transport.mjs'
+import { prepareDocker, TargetChanged } from './transport.mjs'
 import { authorizedPlan, claim, settle, beginDispatch, reviewTarget } from './jobs.mjs'
 import { contextFor, buildPrompt } from './memory.mjs'
 
-const zcodeBundle = '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs'
-const zcodeProviders = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json'
-export class ExecutionTimeout extends Error {}
-export function adapter(config, id, { kind = 'local', mode = 'plan' } = {}) {
-  const editable = mode === 'work'
-  const sandbox = editable ? 'workspace-write' : 'read-only'
-  const local = kind === 'local'
-  const specs = {
-    codex: { bin: 'codex', args: ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', sandbox, '--color', 'never', '-'] },
-    claude: { bin: 'claude', args: ['-p', '--no-session-persistence', '--permission-mode', editable ? 'acceptEdits' : 'plan'] },
-    pi: { bin: 'pi', args: ['-p', '--no-session', '--no-extensions', '--no-approve', '--tools',
-      editable ? 'read,grep,find,ls,edit,write' : 'read,grep,find,ls'] },
-    dsh: { bin: 'dsh', args: ['--profile', 'headless'], env: { DSH_PERMISSION_MODE: sandbox } },
-    zcode: { bin: 'zcode', args: ['--mode', editable ? 'guarded' : 'plan', '--no-color', '--prompt'], argv: true },
-    qoder: { bin: local && !which('qoder') && which('qodercli') ? 'qodercli' : 'qoder',
-      args: ['--tools', 'Read', 'Grep', 'Glob', ...(editable ? ['Edit','Write'] : []),
-        '-p', '--no-session-persistence', '--permission-mode', editable ? 'accept_edits' : 'default'] },
-  }
-  let spec = Object.hasOwn(config.agents, id) ? { bin: config.agents[id].bin, args: [...config.agents[id].args], custom: true } : specs[id]
-  check(spec?.bin, 'Agent 未注册')
-  if (id === 'zcode' && !spec.custom && local && !which('zcode') && existsSync(zcodeBundle)) {
-    const env = existsSync(zcodeProviders) && !process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
-      ? { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: zcodeProviders } : {}
-    const bin = which('node') ?? process.execPath
-    if (bin === process.execPath && process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
-    spec = { ...spec, bin, args: [zcodeBundle, ...spec.args], env }
-  }
-  return spec
-}
-export function availability(store) {
-  return Object.fromEntries(store.agents.map(id => {
-    const spec = adapter(store.config, id)
-    return [id, { path: which(spec.bin) ?? null, custom: Boolean(spec.custom), argv: Boolean(spec.argv) }]
-  }))
-}
-
+export { adapter, availability, launchSpec, advisorySpec } from './harness.mjs'
 export { quote } from './transport.mjs'
-
-function directoryIdentity(root) {
-  try {
-    if (folder(root) === root) {
-      const { dev, ino } = statSync(root,{bigint:true})
-      return dev + ':' + ino
-    }
-  } catch { /* unavailable while the dispatch is being prepared */ }
-  throw new TargetChanged('本机工作目录已移动或不可用，未发送任务，请核对后再试')
-}
-
-export function launchSpec(config, space, agent, prompt) {
-  const place = destination(space)
-  const { bin, args, env:extra, argv, custom } = adapter(config, agent, { ...space, ...place })
-  const env = { SUPER_POKEMON_WORKER:'1', ...extra }
-  if (place.kind === 'local') {
-    return { bin:which(bin) || bin, args:argv ? [...args, prompt] : args, input:argv ? '' : prompt,
-      cwd:place.root, cwdIdentity:directoryIdentity(place.root), env, runtime:custom ? 'custom' : agent,
-      passEnv:custom ? config.agents[agent].passEnv : undefined }
-  }
-  return transportSpec(place, [bin, ...args], env, prompt, argv)
-}
-
-// Planning, routing and bubble generation share the local analysis mode of each CLI.
-export function advisorySpec(config, agent, root, prompt) {
-  check(agentIds.includes(agent) && !Object.hasOwn(config.agents, agent), '请选择未被覆盖的内置 Agent')
-  const spec=launchSpec(config,{kind:'local',root,mode:'plan'},agent,prompt)
-  if(agent==='claude') spec.args.push('--tools','','--strict-mcp-config','--disable-slash-commands')
-  if(agent==='pi') spec.args.splice(spec.args.indexOf('--tools'),2,'--no-tools','--no-skills','--no-context-files')
-  if(agent==='qoder') spec.args.splice(1,3,'')
-  return spec
-}
+export class ExecutionTimeout extends Error {}
 
 // Only expose variables used by the selected local client. No shell expansion.
 const baseKeys = /^(HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|TZ|TERM|COLORTERM|XDG_\w+|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_(DIR|FILE)|NODE_EXTRA_CA_CERTS|SYSTEMROOT|USERPROFILE|PATHEXT)$/i
@@ -109,13 +44,13 @@ function diagnostic(err, agent, code, signal) {
   return agent + ' 退出 ' + (code ?? signal ?? '异常')
 }
 
-export async function runProcess(spec, { agent, timeoutMs, signal, spawnChild = spawn, beforeSend }) {
+export async function runProcess(spec, { agent, timeoutMs, signal, spawnChild = spawn, beforeSend, onEvent }) {
   const deadline = Date.now() + timeoutMs
   if (spec.docker) {
     spec = await prepareDocker(spec, probe => runChild({ ...probe, input:'', probe:true },
       { agent:'docker', signal, spawnChild, deadline:Math.min(Date.now()+16000,deadline) }))
   }
-  return runChild(spec, { agent, signal, spawnChild, beforeSend, deadline })
+  return runChild(spec, { agent, signal, spawnChild, beforeSend, deadline, onEvent })
 }
 
 // A child can outlive its leader and close its pipes. On normal completion
@@ -131,7 +66,7 @@ async function groupExited(pid, terminate) {
   return false
 }
 
-function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend }) {
+function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEvent }) {
   return new Promise((resolve, reject) => {
     const { gate } = spec
     const marker = gate && '\n' + gate + ':'
@@ -153,6 +88,8 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend }) {
       sent = true
     }
     checkWindow()
+    const stream = spec.protocol && spec.protocol !== 'text'
+      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent}) : null
     const childEnv = childEnvironment(spec)
     const group = process.platform !== 'win32'
     if (!gate) permit()
@@ -188,10 +125,26 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend }) {
     const pipeError = () => stop(new Error('执行进程通信异常'))
     proc.stdout.on('error', pipeError)
     proc.stderr.on('error', pipeError)
+    let outputError
+    function rejectOutput(reason) {
+      outputError = reason
+      stop(reason)
+    }
     proc.stdout.on('data', buf => {
+      // The OS can deliver the final bytes after a simultaneous cancellation.
+      // Drain them within the same caps. Only positive exit evidence can win.
+      if (outputError || (error && !(error === signal.reason && (exitedBeforeCancel || (gate && sent))))) return
+      if (stream) {
+        // Only the permitted agent's stdout enters the adapter. No amount of
+        // stdout (including a final response) can satisfy the stderr gate.
+        if (!sent) return stop(new Error('放行前收到意外输出，未发送任务'))
+        try { stream.write(buf) }
+        catch (e) { rejectOutput(e) }
+        return
+      }
       count += buf.length
       if (count <= (spec.probe ? 4096 : 2000000)) out += decoder.write(buf)
-      else stop(new Error(spec.probe ? '执行环境检查返回的数据过长，未发送任务' : '输出超过 2 MB，已停止接收。请缩小任务范围。'))
+      else rejectOutput(new Error(spec.probe ? '执行环境检查返回的数据过长，未发送任务' : '输出超过 2 MB，已停止接收。请缩小任务范围。'))
     })
     proc.stderr.setEncoding('utf8')
     proc.stderr.on('data', data => {
@@ -232,11 +185,20 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend }) {
         return reject(Object.assign(new Failure('未能确认本机进程组已停止'), { evidence:'unknown' }))
       }
       const report = gate && sent && code === 0 && !sig && Number.isInteger(exitStatus)
+      let result, streamError
+      if (stream && sent && !outputError) {
+        try { result = stream.end() }
+        catch (e) { streamError = e }
+      }
       // An abort can arrive after exit while the stdio pipes are still
       // draining. Keep positive evidence, but never treat a signal as proof.
       if (error && !((report || exitedBeforeCancel) && error === signal.reason)) {
         if (report) error.evidence = 'target_exit'
         return reject(error)
+      }
+      if (outputError) {
+        if (report) outputError.evidence = 'target_exit'
+        return reject(outputError)
       }
       if (gate) {
         if (!sent && (code === 121 || code === 122))
@@ -245,10 +207,14 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend }) {
         if (!report) return reject(new Error('连接已结束，未收到目标退出状态'))
         code = exitStatus
       }
-      const output = out + decoder.end()
-      const result = spec.probe ? output.replace(/\n$/, '') : output.trim()
+      if (!stream) {
+        const output = out + decoder.end()
+        result = spec.probe ? output.replace(/\n$/, '') : spec.protocol && !spec.advisory ? cleanAnswer(output) : output.trim()
+      }
       if (code !== 0 || !result) {
-        const failure = new Error(code !== 0 ? diagnostic(err, agent, code, sig) : 'Agent 未返回内容，请检查凭据和执行方式')
+        const unsupported = stream && /unknown (argument|option)|unexpected argument|unrecognized (argument|option)|invalid (flag|option)/i.test(err)
+        const failure = new Error(unsupported ? '目标 CLI 不支持当前参数，请检查版本或将工作区设为文本模式。未自动重试。' :
+          code !== 0 ? diagnostic(err, agent, code, sig) : streamError?.message || 'Agent 未返回内容，请检查凭据和执行方式')
         if (gate) failure.evidence = 'target_exit'
         else if (local && code != null && !sig) failure.evidence = 'local_exit'
         return reject(failure)
@@ -283,6 +249,7 @@ export class Workers {
   }
   async work(job, signal) {
     const store = this.store
+    const events = activityBuffer(store,job.runId)
     const save = write => recordResult(write, () => this.closing)
     let result, failure, issue, evidence, sent = false, reviewed = false
     try {
@@ -313,7 +280,7 @@ export class Workers {
       // transport runs its input-free checks before it commits this marker.
       if (simulated) beforeSend()
       result = await this.runner(spec, { agent:job.agent, timeoutMs:store.config.timeoutSeconds * 1000, signal,
-        beforeSend:simulated ? undefined : beforeSend })
+        beforeSend:simulated ? undefined : beforeSend, onEvent:events.push })
       check(typeof result === 'string' && result.trim(), '未收到有效的执行结果')
     } catch (error) {
       if (reviewed) return
@@ -324,7 +291,12 @@ export class Workers {
     }
     const interrupted = this.closing && signal.aborted && evidence !== 'target_exit' && evidence !== 'local_exit'
     const status = !failure ? 'succeeded' : interrupted ? 'interrupted' : 'failed'
-    return save(() => settle(store, job.id, status, result, failure, issue, evidence))
+    const flush = events.close()
+    return save(() => store.tx(() => {
+      if (currentRun(store,job.id) !== job.runId) return
+      flush()
+      return settle(store, job.id, status, result, failure, issue, evidence)
+    }))
   }
   async close() {
     this.closing = true

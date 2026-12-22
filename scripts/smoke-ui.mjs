@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { root } from '../src/common.mjs'
 import { buildNative } from './build-native.mjs'
 import { Store } from '../src/store.mjs'
+import { approve, claim, reviewTarget } from '../src/jobs.mjs'
 import { startDaemon } from '../src/daemon.mjs'
 import { demoRunner, seedDemo } from '../src/demo.mjs'
 import { bubbleGenerator, previewBubbles } from '../src/bubbles.mjs'
@@ -75,19 +76,52 @@ try {
 const monitor=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-ui-monitor-')))
 try {
   seedDemo(monitor)
+  // Exercise a historical result with no retained events and a separate
+  // reapproval of the same task after an input-free target check.
+  monitor.run('DELETE FROM execution_runs WHERE job=1')
+  approve(monitor,4)
+  reviewTarget(monitor,claim(monitor))
   monitor.set('paused',true)
   // Keep the two test workers alive for inspection until the UI cancels them.
   const runner=async(spec,options)=>{
-    if(spec.input.includes('复查离线数据源')) throw Object.assign(new Error('数据源未连接，请检查工作区配置。'),{evidence:'target_exit'})
+    const {signal,onEvent}=options
+    const tool=(id,action,path,status='running')=>onEvent({
+      type:status==='running'?'tool_started':'tool_completed',toolCallId:'t'+id,metadata:{action,path},status,durationMs:140+id,
+    })
+    if(spec.input.includes('复查离线数据源')) {
+      tool(1,'read','data/index.json')
+      tool(1,'read','data/index.json','failed')
+      throw Object.assign(new Error('数据源未连接，请检查工作区配置。'),{evidence:'target_exit'})
+    }
     if(spec.input.includes('为溪流检查搜索接口') || spec.input.includes('排查移动端搜索结果重复')) {
-      await delay(30000, undefined, {signal:options.signal})
+      onEvent({type:'session_started'})
+      onEvent({type:'turn_started'})
+      if(options.agent==='pi') {
+        // A synthetic, paged history with two parallel calls and live tail.
+        for(let id=1;id<=84;id++) {
+          const file='src/search/page-'+id+'.ts'
+          tool(id,'read',file)
+          tool(id,'read',file,id===32?'failed':'completed')
+        }
+        for(let id=85;id<=87;id++) tool(id,'search',null,'completed')
+        tool(88,'read','src/search/query.ts')
+        tool(89,'search','src/search')
+        for(let i=0;i<42;i++) {
+          await delay(850,undefined,{signal})
+          tool(90+i,'read','tests/search/page-'+(i+1)+'.ts','completed')
+        }
+      } else {
+        tool(1,'read','src/api/pagination.ts')
+        await delay(35000,undefined,{signal})
+      }
       throw new Error('没有收到测试取消请求')
     }
-    return demoRunner(spec,options)
+    const result=await demoRunner(spec,options)
+    return result.replace('演示任务','<img src=x onerror="window.badMarkup=true">演示任务')
   }
   const daemon=startDaemon(monitor,{binary,show:true,testDir,pollMs:250,runner})
   assert.equal(await daemon.done,0,'监控、改派、取消与重试测试')
-  console.log('✓ 执行监控、语义路由、改派追踪、等待原因、取消与重试')
+  console.log('✓ 执行监控、活动增量与滚动、语义路由、改派追踪、等待原因、取消与重试')
 } finally {
   monitor.close()
   rmSync(monitor.home,{recursive:true,force:true})

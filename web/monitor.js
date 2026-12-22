@@ -23,7 +23,10 @@ function refreshClocks() {
 document.addEventListener('visibilitychange',refreshClocks)
 
 function loadChanged(before,kind,id) {
-  const live=s=>s && [...s.monitor.running,...s.monitor.queued,...s.monitor.unverified].find(r=>r.kind===kind && r.id===id)
+  const live=s=>{
+    const row=s && [...s.monitor.running,...s.monitor.queued,...s.monitor.unverified].find(r=>r.kind===kind && r.id===id)
+    return row && {...row,activity:undefined}
+  }
   return JSON.stringify(live(before))!==JSON.stringify(live(state))
 }
 function executionTheme(r) {
@@ -53,6 +56,7 @@ function monitorRow(r) {
     ${round(ic,queued?'warm':tone)}
     <span class="grow"><span class="title ell" title="${esc(r.title)}">${esc(r.title)}</span>
       <span class="meta ell" title="${esc(destination)}">${ref}　·　${esc(destination)}</span>
+      ${active&&!plan?`<span id="current-${r.id}" class="run-live" data-seq="${r.activity?.seq}">${liveActivity(r)}</span>`:''}
       ${extra?`<span class="run-reason ${queued||held?'caution':r.verified?'':'error-text'}">${esc(extra)}</span>`:''}</span>
     ${chip(label,'status '+(queued?'warm':tone))}
     <span class="run-time"><b>${time}</b>${hint(detail)}</span>${icon('next',14)}</button>`
@@ -159,7 +163,7 @@ function dispatchTrace(item) {
     ${d.basis?row('解除依据',basis[d.basis]+(d.reason?' · '+d.reason:'')):''}
     ${d.basis==='verified'?row('核实时间',traceTime(d.released)):''}</div>`
 }
-function executionInfo(item,kind,expanded=false) {
+function executionInfo(item,kind,expanded=false,process='') {
   const plan=kind==='plan', e=item.execution || {}
   const running=item.status==='running', queued=item.status==='queued', held=item.status==='unverified'
   const prior=item.parent?action('job/'+item.parent,'查看原任务 #'+item.parent,'link','retry'):''
@@ -181,11 +185,12 @@ function executionInfo(item,kind,expanded=false) {
     r.plan?action('plan/'+r.plan,esc(r.text),'link','go'):esc(r.text))
   const note=held?notice(connectionText(item.dispatch?.connection)+'，无法确认目标是否停止。相关资源仍被占用，核实前不能重试。','shield','warm'):
     queued?notice(blockers.join('<br>')||'等待后台调度','wait','warm'):
-    running?notice(item.stop?'正在请求取消，请核对目标环境的实际变更。':plan?'正在生成分工建议，完成后会通知你。':'任务正在执行，关闭窗口后仍会继续。','busy'):''
+    running && !item.stop && !plan?`<div class="between work-continues"><span class="group">${icon('busy',15)}关闭窗口后，任务仍会继续</span><span>${info}</span></div>`:
+    running?notice(item.stop?'正在请求取消，请核对目标环境的实际变更。':'正在生成分工建议，完成后会通知你。','busy'):''
   const trace=`<details id="trace" ${expanded?'open':''}>
-    <summary>${plan?'规划记录':'分发记录'}　<span>${esc(label)}</span>${info?'　·　'+info:''}</summary>
+    <summary>${plan?'规划记录':'分发记录'}　<span>${esc(label)}</span>${info && (!running || plan || item.stop)?'　·　'+info:''}</summary>
     ${plan?'':routeTrace(item)}${timing||hint('未记录执行时间。')}${dispatchTrace(item)}${prior}</details>`
-  return note+trace
+  return note+process+trace
 }
 function hintText(label,html) {
   return '<small>'+label+' '+html+'</small>'

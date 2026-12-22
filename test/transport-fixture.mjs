@@ -79,12 +79,13 @@ function run(dir, bin, args) {
     const input = readFileSync(0,'utf8')
     assert.ok(input.startsWith(gate+'\n'))
     record({ received:input.length })
+    if (config.stdout) process.stdout.write(config.stdout)
     if (config.linger) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,config.linger)
       record({ stopped:true })
     }
     if (config.fakeSuccess) {
-      process.stdout.write('pretend:exit:0\n')
+      if (!config.stdout) process.stdout.write('pretend:exit:0\n')
       process.exitCode = 0
     } else process.exitCode = 125
     return

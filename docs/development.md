@@ -13,9 +13,11 @@
 | `src/semantic.mjs`、`web/routing.js` | 授权范围、候选预览、语义推荐、取消及提交前复核 |
 | `src/bubbles.mjs`、`web/bubbles.js`、`web/pet.js` | 气泡场景与语气、离线组合、可选模型生成、预览、保存和展示 |
 | `src/records.mjs`、`src/monitor.mjs` | 执行时间、并发占用、排队原因、近期结果及详情查询 |
-| `web/monitor.js`、`web/monitor.css` | 监控页面、分发记录、计时与异常筛选 |
+| `web/monitor.js`、`web/timeline.js`、`web/monitor.css` | 监控页面、分发记录、增量活动、计时与异常定位 |
 | `src/plans.mjs` | 在独立临时目录规划，校验结构化回复，事务性创建提议 |
-| `src/execution.mjs`、`src/transport.mjs` | Agent 参数、目标检查、SSH 与 Docker 组合、输入许可、退出证据、超时和输出上限 |
+| `src/harness.mjs`、`src/protocol.mjs` | 适配器、能力选择、启动参数、JSONL 生命周期与最终答案提取 |
+| `src/agent-events.mjs`、`src/activity.mjs` | 安全字段、展示文案、执行尝试、批量写入、游标查询和保留策略 |
+| `src/execution.mjs`、`src/transport.mjs` | 目标检查、SSH 与 Docker 组合、输入许可、进程组、退出证据、超时和输出上限 |
 | `src/daemon.mjs`、`src/login.mjs`、`src/service.mjs` | 单实例锁、重启恢复、热加载、登录值守 |
 | `native/SuperPokemon.swift`、`src/desktop.mjs`、`web/` | 原生浮窗、菜单栏、JSON 管道、工作台、桌宠和像素场景 |
 | `src/app.mjs`、`bin/super-pokemon.mjs` | 工作台本地操作和面向用户的 CLI |
@@ -52,6 +54,31 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 各 CLI 的能力并不等价。请用目标机的帮助、授权策略与隔离机制复核。ZCode 需要把任务和上下文放入目标机的程序参数，其他本机用户或诊断工具可能看到。SSH 和 Docker 的传输层仍通过 stdin 携带任务，ZCode 在目标端由固定脚本转换。Agent 可能加载自己的插件、全局规则或连接外部服务。分析模式是参数及指令层的约束，涉及不可信输入时应使用独立账号或隔离执行环境。
 
+## Harness 能力矩阵
+
+下表记录 0.6.0 的单次普通任务适配能力。于 2026-12-21 在 macOS、Node.js 24.21.0 上对照 CLI 帮助、随包协议与官方资料，用临时 HOME、假凭据和本机回环响应测试。`spm doctor` 中的 `agents[id].capabilities` 描述本项目开放的接口，不能推断其他机器、容器上的程序版本或凭据有效性。
+
+| 适配器与本机版本 | 普通任务附加参数 | 流式 / 结构化 | 工具 / 用量 | 已核对的行为 |
+| --- | --- | --- | --- | --- |
+| Codex 0.179.0 | `exec --json` | 是 / 是 | 是 / 是 | [JSONL](https://developers.openai.com/codex/noninteractive/) 的 thread、turn、item，按[事件定义](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs)处理命令、文件变更、MCP 和用量。只选已结束的 `agent_message`，有 phase 时要求 `final_answer`，还需 `turn.completed`。无 phase 的消息之后若还有工具活动，需等新回答 |
+| Claude Code 2.1.282 | `-p --output-format stream-json --verbose --include-partial-messages` | 是 / 是 | 是 / 是 | [非交互参数](https://code.claude.com/docs/en/headless#stream-responses)及[部分消息](https://code.claude.com/docs/en/agent-sdk/streaming-output)。`stream_event` 只表明文本在生成，`assistant.tool_use` 与 `user.tool_result` 按 ID 配对，最终取顶层 `result` 的成功文本，必须同时满足 `subtype=success`、`is_error=false` |
+| Pi 0.87.0 | `-p --mode json` | 是 / 是 | 是 / 是 | [JSON 事件](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)。`message_update` 只取文本状态，`tool_execution_start/end` 关联工具。取最后一轮完整 assistant 文本，避免拼接 `turn_end`、`agent_end` 的重复历史。检查 `agent_settled`、中止与重试结局 |
+| DSH 0.2.1-rc.3 | `--profile headless --json` | 是 / 是 | 是 / 是 | [headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 的 session、status、tool_call、tool_result、final。本机 `turn_end.reason.kind` 必须完成，`final.text` 给出答案。新版若给出 `final.reason`，也检查它。忽略 thinking。步骤用量可能缺失 |
+| ZCode 0.18.4 | 保留 `--prompt` | 否 / 否 | 否 / 否 | [新版自动化说明](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/13-automation.md)提到流式模式。本机帮助只有 `--json`，回环得到一个带 `response` 的多行对象，继续使用已验证的文本调用 |
+| Qoder / qodercli 未安装 | 保留 `-p` | 否 / 否 | 否 / 否 | [脚本说明](https://docs.qoder.com/cli/run-in-scripts)列出 `stream-json`，由宿主处理确认请求的行为需单独验证。未在本机验证二进制 |
+| 自定义及同名覆盖 | 用户配置的固定参数 | 否 / 否 | 否 / 否 | stdin 输入、stdout 文本交付。不会因输出长得像 JSON 就启用适配器 |
+
+列名分别对应 `streaming`、`structuredEvents`、`toolEvents` 和 `usage`。所有适配器在此版本均为 `interactive=false`、`approvals=false`、`sessionResume=false`。`cancellation=true` 只表示本机可请求停止执行进程或连接，远端停止仍须独立证据。实现不对不支持的协议自动回退重跑。`--output text` 在分发前选用旧文本契约，工作区权限参数不变。规划、语义路由和智能气泡始终按已有分析契约工作。
+
+核对 DSH 时同时检查了本机 `@deepseek-ai/dsh-acp`、`dsh-sdk-app`、`dsh-sdk-jsonrpc-server`、`dsh-sdk-protocol` 和 `dsh-sdk-minimal` 0.2.1-rc.3 的说明及 `dsh --profile acp --help`、`dsh --profile sdk --help`。[ACP 实现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)支持 `session/resume`，缺少 `session/load` 和历史更新重放，断开会清理。[SDK 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/server/README.md)另有 stdio JSON-RPC 接口。0.6.0 只消费 headless，未接入 ACP 或 SDK 会话。
+
+### 扩展结构化适配器
+
+1. 确认安装版本的帮助、权限参数、消息及退出协议。用一次性隔离目录、固定回环响应与虚构身份取得样本，先去除原始路径、密钥、会话标识和正文，再维护 `test/fixtures` 中的脱敏 JSONL。夹具包含合成的并行、失败和隐私探针，不能当成真实会话日志。
+2. 在 `harness.mjs` 显式登记内置程序、权限参数、结构化开关和真实支持的能力。为新 ID 同步更新 `agentIds`、必要的本机环境变量白名单及显示名称。自定义覆盖、文本兼容、本机分析三条路径要分别验证。不要为探测版本提交第二次任务。
+3. 在 `protocol.mjs` 为一次执行建立独立解码状态。按真实字段处理起止、工具 ID、是否重试和失败条件，分开保存候选答案与可展示的事件。若使用新动作或用量字段，在 `agent-events.mjs` 增加受限映射，保持摘要来自固定词汇。不要把原生事件对象直接传给存储层。
+4. 验证 `runProcess` 的 `onEvent` 在输入许可之后、进程退出之前可见，检查 `beforeSend`、权限、预检、退出证据、取消与超时不变。至少覆盖分片、并行、重复、错误尾部、过长行、缺少终态和脱敏。再用私有 SSH、已有镜像及原生界面做集成回归。
+
 ## 语义路由协议
 
 `assessRules` 同步计算本地推荐。桌面端用 `suggest` 的 `withScope` 选项获取本次允许比较的名片及指纹。只有用户点击「语义推荐」才调用 `semanticSuggest`。后台先核对指纹，再用 `advisorySpec` 在独立临时目录启动内置 Agent。请求受 `timeoutSeconds` 限制，最多 30 秒。外部事件和普通任务预览都不调用模型。
@@ -85,16 +112,36 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 1. 新任务为 `proposed`。本机批准后变为 `queued`。`planOf` 记录工作区、实际 Agent、适配器覆盖、节点、连接、容器与固定 ID、目录、共享资源、权限、引用策略、个人授权、摘要、库和输入指纹。指纹绑定正文与实际摘录。领取、准备命令和交付前复核，交付时还要比对准备命令时保留的完整快照。不匹配则退回待确认，清除失效授权，避免工作区看板导出未获确认的正文。
 2. 同一数据目录的后台由 `daemon.lock` 串行化。在 `BEGIN IMMEDIATE` 内用 `resourceIndex` 同时检查运行中和待核实任务。相同环境的父子路径互斥。挂载和 SSH 别名用同一个 `resource` 显式关联。控制机无法可靠发现未登记的别名。调度器、编辑、重试与等待原因都要遵守占用。
 3. 默认并行 2 个，含规划任务。`parallel` 可设为 1 至 8，`timeoutSeconds` 为 1 至 86400 秒，默认 1200。规划上限 180 秒。配置错误时停止新派发，已开始的任务仍可取消。
-4. `cancel` 记录意图。`settle` 仅处理仍在运行的任务。确认未发出或有可靠终态时可释放。SSH 和容器缺少退出证据、本机进程组未确认停止、派发后后台崩溃均进入 `unverified`。`recover` 保留该状态，禁止重放。只有本机 `verify` 显式确认目标已停止才可手动解除。待核实不计入并发，不可重试。单次 stdout 超过 2 MB 就停止接收，结果保留首尾约 4.8 万字符。
+4. `cancel` 记录意图。`settle` 仅处理仍在运行的任务。确认未发出或有可靠终态时可释放。SSH 和容器缺少退出证据、本机进程组未确认停止、派发后后台崩溃均进入 `unverified`。`recover` 保留该状态，禁止重放。只有本机 `verify` 显式确认目标已停止才可手动解除。待核实不计入并发，不可重试。批处理文本和本机分析仍限制 stdout 为 2,000,000 字节，结构化流按下文的独立上限处理。最终结果过长时只保留首尾约 4.8 万字符。
 5. `SUPER_POKEMON_NOTE {"kind":"knowledge","body":"结论和依据"}` 仅在回答末行解析一条。`kind` 还可以是 `memory`。凭据检测和格式校验通过后成为候选，最多 1600 字。用户审核后才写入 Markdown。
 
-### v2 到 v3
+### SQLite v2、v3 升至 v4
 
-`store.mjs` 使用 SQLite WAL 和 `synchronous=FULL`。迁移在写事务内重新读取 `user_version`，与后台争用同一个锁。旧版后台在线时中止升级。按原 `kind` 将 `target` 拆到 `ssh` 或 `container`，保留工作区 ID 和外键。重建 `single_writer` 使其覆盖 `running` 和 `unverified`，创建 `job_dispatch`，提交前执行 `foreign_key_check`。异常回滚，退出迁移时恢复外键约束。旧版查询不得将新占用当成空闲，禁止手动降低结构版本。
+`store.mjs` 使用 SQLite WAL 和 `synchronous=FULL`。迁移在写事务内重新读取 `user_version`，与后台争用同一个锁。旧版后台在线时中止升级。从 v2 升级时先按原 `kind` 将 `target` 拆到 `ssh` 或 `container`，保留工作区 ID 和外键。重建 `single_writer` 使其覆盖 `running` 和 `unverified`，创建 `job_dispatch`。随后与 v3 一样创建 `execution_runs`、`execution_events` 和索引，为 `spaces` 增加默认为 `auto` 的 `output`。任务授权快照继续用原来的 `version: 3`，仅显式文本模式添加 `output`，避免使默认选择的既有审批失效。提交前执行 `foreign_key_check`。异常回滚，退出迁移时恢复外键约束。旧版查询不得将新占用当成空闲，禁止手动降低结构版本。
 
 迁移前检查活动任务的工作区、目标类型、权限和引用格式。缺少派发记录的旧版运行中任务视为未知，后台恢复时进入待核实。旧快照必须精确匹配原授权字段且未增加跨环境组合、固定 ID 或资源映射。旧授权没有摘录指纹，沿用当时的资料范围，但预检期间实际摘录发生变化仍要重新确认。旧历史不补造执行时间或目标端终态。
 
 并发首次打开时原子创建默认配置，切换 WAL 遇到短暂写锁可重试。旧连接即使在迁移前已打开，缺少解除依据的恢复更新也会被 `require_dispatch_release` 拒绝。任务和规划的结果落库遇到 `SQLITE_BUSY` 时只重试数据库事务，不再次调用执行器。
+
+### 执行事件与数据保留
+
+一次普通任务可对应多个 `execution_runs`。`job` 外键关联逻辑任务，`run_id` 唯一，`finished IS NULL` 的部分索引限制每个任务最多一个活动尝试。`execution_events` 使用 `(run_id, seq)` 主键，清理尝试会级联删除其活动。事件对外返回 `id = runId + ":" + seq`、`jobId`、`runId`、`seq`、本机毫秒 `timestamp`、`agent`、`type`、`status`、`summary` 与可空的 `toolCallId`、`durationMs`、`metadata`。演示标志保存在尝试上，分页响应和跟随输出均标注 `simulated`。
+
+| 来源 | 类型 | 含义 |
+| --- | --- | --- |
+| 本机任务事务 | `run_started`、`input_permitted` | 已领取、已通过最后一次授权和目标检查 |
+| Harness | `session_started`、`turn_started`、`step_started`、`step_completed`、`turn_completed` | 已观察的会话、轮次与步骤边界。缺少数据时省略 |
+| Harness | `message_delta`、`message_completed`、`agent_completed` | 一段生成状态、收到消息、已有答案但尚未完成进程结算。活动不保存消息正文 |
+| Harness | `tool_started`、`tool_completed`、`file_changed` | 以本次执行内的 `t1` 等编号配对并行工具。动作与可选路径放在 `metadata.action/path`。优先用协议时长，其次用本机观察的起止间隔，缺少依据时省略。未知的工具结局标为 `warning`，不据此生成文件变更 |
+| Harness | `usage_updated` | 只收非负安全整数 `inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`。按原生粒度展示，不跨步骤累加 |
+| 适配器和缓冲区 | `warning`、`error` | 已分类诊断、损坏行或有损压缩提示，禁止原样显示异常字符串 |
+| 本机任务事务 | `run_completed`、`run_unverified`、`run_verified` | 有结算依据的终态或退回确认、未确认停止、用户已核实。人工核实不改变原始断开时间 |
+
+- 按 LF 字节分帧，完整行才严格解码 UTF-8，接受 CRLF 和末行无换行。每行至多 1 MiB，超长时丢至下个换行并给出受限提示。单次至多 256 MiB、50 万行，超过即停止本机进程或连接。缺少可靠答案、未完成或损坏尾部不可成功。保留最多 8,192 个近期事件标识及 4,096 个工具标识，指纹、命令、搜索词、工具结果和推理不进入活动库。
+- `message_delta` 每段只记录一次生成状态。每次执行内存缓冲最多 256 条，约 200 ms 合并写入一次。写锁繁忙时延后，缓冲过载时淘汰较早活动并提示。尾批与终态同事务提交。事件顺序反映本机观察次序，不能还原未上报的时刻或完整日志。
+- 每次最多保留 512 条，按序清理前缀。普通已结束尝试只留最近 200 次，daemon 每分钟至多清理 8 次超过 30 天的记录。运行中、待核实的尝试单独保留。清理不影响 `jobs`、`execution_records`、`job_dispatch`、通知、记忆或反馈。
+- `executionEvents` 接收 `{id,runId?,after?,before?,limit?}`。不带游标时取末页，`after` 向后、`before` 向前，均排除游标，单页默认 50、上限 100，按序号升序返回。用 `firstSeq`、`lastSeq`、`nextSeq`、`hasEarlier`、`hasMore` 和 `truncated` 判断保留窗口与翻页。`status` 属于任务，`runStatus` 属于尝试。`issueSeq` 优先指向保留范围内最近的工具异常、协议错误或待核实记录。读取历史不触发状态迁移或调度。
+- 详情先取最近 40 条，打开时按增量刷新。跟随最新时保留约 100 条，主动回看至多保留 512 条。行按执行序号复用，折叠、向上滚动、前翻、跨页定位异常与快速抵达终态均需回归。桌宠只接收聚合计数和经过选择的短句。
 
 ### 监控数据
 
@@ -103,7 +150,8 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 | 本机命令 | JSON 内容 |
 | --- | --- |
 | `spm monitor` | `online`、`blocked`、`paused`、`limit` 和 `running`、`queued`、`unverified`、`recent`。排队项的 `reasons` 可同时含多条限制，`job` 或 `plan` 指向占用者。待核实项含目标、风险和核实命令 |
-| `spm job N` | `route` 区分 `recommendation`、`initial`、`selected`，另有 `promptEdited` 和 `reviews`。确认时补做的语义判断保存在 `followup`。`execution` 保存计时，`destination` 为目标，`dispatch` 记录派发、连接、终态与解除 |
+| `spm job N` | `route` 区分 `recommendation`、`initial`、`selected`，另有 `promptEdited` 和 `reviews`。确认时补做的语义判断保存在 `followup`。`execution` 保存计时，`destination` 为目标，`dispatch` 记录派发、连接、终态与解除。`activity` 提供最近活动，`attempts` 列出保留的执行尝试 |
+| `spm events N` | 指定任务的执行活动页，`--run-id` 可选择一次尝试，`--follow` 输出逐行 JSON。无任务号时仍读取通知表 |
 | `spm plan-show N` | `execution` 是规划本身的执行记录。返回的每个步骤仍由用户单独确认 |
 
 `dispatch` 的 `dispatched` 记录放行输入前的提交，`cancelRequested` 记录取消意图，`connection` 与 `disconnected` 记录本机观察到的连接状态及时间。`outcome` 可为 `unknown`，`containerId` 记录实际容器。`released`、`basis`、`reason` 区分未发送、目标退出、本机退出、用户核实。核实后执行耗时截至本机断开或发现中断，核实时间另记。
@@ -124,10 +172,14 @@ npm run test:release
 ```
 
 - `npm test` 使用临时目录和 Node 自带测试器，覆盖消息格式、重连和重放、反馈、索引与迁移、任务状态、路由追踪、并发与排队原因、旧库兼容、子进程、规划和独立后台的完整循环。
-- `node --test test/{dispatch,jobs,store,targets,transport}.test.mjs` 集中复现 0.5.0。可控执行器覆盖取消、超时、截断输入、断线、重启和迟到结果。真实临时 SQLite 覆盖 v2 迁移、回滚、并发打开与领取。临时 SSH 和 Docker 程序覆盖四种组合。独立后台测试在本机或模拟容器收到输入后强制退出并重启，验证共享目录继续等待、无关任务可运行。
+- `node --test test/{protocol,activity,transport}.test.mjs` 验证四套结构化协议、恶意和损坏帧、2 MB 以上的真实子进程输出、CLI 跟随、跨客户端读取、v3 迁移、写锁与清理。收到完整答案但缺少远端退出回报时，仍须保留共享资源且不得提取记忆。
+- `node --test test/{dispatch,jobs,store,targets,transport}.test.mjs` 回归 0.5.0 的执行保护。可控执行器覆盖取消、超时、截断输入、断线、重启和迟到结果。真实临时 SQLite 覆盖 v2 迁移、回滚、并发打开与领取。临时 SSH 和 Docker 程序覆盖四种组合。独立后台测试在本机或模拟容器收到输入后强制退出并重启，验证共享目录继续等待、无关任务可运行。
 - `test:dsh` 用本机终端 dsh 临时 profile 离线安装并加载插件。`test:desktop` 用 Desktop 自带的 CLI 与临时 profile，检查正式 tgz 的命令、工具、图标、会话事件与 `/spm open`。不调用真实模型。
-- `test:ui` 在 macOS 依次打开四个临时实例。第一个实例使用仅含测试程序的 PATH，走正式模式的气泡生成、超时和异常回退。三个演示实例覆盖首次使用、SSH + Docker 配置、预览、跨挂载等待、核实后恢复、监控与改派、语义授权与推荐、待确认任务、气泡生成和点击跳转。实际点击 WKWebView 页面，检查最小窗口和两种桌宠尺寸，保存 `.build/screens` 截图。测试结束会关闭窗口。
-- `test:agents` 使用本机 CLI、临时 HOME、假登录信息和只允许本机回环端口的固定响应服务器。检查普通任务、规划、语义路由和气泡生成四种调用。未安装的 CLI 会标注跳过。Qoder 另用 `npm run test:qoder -- /path/to/qoder` 在禁网环境核对参数，预期止于登录。
+- `test:ui` 在 macOS 依次打开四个临时实例。第一个实例使用仅含测试程序的 PATH，走正式模式的气泡生成、超时和异常回退。三个演示实例覆盖首次使用、SSH + Docker 配置、预览、跨挂载等待、核实后恢复、监控与改派、长时间线增量更新、向前翻页时保持阅读位置、跨页异常定位、结果纯文本渲染、语义授权与推荐、待确认任务、气泡生成和点击跳转。实际点击 WKWebView 页面，检查最小窗口和两种桌宠尺寸，保存 `.build/screens` 截图。测试结束会关闭窗口。
+- `test:agents` 使用本机 CLI、临时 HOME、假登录信息和只允许本机回环端口的固定响应服务器。检查普通任务、工具、规划、语义路由和气泡生成。工具用例可单独运行。未安装的 CLI 会标注跳过。Qoder 另用 `npm run test:qoder -- /path/to/qoder` 在禁网环境核对参数，预期止于登录。
+  - `node scripts/smoke-agents.mjs --tools` 检查读取。Claude Code、Pi、DSH 均能读回随机标记。Codex 的命令在外层网络隔离下遇到嵌套沙箱错误 71，验证了真实失败关联。成功命令与补丁仍用协议夹具验证。
+  - `node scripts/smoke-agents.mjs --mcp` 在临时配置中登记本机 [Codex MCP](https://developers.openai.com/codex/mcp/) 测试服务。该服务只提供一个[只读工具](https://modelcontextprotocol.io/specification/latest/server/tools)，不能指定路径。Codex 成功读回标记，开始与结束正确配对。活动不含原始工具名及文件正文。
+  - `node scripts/smoke-agents.mjs --write` 使用工作模式，让 Claude Code、Pi、DSH 分别在临时目录写入新文件。对照文件实际内容与 `file_changed` 的相对路径和工具编号，检查标记未进入活动。
 - `test:release` 检查校验和与可执行入口，从解包后的插件和应用分别离线验证智能气泡生成与保存、语义推荐、防重复提交，以及 SSH + Docker 任务的容器身份记录、中断恢复和手动核实。用空白的临时 desktop 配置验证安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
 
 以下集成测试可按需运行。SSH 测试单独的开发依赖不会进入生产包。Docker 测试使用本机已经存在的 `alpine:latest`，不拉取镜像，不挂载目录，完成后关闭临时容器。
@@ -139,8 +191,8 @@ npm run test:docker
 npm run test:docker -- --ssh
 ```
 
-SSH 测试使用真实 OpenSSH 客户端与通过私有管道连接的临时 ssh2 服务端，密钥在临时目录生成。目标端模拟 Docker，检查目标替换、目录错误、远程引擎和丢失主机密钥。
+SSH 测试使用真实 OpenSSH 客户端与通过私有管道连接的临时 ssh2 服务端，密钥在临时目录生成。目标端使用模拟 CLI 和模拟 Docker，检查 JSONL、目标替换、目录错误、远程引擎和丢失主机密钥。
 
-Docker 测试固定本机 Unix 端点和已有镜像 ID，显式设置 `--pull=never`、只读、禁网与非特权用户。加上 `--ssh` 时，私有 SSH 服务端会调用真实的 Docker CLI，在同一个隔离容器中验证身份、目录和多行输入。测试还会在容器里运行 `sleep`，用 `docker top` 观察取消客户端后的进程状态，确认相关任务仍在等待、无关任务可以领取。仅在停止该测试容器并验证后才核实解除。无需真实远程主机、模型账号或真实工作区。
+Docker 测试固定本机 Unix 端点和已有镜像 ID，显式设置 `--pull=never`、只读、禁网与非特权用户。加上 `--ssh` 时，私有 SSH 服务端会调用真实的 Docker CLI，在同一个隔离容器中验证身份、目录和多行输入。结构化部分让容器内的 shell 发出固定 JSONL，容器内没有安装模型 CLI。测试还会在容器里运行 `sleep`，用 `docker top` 观察取消客户端后的进程状态，确认相关任务仍在等待、无关任务可以领取。仅在停止该测试容器并验证后才核实解除。无需真实远程主机、模型账号或真实工作区。
 
 飞书按官方字段映射模拟事件、就绪、断开和重连，没有接入你的租户。登录项只在临时目录测试写入、语法和移除，不在真实用户环境注册。

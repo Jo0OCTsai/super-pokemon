@@ -5,10 +5,13 @@ import { enqueueRecord, startRecord, finishRecord } from './records.mjs'
 import { blockingJob, nextAvailable } from './scheduler.mjs'
 import { acceptsContainer, destination, approvedDestination } from './targets.mjs'
 import { contextFor, extractCandidate, proposeNote } from './memory.mjs'
+import { protocolFor } from './harness.mjs'
+import { currentRun, finishRun, recordDispatch, startRun, verifyRun } from './activity.mjs'
 
 function permissions(store, space, agent) {
   return { mode:space.mode, agent, personal:space.personal, policy:space.policy, refs:space.refs,
-    vault:store.config.vault, summary:space.summary, override:store.config.agents[agent] ?? null }
+    vault:store.config.vault, summary:space.summary, override:store.config.agents[agent] ?? null,
+    ...(space.output === 'text' ? {output:'text'} : {}) }
 }
 export function planOf(store, space, agent, prompt, items) {
   const excerpts = items ?? contextFor(store,space,prompt).payload.items
@@ -138,6 +141,7 @@ export function cancel(store, id) {
   })
 }
 function review(store, job, reason = '配置或任务资料发生变化，请复核') {
+  finishRun(store,job.id,'proposed',now())
   // The vault only exports titles with an active or executed approval.
   store.run("UPDATE jobs SET status='proposed',plan=NULL,started=NULL,reason=?,updated=? WHERE id=?", reason, now(), job.id)
   store.run('UPDATE job_routes SET reviews=reviews+1 WHERE job=?', job.id)
@@ -153,7 +157,8 @@ const preparing = record => record?.connection === 'preparing' && record.dispatc
 export function reviewTarget(store, job, reason) {
   store.tx(() => {
     const current = store.job(job.id)
-    if (current.status !== 'running' || !preparing(dispatchRecord(store, job.id))) return
+    if (current.status !== 'running' || !preparing(dispatchRecord(store, job.id)) ||
+      (job.runId && job.runId !== currentRun(store,job.id))) return
     if (current.stop) settle(store, job.id, 'cancelled', '', '', null, 'not_sent')
     else review(store, job, reason)
   })
@@ -173,8 +178,9 @@ export function claim(store) {
     store.run("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?", started, started, job.id)
     store.run("INSERT INTO job_dispatch(job,connection) VALUES(?,'preparing')", job.id)
     startRecord(store, 'job', job.id, job.updated, started, store.config.timeoutSeconds)
+    const runId = startRun(store,job,protocolFor(store.config,job.agent,space),started)
     store.markDirty(job.space)
-    return store.job(job.id)
+    return { ...store.job(job.id), runId }
   })
 }
 // Commit before handing over the input. A crash immediately after this
@@ -185,6 +191,7 @@ export function beginDispatch(store, job, sources, containerId = null, prepared,
     check(current.status === 'running' && !current.stop, '任务已取消或中断')
     const space = store.requireSpace(current.space)
     check(preparing(dispatchRecord(store, job.id)), '任务已派发')
+    if (job.runId) check(currentRun(store,job.id) === job.runId,'执行尝试已失效')
     const currentPlan = authorizedPlan(store, current, space)
     if (!currentPlan || current.plan !== job.plan || current.prompt !== job.prompt ||
         current.space !== job.space || current.agent !== job.agent ||
@@ -215,9 +222,11 @@ export function beginDispatch(store, job, sources, containerId = null, prepared,
       review(store, current, '任务 #' + holder.id + ' 已占用相关目录或共享资源，未发送任务')
       return false
     }
+    const time = now()
     check(store.run(`UPDATE job_dispatch SET dispatched=?,connection='sent',container_id=?
-      WHERE job=? AND connection='preparing'`, now(), containerId, job.id).changes, '任务已派发')
+      WHERE job=? AND connection='preparing'`, time, containerId, job.id).changes, '任务已派发')
     saveInputs(store, job.id, sources)
+    recordDispatch(store,job.id,time)
     return true
   })
 }
@@ -262,8 +271,7 @@ export function settle(store, id, status, output = '', error = '', issue = null,
       unverified:['执行状态待核实，资源仍受保护', 'error'],
     }[status]
     check(state, '结束状态无效')
-    const safe = clean(redact(output), 48000)
-    const { text, note } = status === 'succeeded' ? extractCandidate(safe) : { text:safe }
+    const { text, note } = status === 'succeeded' ? extractCandidate(clean(redact(output), 48000)) : { text:'' }
     const message = hold ? ({
       cancelled:'已请求取消，本机连接已结束',timeout:'执行超时，本机连接已结束',
       interrupted:'后台曾中断',lost:'连接异常结束',
@@ -274,6 +282,7 @@ export function settle(store, id, status, output = '', error = '', issue = null,
       connection, time, outcome, hold ? null : time, basis, id)
     store.run('UPDATE jobs SET status=?,result=?,error=?,updated=? WHERE id=?', status, text, message, time, id)
     finishRecord(store, 'job', id, hold ? null : time, issue)
+    finishRun(store,id,status,time,issue)
     if (note) proposeNote(store, { ...note, scope:job.space, job:id, origin:job.agent })
     store.emit({ source:'agent', key:'end:' + id, kind:state[1], space:job.space, job:id,
       title:job.space + ' · #' + id + ' ' + state[0],
@@ -300,6 +309,7 @@ export function verify(store, id, { stopped, reason = '' }) {
     store.run('UPDATE jobs SET status=?,updated=? WHERE id=?', job.stop ? 'cancelled' : 'interrupted', time, id)
     // Keep local execution duration separate from time spent awaiting review.
     store.run("UPDATE execution_records SET finished=? WHERE kind='job' AND ref=?", record.disconnected, id)
+    verifyRun(store,id,job.stop ? 'cancelled' : 'interrupted',time)
     store.run('UPDATE events SET seen=1 WHERE job=?', id)
     store.emit({ key:'verified:' + id, job:id, space:job.space, seen:true,
       title:'任务 #' + id + ' 已由本机用户核实并解除占用', body:'文件变更未回滚。' })

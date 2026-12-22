@@ -56,7 +56,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       const value = await perform(store, req.action, req.data)
       if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
-      if (!['monitor', 'job', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
+      if (!['monitor', 'job', 'executionEvents', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
         'previewBubbles', 'generateBubbles', 'cancelBubbles', 'inspect'].includes(req.action)) onAction(req.action)
     } catch (err) {
       send({ type: 'reply', id, error: line(redact(err.message), 300) })

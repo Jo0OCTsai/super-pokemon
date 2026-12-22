@@ -19,6 +19,7 @@ const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
 async function verifyWorkbench(folder) {
   for(const file of ['src/targets.mjs','src/transport.mjs','web/targets.js',
+    'src/harness.mjs','src/protocol.mjs','src/agent-events.mjs','src/activity.mjs','web/timeline.js',
     'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
     ...['idle','waiting','busy','happy','sleep','success','error'].map(name=>'web/pikachu/'+name+'.gif')]) {
@@ -37,6 +38,11 @@ async function verifyWorkbench(folder) {
   const store=new Store(mkdtempSync(join(dir,'route-check-')))
   try {
     seedDemo(store)
+    const activities=perform(store,'executionEvents',{id:2,after:0})
+    assert.equal(activities.simulated,true)
+    assert.equal(activities.events.at(-1).type,'run_completed')
+    assert.ok(activities.events.some(e=>e.type==='tool_completed'))
+    assert.equal(perform(store,'job',{id:2}).attempts[0].runId,activities.runId)
     assert.equal(snapshot(store).bubble,null)
     const tone='lively', agent='codex'
     const lines=await perform(store,'generateBubbles',{tone,agent,request:'release'})
@@ -66,8 +72,10 @@ async function verifyWorkbench(folder) {
     beginDispatch(store,claim(store),[],'a'.repeat(64))
     recover(store)
     assert.equal(perform(store,'monitor').unverified[0].id,id)
+    assert.equal(perform(store,'executionEvents',{id}).events.at(-1).type,'run_unverified')
     perform(store,'verify',{id,stopped:true})
     assert.equal(perform(store,'job',{id}).dispatch.basis,'verified')
+    assert.equal(perform(store,'executionEvents',{id}).events.at(-1).type,'run_verified')
   } finally { store.close() }
 }
 try {
@@ -104,7 +112,7 @@ try {
     }
     const bundle=join(dir,'super-pokemon.app')
     await verifyWorkbench(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/routing.png','docs/screens/semantic.png',
+    for(const file of ['docs/guide.md','docs/screens/monitor.png','docs/screens/timeline.png','docs/screens/routing.png','docs/screens/semantic.png',
       'docs/screens/ssh-docker.png','docs/screens/unverified.png','docs/screens/verify.png']) {
       for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
     }
@@ -141,6 +149,9 @@ try {
       assert.equal(load.online,true)
       assert.deepEqual(load.recent.map(r=>r.id),[2,1])
       assert.equal(load.running.length+load.queued.length,0)
+      const page=demoCli('events','2','--limit','2')
+      assert.equal(page.simulated,true)
+      assert.deepEqual(page.events.map(e=>e.type),['agent_completed','run_completed'])
       const draft=demoCli('job','4')
       assert.equal(draft.route.recommendation.space,'stream')
       assert.equal(draft.status,'proposed')

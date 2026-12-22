@@ -109,5 +109,6 @@ export async function prepareDocker(spec, probe) {
   if (!acceptsContainer(spec.docker,id))
     throw new TargetChanged('容器身份发生变化，未发送任务。若已更换容器，请登记新工作区')
   check(running === 'true', '请检查容器运行状态')
-  return { ...containerCommand(spec.docker,id,endpoint), gate:spec.gate, input:spec.input, containerId:id }
+  return { ...containerCommand(spec.docker,id,endpoint), gate:spec.gate, input:spec.input, containerId:id,
+    protocol:spec.protocol, root:spec.root }
 }

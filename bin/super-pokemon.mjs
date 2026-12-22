@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { Store } from '../src/store.mjs'
 import { check, which, defaultHome, line, redact, configAt, defaults } from '../src/common.mjs'
@@ -39,7 +41,7 @@ const usage = [
   '  spm space add ID PATH [--ssh HOST] [--docker NAME] [--agent codex]',
   '      [--container-id 完整ID] [--resource 共享资源标识]  SSH 与 Docker 可组合',
   '      [--label 名称] [--summary 用途] [--keywords 关键词] [--ref FILE ...]',
-  '      [--policy hybrid|vault] [--mode plan|work] [--personal]',
+  '      [--policy hybrid|vault] [--mode plan|work] [--output auto|text] [--personal]',
   '  spm space edit ID [同上] [--no-personal] [--no-resource]',
   '  spm routing [status|disable]   查看或关闭智能语义路由（默认关闭）',
   '  spm routing enable --space a,b [--agent codex]  允许用本机 Agent 比较所选工作区摘要',
@@ -55,7 +57,10 @@ const usage = [
   '  spm notes | review N save|reject|archive | recall SCOPE [关键词]',
   '  spm atlas [关键词]              个人索引、近期任务和按工作区取原文的指引',
   '  spm audit [SCOPE]              在本机检查缺失、修改、重复与长期未用的资料',
-  '  spm sync | events | read N|all | pause | resume | quiet | wake',
+  '  spm events                     查看最近通知',
+  '  spm events N [--run-id ID] [--after SEQ | --before SEQ] [--limit 1..100]',
+  '  spm events N --follow [--after SEQ]  逐行查看执行活动，结束或待核实时停止',
+  '  spm sync | read N|all | pause | resume | quiet | wake',
   '  spm skin add DIR | skin list | skin use NAME',
   '  spm ingest SOURCE              从 stdin 接收 JSON 通知（限本机调用）',
   '',
@@ -66,8 +71,9 @@ const usage = [
 ].join('\n')
 
 const opts = {
-  string: ['home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords'],
-  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','stopped'],
+  string: ['home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
+    'output','run-id','after','before','limit'],
+  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','stopped','follow'],
 }
 function parse(argv) {
   const options = { ref: { type: 'string', multiple: true } }
@@ -109,7 +115,7 @@ function spaceCommand(store,[operation,id,path],args) {
   const result=saveSpace(store,{
     id,root:path?(local?resolve(path):path):old.root,ssh:args.ssh,container:args.docker,
     containerId:args['container-id'],resource:args['no-resource']?'':args.resource,
-    mode:args.mode,agent:args.agent,label:args.label,policy:args.policy,refs:args.ref,
+    mode:args.mode,output:args.output,agent:args.agent,label:args.label,policy:args.policy,refs:args.ref,
     summary:args.summary,keywords:args.keywords,personal:args['no-personal']?false:args.personal,
   },edit)
   syncVault(store)
@@ -129,7 +135,7 @@ function preview(store, space, prompt, agent) {
   const s=result.space
   const {workspace,overview,references,items,stamp}=result
   return {workspace,overview,references,items,stamp,agent:result.agent,destination:location(s),
-    personal:s.personal,mode:s.mode,policy:s.policy,custom:result.agentInfo.custom,
+    personal:s.personal,mode:s.mode,policy:s.policy,custom:result.agentInfo.custom,protocol:result.agentInfo.protocol,
     warning:[s.kind!=='local' && '任务和引用资料将发送至目标环境。断线或取消后可能需核实现场。',
       s.container && !s.containerId && '首次派发前按名称绑定完整容器 ID。',
       result.agentInfo.argv && 'ZCode 在目标机进程参数中接收任务。'].filter(Boolean).join('')}
@@ -171,6 +177,39 @@ async function routeCommand(store, action, prompt, args) {
     const job = submit(store,input,route)
     return args.run ? approveCommand(store,job.id,args) : job
   })
+}
+async function activityCommand(store,id,args) {
+  const query = {id,runId:args['run-id']}
+  for (const key of ['after','before','limit']) {
+    if (args[key] == null) continue
+    check(/^\d+$/.test(args[key]),'请指定整数 --'+key)
+    query[key] = Number(args[key])
+  }
+  if (!args.follow) return perform(store,'executionEvents',query)
+  check(query.before == null,'实时跟随只支持 --after')
+  query.after ??= 0
+  try {
+    await pipeline(followActivities(store,query),process.stdout,{end:false})
+  } catch (error) {
+    // A reader such as `head` may intentionally stop after the first row.
+    if (error.code !== 'EPIPE') throw error
+  }
+}
+async function* followActivities(store,query) {
+  for (;;) {
+    const page = perform(store,'executionEvents',query)
+    if (page.status === 'queued' && !query.runId) {
+      await delay(400)
+      continue
+    }
+    query.runId = page.runId
+    if (page.firstSeq > query.after+1) console.error('更早的活动已清理，从 #'+page.firstSeq+' 继续')
+    for (const event of page.events) yield JSON.stringify({...event,simulated:page.simulated})+'\n'
+    query.after = page.nextSeq
+    if (page.hasMore) continue
+    if (page.runStatus !== 'running') return
+    await delay(400)
+  }
 }
 async function command(store,action,rest,args) {
   const [a,b,...tail]=rest
@@ -219,7 +258,7 @@ async function command(store,action,rest,args) {
     case 'jobs':return store.many('SELECT id,prompt,origin,space,agent,status,feedback,updated FROM jobs ORDER BY id DESC LIMIT 100')
     // Keep the original local CLI field. The workbench never needs raw adapter arguments.
     case 'job':return store.read(()=>({...perform(store,'job',{id}),plan:store.job(id).plan}))
-    case 'events':return store.many('SELECT * FROM events ORDER BY id DESC LIMIT 100')
+    case 'events':return a == null ? store.many('SELECT * FROM events ORDER BY id DESC LIMIT 100') : activityCommand(store,id,args)
     case 'note':{
       const note=proposeNote(store,{scope:a,kind:b,body:tail.join(' ')})
       return args.save&&note.status==='pending'?reviewNote(store,note.id,'save'):note
@@ -258,7 +297,7 @@ async function main() {
   if(!action||args.help||action==='help') return print(usage)
   const editing=action==='space' && ['add','edit'].includes(rest[0])
   if (editing) check(rest.length<=3,'每次只能指定一个工作目录，含空格的路径请加引号')
-  for (const flag of ['ssh','docker','resource','no-resource','container-id','mode','policy','ref','personal','no-personal','label','summary','keywords']) {
+  for (const flag of ['ssh','docker','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
     if (args[flag] != null) check(editing,'--'+flag+' 只能用于登记或编辑工作区')
   }
   for (const flag of ['agent','space','home']) if (args[flag]!=null) check(args[flag].trim(),'--'+flag+' 不能为空')
@@ -267,6 +306,10 @@ async function main() {
   if (args.agent!=null) check(choosing || editing || action==='preview','此命令不支持 --agent')
   if (args.vault!=null) check(action==='init','--vault 只能用于 init')
   if (['approve','cancel','verify'].includes(action)) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
+  if (action==='events' && rest.length) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
+  for (const flag of ['after','before','limit','run-id','follow']) {
+    if (args[flag]!=null) check(action==='events' && rest.length===1,'--'+flag+' 只用于 events 任务编号')
+  }
   if(args.stamp!=null) check(action==='approve'||(action==='ask'&&args.run),'预览指纹只能用于 approve 或 ask --run')
   if(args.stopped||args.reason!=null) check(action==='verify','核实选项只能用于 verify')
   if(action==='inspect') return print(inspectLocal(resolve(rest[0]||'.')))
@@ -274,7 +317,7 @@ async function main() {
   const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
   // A broken dispatch configuration must not prevent checking, cancelling
   // or explicitly resolving an existing reservation. Never enqueue here.
-  const recovery=['monitor','job','cancel','verify','stop'].includes(action)
+  const recovery=['monitor','job','events','cancel','verify','stop'].includes(action)
   const store=new Store(home,recovery?defaults():undefined)
   try {
     if(recovery) {

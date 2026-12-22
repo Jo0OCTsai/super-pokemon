@@ -68,6 +68,8 @@ export function saveSpace(store, input, edit = false) {
   check(['vault', 'hybrid'].includes(policy), '存储策略无效')
   const mode = input.mode ?? before?.mode ?? 'plan'
   check(['plan', 'work'].includes(mode), '权限模式无效')
+  const output = input.output ?? before?.output ?? 'auto'
+  check(['auto','text'].includes(output), '输出方式应为 auto 或 text')
   const agent = input.agent ?? before?.agent ?? 'codex'
   check(store.agents.includes(agent), '未知的 Agent')
   const personal = input.personal ?? before?.personal ?? false
@@ -96,13 +98,13 @@ export function saveSpace(store, input, edit = false) {
       check(!store.one("SELECT id FROM jobs WHERE space=? AND status='queued'", id),
         '该工作区有排队中的任务，请稍后编辑')
     }
-    store.run('INSERT INTO spaces(id,label,root,ssh,container,containerId,resource,agent,policy,mode,personal,summary,refs,keywords,touched) ' +
-      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)' + (edit ? ' ON CONFLICT(id) DO UPDATE SET label=excluded.label,' +
+    store.run('INSERT INTO spaces(id,label,root,ssh,container,containerId,resource,agent,policy,mode,personal,summary,refs,keywords,touched,output) ' +
+      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)' + (edit ? ' ON CONFLICT(id) DO UPDATE SET label=excluded.label,output=excluded.output,' +
       'agent=excluded.agent, policy=excluded.policy, mode=excluded.mode, personal=excluded.personal,' +
       'containerId=excluded.containerId,resource=excluded.resource,' +
       'summary=excluded.summary,refs=excluded.refs,keywords=excluded.keywords,touched=excluded.touched' : ''),
       id, label, root, ssh, container, containerId, resource, agent, policy, mode, Number(personal), summary,
-      JSON.stringify(refs), keywords, now())
+      JSON.stringify(refs), keywords, now(), output)
     store.markDirty(id)
     return store.space(id)
   })

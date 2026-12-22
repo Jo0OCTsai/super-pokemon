@@ -36,7 +36,7 @@ function locationFields(s,edit) {
 // Each environment keeps its own unsaved document hints, permissions and
 // container identity. Carry the SSH node over only for a new SSH draft.
 function locationDraft() {
-  const fields=['root','container','containerId','resource','spaceId','label','summary','keywords','agent','mode','policy','refs']
+  const fields=['root','container','containerId','resource','spaceId','label','summary','keywords','agent','mode','outputMode','policy','refs']
   return {values:Object.fromEntries(fields.map(k=>[k,val(k)])),personal:checked('personal'),ssh:val('ssh')}
 }
 function updateLocation() {

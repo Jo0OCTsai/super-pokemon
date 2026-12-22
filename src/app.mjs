@@ -7,9 +7,10 @@ import { initialRoute, routeRecord } from './router.mjs'
 import { semanticRouter } from './semantic.mjs'
 import { bubbleGenerator, bubbleOptions, bubbleSettings, bubbleTones, petBubbles, previewBubbles } from './bubbles.mjs'
 import { executionDetail, executionMonitor } from './monitor.mjs'
+import { attempts, currentActivity, executionEvents } from './activity.mjs'
 import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planOf, jobView } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
-import { availability } from './execution.mjs'
+import { availability, capabilities, protocolFor } from './harness.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
 import { skins, addSkin, setFeishu, setSemanticRouting, switchVault, getSkin, currentSkin } from './settings.mjs'
@@ -35,6 +36,8 @@ function boardState(store) {
   counts.hits = store.one('SELECT coalesce(sum(hits),0) AS n FROM notes').n
   const paused = store.get('paused', false)
   const monitor = executionMonitor(store)
+  counts.tools = monitor.running.reduce((n,row)=>n+(row.activity?.activeCount||0),0)
+  counts.issues = monitor.running.filter(row=>['failed','warning'].includes(row.activity?.latest?.status)).length
   const hint=store.get('directoryHint')
   const quiet = store.get('quiet', 0)
   const hidden = store.get('hidden', false)
@@ -87,7 +90,8 @@ function preview(store,data) {
   const payload=contextFor(store,space,prompt).payload
   const plan=planOf(store,space,agent,prompt,payload.items)
   const stamp=createHash('sha256').update(JSON.stringify([plan,data.id||null,route])).digest('hex')
-  return {...payload,stamp,space,route,agent,agentInfo:availability(store)[agent]}
+  const protocol=protocolFor(store.config,agent,space)
+  return {...payload,stamp,space,route,agent,agentInfo:{...availability(store)[agent],protocol,capabilities:capabilities(protocol)}}
 }
 
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
@@ -116,6 +120,7 @@ export function perform(store, action, data = {}) {
       return options
     }
     case 'monitor': return executionMonitor(store)
+    case 'executionEvents': return executionEvents(store,data)
     case 'plan': return store.read(()=>{
       const plan=getPlan(store,id)
       return {...plan,execution:executionDetail(store,'plan',plan)}
@@ -144,7 +149,8 @@ export function perform(store, action, data = {}) {
       const destination = job.status === 'proposed' && job.space ? location(store.requireSpace(job.space)) : approvedDestination(plan)
       const dispatch = dispatchRecord(store,id)
       if (destination && dispatch?.containerId) destination.containerId = dispatch.containerId
-      return {...job,item,destination,dispatch,route:routeRecord(store,job),execution:executionDetail(store,'job',job)}
+      return {...job,item,destination,dispatch,route:routeRecord(store,job),execution:executionDetail(store,'job',job),
+        activity:currentActivity(store,id),attempts:attempts(store,id)}
     })
     case 'context': return store.read(()=>preview(store,data))
     case 'recall': return recall(store, data.scope, clean(data.query), { workspaceOnly: true })

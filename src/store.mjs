@@ -57,6 +57,27 @@ const trackingSchema = `
     WHERE finished IS NOT NULL;
 `
 
+// The notification inbox and dsh session cursors have unrelated retention and
+// trust boundaries. Only this daemon produces events for execution attempts.
+const activitySchema = `
+  CREATE TABLE execution_runs (
+    id INTEGER PRIMARY KEY, run_id TEXT UNIQUE NOT NULL, job INTEGER NOT NULL REFERENCES jobs(id),
+    agent TEXT NOT NULL, protocol TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER,
+    status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, simulated INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX job_runs ON execution_runs(job,id DESC);
+  CREATE UNIQUE INDEX active_run ON execution_runs(job) WHERE finished IS NULL;
+  CREATE INDEX closed_runs ON execution_runs(finished,id) WHERE finished IS NOT NULL;
+  CREATE TABLE execution_events (
+    run_id TEXT NOT NULL REFERENCES execution_runs(run_id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+    timestamp INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL, summary TEXT NOT NULL,
+    tool_call_id TEXT, duration_ms INTEGER, metadata TEXT, PRIMARY KEY(run_id,seq)
+  ) WITHOUT ROWID;
+  CREATE INDEX tool_events ON execution_events(run_id,tool_call_id,type) WHERE tool_call_id IS NOT NULL;
+  ALTER TABLE spaces ADD COLUMN output TEXT NOT NULL DEFAULT 'auto' CHECK(output IN ('auto','text'));
+  PRAGMA user_version=4;
+`
+
 const busy = error => (error?.errcode & 255) === 5
 
 // Only retry transactions that record an already-observed result. Never
@@ -173,23 +194,26 @@ function initialize(store, path) {
   const { db } = store
   const version = () => store.one('PRAGMA user_version').user_version
   const initial = version()
-  check(initial >= 0 && initial <= 3, '数据由更高版本的超级精灵创建，请先升级插件')
+  check(initial >= 0 && initial <= 4, '数据由更高版本的超级精灵创建，请先升级插件')
   mode600(path)
   enableWal(store)
-  if (initial === 3) return db.exec(trackingSchema + dispatchGuard)
+  if (initial === 4) return db.exec(trackingSchema + dispatchGuard)
   let release
   // Rebuild the referenced table in one transaction, including the FK check.
   db.exec('PRAGMA foreign_keys=OFF')
   try {
     store.tx(() => {
       const current = version()
-      if (current === 3) return
-      check(current >= 0 && current < 3, '请先升级超级精灵')
+      if (current === 4) return
+      check(current >= 0 && current < 4, '请先升级超级精灵')
       release = check(acquire(store), '请先停止旧版超级精灵后台，再升级数据库')
       if (current < 2) db.exec(schema)
       db.exec(trackingSchema)
-      validateLegacy(store)
-      db.exec(upgrade + dispatchGuard)
+      if (current < 3) {
+        validateLegacy(store)
+        db.exec(upgrade)
+      }
+      db.exec(dispatchGuard + activitySchema)
       check(!store.one('PRAGMA foreign_key_check'), '数据库关联异常，升级已取消')
     })
   } finally {

@@ -11,7 +11,7 @@ import { cli } from '../src/common.mjs'
 import { saveSpace } from '../src/spaces.mjs'
 import { saveConfig } from '../src/settings.mjs'
 import { perform } from '../src/app.mjs'
-import { approve, cancel, claim, submit } from '../src/jobs.mjs'
+import { approve, cancel, claim, submit, verify } from '../src/jobs.mjs'
 import { launchSpec, runProcess, Workers } from '../src/execution.mjs'
 import { unixEndpoint } from '../src/transport.mjs'
 
@@ -34,8 +34,8 @@ function transport(t) {
   saveConfig(store,{ agents:{probe} })
   const target = { id:'api', ssh:host, container:'dev', root:dir, agent:'probe' }
   const spec = (changes={})=>launchSpec(store.config,{...target,...changes},'probe',prompt)
-  const work = () => {
-    const job=queue(store)
+  const work = space => {
+    const job=queue(store,space)
     const workers=new Workers(store)
     workers.tick()
     return { workers, id:job.id, task:workers.active.get(job.id).task }
@@ -153,6 +153,94 @@ test('客户端返回零和看似成功的 stdout 不能替代目标退出回报
   assert.equal(job.dispatch.basis,null)
   assert.equal(job.result,'')
   assert.equal(job.destination.containerId,containerId)
+})
+
+const codexFrames = readFileSync(new URL('fixtures/codex.jsonl',import.meta.url),'utf8')
+const timeline = (store,id)=>perform(store,'executionEvents',{id}).events
+
+test('四种执行组合共用结构化适配器，传输仍需校验目标、放行和退出回报', async t=>{
+  const {root,store,target,commands,work}=transport(t)
+  writeFileSync(join(root,'codex'),'#!/bin/sh\n'+
+    'test "$1" = exec && test "$2" = --json && grep -q 离线机密样本 || exit 32\n'+
+    'cat <<\'EOF\'\n'+codexFrames+'EOF\n',{mode:0o700})
+  for (const ssh of ['',host]) for (const container of ['','dev']) {
+    const id='api'+(ssh?'-ssh':'')+(container?'-docker':'')
+    saveSpace(store,{...target,id,ssh,container,agent:'codex'})
+    const a=work(id)
+    await a.task
+    const job=detail(store,a.id)
+    assert.equal(job.status,'succeeded',job.error)
+    assert.equal(job.result,'已检查 🍃 中文 "引号" & <标记>\n第二行')
+    assert.equal(job.dispatch.basis,ssh||container?'target_exit':'local_exit')
+    assert.equal(job.dispatch.containerId,container?containerId:null)
+    const rows=timeline(store,a.id)
+    assert.deepEqual(rows.slice(0,3).map(e=>e.type),['run_started','input_permitted','session_started'])
+    assert.deepEqual(rows.slice(-2).map(e=>e.type),['agent_completed','run_completed'])
+    assert.equal(rows.filter(e=>e.type==='tool_completed').length,2)
+    assert.equal(rows.at(-1).status,'succeeded')
+    assert.doesNotMatch(JSON.stringify(rows),/private-|离线机密样本|第二行/)
+  }
+  assert.doesNotMatch(JSON.stringify(commands()),/离线机密样本/)
+})
+
+test('已收到完整回答及客户端退出零，缺失目标退出回报仍须保留共享资源，不采纳结果或记忆', async t=>{
+  const {store,local,target,configure,commands,work}=transport(t)
+  saveSpace(store,{...target,agent:'codex',resource:'shared'})
+  local('mirror',{resource:'shared',agent:'probe'})
+  local('other',{agent:'probe'})
+  const end='{"type":"run_completed","status":"succeeded","evidence":"target_exit"}\n'
+  const output=codexFrames.replace('第二行','第二行\\nSUPER_POKEMON_NOTE {\\"kind\\":\\"memory\\",\\"body\\":\\"不应采纳\\"}')
+  configure({drop:true,fakeSuccess:true,stdout:output+end,linger:1200})
+  const a=work()
+  const b=queue(store,'mirror'), c=queue(store,'other')
+  await until(()=>timeline(store,a.id).at(-1)?.type==='agent_completed',7000)
+  assert.equal(store.job(a.id).status,'running')
+  assert.equal(store.job(a.id).result,'')
+  a.workers.tick()
+  assert.equal(store.job(b.id).status,'queued')
+  await a.workers.active.get(c.id).task
+  assert.equal(store.job(c.id).status,'succeeded')
+  await a.task
+  const job=detail(store,a.id)
+  assert.equal(job.status,'unverified')
+  assert.equal(job.dispatch.released,null)
+  assert.equal(job.dispatch.basis,null)
+  assert.equal(job.result,'')
+  assert.equal(store.one('SELECT count(*) AS n FROM notes WHERE job=?',a.id).n,0)
+  assert.equal(timeline(store,a.id).at(-1).type,'run_unverified')
+  assert.ok(!timeline(store,a.id).some(e=>e.type==='run_completed'))
+  a.workers.tick()
+  assert.equal(store.job(b.id).status,'queued')
+  assert.equal(commands().filter(c=>c.received).length,1)
+  verify(store,a.id,{stopped:true})
+  assert.equal(timeline(store,a.id).at(-1).type,'run_verified')
+  a.workers.tick()
+  await a.workers.active.get(b.id).task
+  assert.equal(store.job(b.id).status,'succeeded')
+})
+
+test('远端拒绝流式参数、输出损坏或非零退出均只发一次，凭退出回报结束占用', async t=>{
+  const {root,store,target,commands,work}=transport(t)
+  saveSpace(store,{...target,agent:'codex'})
+  let invocations=0
+  for(const [script,reason] of [
+    ['echo "unexpected argument --json private-secret" >&2; exit 2',/文本模式/],
+    ['printf "{bad: private-broken"',/完整/],
+    ['cat <<\'EOF\'\n'+codexFrames+'EOF\nexit 3',/退出 3/],
+  ]) {
+    writeFileSync(join(root,'codex'),'#!/bin/sh\ncat >/dev/null\n'+script+'\n',{mode:0o700})
+    const a=work()
+    await a.task
+    const job=detail(store,a.id)
+    assert.equal(job.status,'failed')
+    assert.equal(job.dispatch.basis,'target_exit')
+    assert.ok(job.dispatch.released)
+    assert.match(job.error,reason)
+    assert.equal(job.result,'')
+    assert.doesNotMatch(JSON.stringify(timeline(store,a.id))+job.error,/private-/)
+    a.workers.tick()
+    assert.equal(commands().filter(c=>c.bin==='docker' && c.args[0]==='exec').length,++invocations)
+  }
 })
 
 test('目标路径是文件或软链接时不放行输入，不自动创建目录', async t=>{
@@ -288,6 +376,37 @@ function offlineChannel(beforeSend, replies, { controller = new AbortController(
   })
   return {proc,task}
 }
+
+test('放行前结构化 stdout 无权发送任务，可靠退出与取消竞争时仍接收管道尾部',async()=>{
+  for (const early of [true,false]) {
+    const ctrl=new AbortController()
+    let sent=0
+    const rows=[]
+    const child=Object.assign(new EventEmitter(),{
+      stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),
+    })
+    const input={bin:'offline',args:[],runtime:'ssh',input:prompt,gate:'spm-test',protocol:'codex'}
+    const task=runProcess(input,{...options(),agent:'codex',signal:ctrl.signal,
+      beforeSend:()=>sent++,onEvent:e=>rows.push(e),spawnChild:()=>child})
+    if(early) child.stdout.write(codexFrames)
+    child.stderr.write('\nspm-test:ready\n')
+    child.stdout.write(codexFrames.slice(0,-30))
+    child.stderr.write('\nspm-test:exit:0\n')
+    ctrl.abort(new Error('同时取消'))
+    child.stdout.write(codexFrames.slice(-30))
+    child.emit('close',0,null)
+    if(early) {
+      await assert.rejects(task,/放行前/)
+      assert.equal(sent,0)
+      assert.equal(rows.length,0)
+      assert.equal(child.stdin.readableLength,0)
+    } else {
+      assert.equal(await task,'已检查 🍃 中文 "引号" & <标记>\n第二行')
+      assert.equal(sent,1)
+      assert.equal(rows.at(-1).type,'agent_completed')
+    }
+  }
+})
 
 test('仅按顺序收到一次完整就绪与合法退出码时才采信目标终态', async ()=>{
   const sent=[]

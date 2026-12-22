@@ -5,7 +5,25 @@ import { saveSpace } from './spaces.mjs'
 import { now } from './common.mjs'
 import { receive } from './events.mjs'
 import { proposeNote, reviewNote, syncVault } from './memory.mjs'
-import { submit, approve, claim, settle, feedback } from './jobs.mjs'
+import { submit, approve, claim, beginDispatch, settle, feedback } from './jobs.mjs'
+import { activityBuffer } from './activity.mjs'
+
+// Synthetic activities stay in the explicitly marked, temporary demo store.
+function sampleSteps() {
+  const read = {toolCallId:'t1',metadata:{action:'read',path:'README.md'}}
+  const search = {toolCallId:'t2',metadata:{action:'search'}}
+  return [
+    [250, {type:'session_started'}],
+    [250, {type:'turn_started'}],
+    [400, {type:'tool_started',...read}],
+    [450, {type:'tool_started',...search}],
+    [1000,{type:'tool_completed',status:'completed',durationMs:1450,...read}],
+    [1150,{type:'tool_completed',status:'completed',durationMs:2150,...search}],
+    [650, {type:'message_completed'}],
+    [500, {type:'turn_completed'}],
+    [150, {type:'agent_completed'}],
+  ]
+}
 
 // An actual temporary store, with the model and event stream replaced. Never contacts an account.
 export function seedDemo(store) {
@@ -31,10 +49,22 @@ export function seedDemo(store) {
   ]) {
     const j = submit(store, { space, prompt })
     approve(store, j.id)
-    claim(store)
+    const old = now() - (3 - j.id) * 1300_000
+    const job = claim(store)
+    beginDispatch(store,job,[],null,undefined,{simulated:true})
+    const events = activityBuffer(store,job.runId)
+    let timestamp = old-5800
+    for (const [ms,row] of sampleSteps()) {
+      timestamp+=ms
+      events.push({...row,timestamp})
+    }
+    store.tx(events.close())
     settle(store, j.id, 'succeeded', output)
     if (j.id === 1) feedback(store, j.id, 'useful')
-    const old = now() - (3 - j.id) * 1300_000
+    store.run('UPDATE execution_runs SET started=?,finished=? WHERE job=?',old-60000,old,j.id)
+    store.run('UPDATE job_dispatch SET dispatched=?,disconnected=?,released=? WHERE job=?',old-59000,old,old,j.id)
+    store.run(`UPDATE execution_events SET timestamp=CASE type WHEN 'run_started' THEN ? WHEN 'input_permitted' THEN ?
+      WHEN 'run_completed' THEN ? ELSE timestamp END WHERE run_id=?`,old-60000,old-59000,old,job.runId)
     store.run('UPDATE jobs SET created=?,started=?,updated=? WHERE id=?', old - 80000, old - 60000, old, j.id)
     store.run("UPDATE execution_records SET queued=?,started=?,finished=? WHERE kind='job' AND ref=?",old-67000,old-60000,old,j.id)
     store.run('UPDATE events SET created=?,seen=1 WHERE job=?', old, j.id)
@@ -48,8 +78,12 @@ export function seedDemo(store) {
   store.service('feishu', '演示数据')
   syncVault(store)
 }
-export async function demoRunner(spec, { agent, signal }) {
-  await delay(3500, undefined, { signal })
+export async function demoRunner(spec, { agent, signal, onEvent }) {
+  if (spec.protocol === 'text') await delay(3500, undefined, { signal })
+  else for (const [ms,row] of sampleSteps()) {
+    await delay(ms, undefined, { signal })
+    onEvent({...row,timestamp:now()})
+  }
   return '演示任务已走完分发流程。\n\n本次选择 ' + agent + '，可在下方核对所用资料。演示模式未连接外部服务，也没有执行实际任务。' +
     '\n\n你可以点击「有帮助」记录反馈，或去记忆库审核下面这条演示笔记。' +
     '\nSUPER_POKEMON_NOTE {"kind":"memory","body":"排查问题先保留最小复现步骤，再对照工作区规范列出验证项。"}'

@@ -414,6 +414,8 @@ function asV2(store) {
     DROP TABLE spaces;
     ALTER TABLE spaces_old RENAME TO spaces;
     DROP TRIGGER IF EXISTS require_dispatch_release;
+    DROP TABLE execution_events;
+    DROP TABLE execution_runs;
     DROP TABLE job_dispatch;
     DROP INDEX single_writer;
     CREATE UNIQUE INDEX single_writer ON jobs(space) WHERE status='running';
@@ -445,7 +447,7 @@ test('v2 升级与重复打开保留历史、关联、授权和有效队列，�
   const migrated = new Store(home)
   const other = new Store(home)
   try {
-    assert.equal(other.one('PRAGMA user_version').user_version,3)
+    assert.equal(other.one('PRAGMA user_version').user_version,4)
     assert.equal(other.one('PRAGMA foreign_keys').foreign_keys,1)
     assert.equal(other.one('PRAGMA foreign_key_check'),undefined)
     assert.equal(other.one('PRAGMA integrity_check').integrity_check,'ok')
@@ -487,7 +489,7 @@ test('更高版本拒绝打开，旧库异常关联使整个迁移回滚', t => 
   try {
     assert.equal(db.prepare('PRAGMA user_version').get().user_version,2)
     assert.equal(db.prepare('SELECT kind FROM spaces').get().kind,'local')
-    db.exec('PRAGMA user_version=4')
+    db.exec('PRAGMA user_version=5')
     assert.throws(()=>new Store(home),/更高版本/)
   } finally { db.close() }
 })

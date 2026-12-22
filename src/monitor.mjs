@@ -2,6 +2,7 @@ import { location } from './targets.mjs'
 import { now } from './common.mjs'
 import { resourceIndex, waitingReasons } from './scheduler.mjs'
 import { executionRecord } from './records.mjs'
+import { currentActivity } from './activity.mjs'
 
 export function daemonOnline(service) {
   return !!service?.owner && now() - service.heartbeat < 15000
@@ -31,6 +32,7 @@ function liveLoad(store) {
     unverified:rows.filter(r=>r.status==='unverified'),
     queued:rows.filter(r=>r.status==='queued'),
   }
+  for (const row of load.running) if (row.kind === 'job') row.activity = currentActivity(store,row.id)
   if (!load.queued.length && !load.unverified.length) return load
   const index = resourceIndex(store)
   for (const row of load.unverified) {
