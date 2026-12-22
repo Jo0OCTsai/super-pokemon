@@ -30,6 +30,7 @@ export function redact(input) {
   // Redact the same spelling that will remain after cleaning for display.
   return stripControls(String(input ?? ''))
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[私钥已隐藏]')
+    .replace(/(?:密码|口令|密钥|访问令牌|认证令牌|刷新令牌|会话令牌|授权码|认证凭据)["'”]?[ \t]*[:=：][^\n]*/g, '[认证信息已隐藏]')
     .replace(/\b(?:(?:set-)?cookie|(?:proxy-)?authorization)["']?[ \t]*[:=：][^\n]*/gi, '[认证信息已隐藏]')
     .replace(/(\b(?:[\w-]{1,128}[_-])?(?:api[ _-]?key|(?:(?:access|refresh|id|session|auth)[ _-]?)?token|password|(?:client[ _-]?)?secret|credentials?)[ \t]*(?:["'][ \t]*)?[:=：][ \t]*|--(?:api-key|password|access-token|token|cookie)[ \t]+)(?:"(?:[^"\\\n]|\\.)*(?:"|$)|'(?:[^'\\\n]|\\.)*(?:'|$)|(?:(?:Bearer|Basic)[ \t]+)?[^\s,}]+)/gim, '$1[已隐藏]')
     .replace(/(\b(?:https?|ssh|postgres(?:ql)?|redis|mysql|mongodb(?:\+srv)?):\/\/[^/\s@:]+:)[^\s/@]+@/gi, '$1[已隐藏]@')
@@ -92,6 +93,14 @@ export function configAt(home) {
   for (const [id, agent] of Object.entries(config.agents)) {
     check(/^[a-z][a-z0-9_-]{0,24}$/.test(id) && !Object.hasOwn(Object.prototype,id) && validBin(agent?.bin), 'Agent 名称或可执行文件无效')
     check(Array.isArray(agent.args) && agent.args.every(arg => typeof arg === 'string' && !arg.includes('\0')), 'Agent args 必须是静态字符串数组')
+    if (Object.hasOwn(agent,'acp')) {
+      const {acp}=agent
+      check(acp && typeof acp==='object' && typeof acp.version==='string' && acp.version.length<=64 &&
+        Object.keys(acp).every(k=>['version','plan','work'].includes(k)) &&
+        ['plan','work'].some(k=>Array.isArray(acp[k])) && ['plan','work'].every(k=>!Object.hasOwn(acp,k) ||
+          Array.isArray(acp[k]) && acp[k].every(arg=>typeof arg==='string' && !arg.includes('\0'))),
+        '自定义 ACP 需配置 version 和对应模式的固定参数')
+    }
     check(!Object.hasOwn(agent,'passEnv') || Array.isArray(agent.passEnv) && agent.passEnv.every(k=>
       typeof k === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)), 'Agent passEnv 只能列出需要传给本机程序的环境变量名')
   }

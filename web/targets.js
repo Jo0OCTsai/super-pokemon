@@ -102,8 +102,12 @@ function runnerCard(s) {
 }
 function runnerSheet(s,c=s.runnerCheck) {
   const r=c?.report
-  const rows=r?`<b>上次能力</b><span>${esc(runnerCapabilities(r))}</span>
-    <b>最后确认</b><span>${traceTime(c.confirmed)} · 协议 v${r.v}</span>
+  const interaction=c?.interaction
+  const dialog=interaction?(interaction.available?'节点与策略支持 v'+interaction.version+'，发送时仍须握手':interaction.detail):
+    '未核对或仅支持单次任务'
+  const rows=r?`<b>单次任务</b><span>${esc(runnerCapabilities(r))}</span>
+    <b>交互会话</b><span>${esc(dialog)}${interaction?' · '+traceTime(interaction.checked):''}</span>
+    <b>最后确认</b><span>${traceTime(c.confirmed)} · 基础协议 v${r.v}</span>
     <b>节点名额</b><span>已占用 ${r.used} / ${r.limit} · 执行用户 UID ${r.uid}</span>`:''
   const status=!c?'尚未检查':c.status==='ready'?'检查通过':c.detail+' · '+traceTime(c.checked)
   sheet('runner','检查 Runner · '+s.label,`<div class="tint summary-grid selectable">
@@ -128,8 +132,11 @@ async function checkRunner(id) {
 async function verifySheet(id) {
   const source=currentSheet
   const job=await rpc('job',{id})
-  if(currentSheet!==source) return
-  if(job.status!=='unverified') return showJob(id,source)
+  // A live status refresh may have rebuilt the same result sheet while
+  // the detail query was in flight. Preserve an intentional navigation.
+  if(currentSheet!==source && !(source?.kind==='result' && currentSheet?.kind==='result' &&
+      currentSheet.id===id && source.id===id)) return
+  if(job.status!=='unverified') return showJob(id,currentSheet)
   const waiting=state.monitor.queued.filter(r=>r.reasons.some(reason=>reason.job===id))
   const next=waiting.length?waiting.length+' 个等待任务可能立即执行。':'其他任务将能使用此资源。'
   const runner=job.runner

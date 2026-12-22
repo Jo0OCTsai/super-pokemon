@@ -1,3 +1,5 @@
+import { runSessionJob } from './session-worker.mjs'
+import { managed } from './session-ledger.mjs'
 import { check, configAt } from './common.mjs'
 import { launchSpec } from './harness.mjs'
 import { runProcess, ExecutionTimeout } from './process.mjs'
@@ -43,6 +45,7 @@ export class Workers {
     const store = this.store
     const events = activityBuffer(store,job.runId)
     const save = write => recordResult(write, () => this.closing)
+    if (managed(job)) return runSessionJob(store,job,signal,events,save,this.remote)
     let result, failure, issue, evidence, sent = false, reviewed = false
     try {
       signal.throwIfAborted()

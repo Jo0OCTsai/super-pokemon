@@ -6,7 +6,8 @@
   const quiet = () => state.hidden || state.quiet > Date.now()
   const messages = { success:'任务已完成', error:'有一项工作未完成', message:'收到新消息', attention:'有件事需要你确认',
     proposal:'有新任务待确认', note:'有笔记待审核', plan:'分工已就绪' }
-  const notice = event => event.text || messages[event.kind] || '工作台有新动态'
+  const notice = event => event.text || (event.kind==='attention' && state.counts?.requests ?
+    state.counts.questions?'会话等待补充信息':'会话等待审批':'') || messages[event.kind] || '工作台有新动态'
   function speak(text, duration = 3800, mood, eventId) {
     clearTimeout(timer)
     showing = eventId
@@ -47,7 +48,7 @@
       host.dataset.look = msg.on ? 1 : 0
       if (msg.on && !speech.classList.contains('on') && !quiet()) {
         const n = state.counts?.proposed
-        const text=state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
+        const text=state.counts?.requests?'有会话等待回应':state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
           state.counts?.issues?'执行中有异常提示':state.counts?.tools?'正在使用工具':'双击打开工作台 · 右键菜单'
         speak(state.hoverText || text,2600,state.tipPose)
       }

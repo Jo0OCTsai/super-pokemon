@@ -79,7 +79,7 @@ export function syncVault(store) {
       lines.push('- [[工作区/' + s.id + '/' + title + '|' + title + ']]' + (n.job ? ' · 任务 #' + n.job : ''))
     }
     lines.push('', '## 近期任务', '')
-    for (const j of store.many('SELECT id,prompt,status,agent,feedback,plan IS NOT NULL AS approved FROM jobs WHERE space=? ORDER BY id DESC LIMIT 40', space)) {
+    for (const j of store.many("SELECT id,prompt,status,agent,feedback,plan IS NOT NULL AS approved FROM jobs WHERE space=? AND origin<>'session.turn' ORDER BY id DESC LIMIT 40", space)) {
       const title = j.approved ? safeMd(j.prompt) : '未确认，正文仅在本机显示'
       lines.push('- #' + j.id + ' · ' + j.status + ' · ' + j.agent + ' · ' + title + (j.feedback ? ' · ' + j.feedback : ''))
     }
@@ -240,7 +240,7 @@ export function workspaceIndex(store, query = '') {
   return store.spaces().map(s=>{
     const refs=s.policy==='hybrid'?s.refs:[]
     const recent=store.many('SELECT id,agent,status,feedback,updated,CASE WHEN plan IS NULL THEN NULL ELSE substr(prompt,1,140) END AS title '+
-      'FROM jobs WHERE space=? ORDER BY updated DESC,id DESC LIMIT 5',s.id)
+      "FROM jobs WHERE space=? AND origin<>'session.turn' ORDER BY updated DESC,id DESC LIMIT 5",s.id)
     const values=[s.id,s.label,s.summary,s.keywords,...refs,...recent.map(j=>j.title||'')].join(' ').toLowerCase()
     const hits=needle ? overlap(words,terms(values))+(values.includes(needle)?10:0) : 0
     const totals=store.one("SELECT count(*) AS total,count(*) FILTER (WHERE status IN ('proposed','queued','running','unverified')) AS active, "+

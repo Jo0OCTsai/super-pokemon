@@ -2,12 +2,13 @@
 import { homedir } from 'node:os'
 import { check } from '../src/common.mjs'
 import { bridge, serveRunner } from '../src/runner-service.mjs'
-import { initRunner, phaseOf, RunnerStore } from '../src/runner-store.mjs'
+import { initRunner, upgradeRunner, phaseOf, RunnerStore } from '../src/runner-store.mjs'
 import { uuid } from '../src/targets.mjs'
 
 const home = process.env.SUPER_POKEMON_RUNNER_HOME || homedir()+'/.super-pokemon-runner'
 const usage = [
   'spm-runner init NODE             创建受限节点，默认不允许任何目标',
+  'spm-runner upgrade               停服且全部执行已结束后，升级原节点的双数据库',
   'spm-runner serve                 在私有 Unix 套接字上值守',
   'spm-runner bridge                供 SSH 强制命令调用，只转接私有服务',
   'spm-runner status [ID]           查看节点占用，或按执行 UUID 查看进程及停止依据',
@@ -20,6 +21,7 @@ async function main() {
   check(process.platform!=='win32' && process.env.SUPER_POKEMON_WORKER!=='1','请在节点的独立 POSIX 账号运行')
   if (!action || action==='--help') return console.log(usage)
   if (action==='init' && args.length===1) return initRunner(home,args[0])
+  if (action==='upgrade' && !args.length) return upgradeRunner(home)
   if (action==='bridge' && !args.length) return bridge(home)
   if (action==='serve' && !args.length) {
     const service = await serveRunner(home)

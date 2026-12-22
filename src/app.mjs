@@ -1,3 +1,6 @@
+import { sessionList, sessionOptions, sessionDetail, newSession, sendMessage, changeSession,
+  requestList, requestInfo, answerRequest } from './sessions.mjs'
+import { jobTurn } from './session-ledger.mjs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { now, line, check, clean, redact, configAt } from './common.mjs'
@@ -23,10 +26,12 @@ export function snapshot(store) {
 function boardState(store) {
   const spaces = store.spaces()
   for (const s of spaces) if (s.runner) s.runnerCheck = runnerCheck(store,s.id)
-  const jobs = store.many('SELECT ' + jobFields + " FROM jobs ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
+  const jobs = store.many('SELECT ' + jobFields + " FROM jobs WHERE origin<>'session.turn' ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
   const notes = recentNotes(store)
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
   const sessions = store.many("SELECT * FROM sessions WHERE phase<>'idle' AND touched>? ORDER BY touched DESC", now() - 3600_000)
+  const managedSessions=sessionList(store)
+  const requests=requestList(store)
   const unread = store.one('SELECT count(*) AS count FROM events WHERE seen=0').count
   const plans = store.many("SELECT p.id,p.goal,p.planner,p.status,p.updated,p.error,count(i.job) AS total," +
     "sum(CASE WHEN j.feedback='useful' THEN 1 ELSE 0 END) AS accepted FROM plans p LEFT JOIN plan_items i ON i.plan=p.id " +
@@ -38,18 +43,20 @@ function boardState(store) {
   counts.hits = store.one('SELECT coalesce(sum(hits),0) AS n FROM notes').n
   const paused = store.get('paused', false)
   const monitor = executionMonitor(store)
+  counts.requests=requests.filter(a=>a.valid).length
+  counts.questions=requests.filter(a=>a.valid && a.requestType==='input').length
   counts.tools = monitor.running.reduce((n,row)=>n+(row.activity?.activeCount||0),0)
   counts.issues = monitor.running.filter(row=>['failed','warning'].includes(row.activity?.latest?.status)).length
   const hint=store.get('directoryHint')
   const quiet = store.get('quiet', 0)
   const hidden = store.get('hidden', false)
   const smartBubbles = bubbleSettings(store)
-  const waiting = counts.unverified || sessions.some(s => s.phase !== 'busy')
+  const waiting = counts.requests || counts.unverified || sessions.some(s => s.phase !== 'busy')
   const activity = monitor.running.length || sessions.length
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
-    spaces, jobs, plans, notes, events, sessions, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
+    spaces, jobs, plans, notes, events, sessions, managedSessions, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
     agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
@@ -121,6 +128,15 @@ export function perform(store, action, data = {}) {
       semanticRouter(store).invalidate()
       return options
     }
+    case 'sessions': return sessionList(store,data)
+    case 'sessionOptions': return sessionOptions(store,data.space)
+    case 'session': return sessionDetail(store,data)
+    case 'newSession': return newSession(store,data)
+    case 'sendMessage': return sendMessage(store,data)
+    case 'changeSession': return changeSession(store,data)
+    case 'approvals': return requestList(store,{history:data.history===true})
+    case 'approval': return requestInfo(store,id)
+    case 'respond': return answerRequest(store,data)
     case 'monitor': return executionMonitor(store)
     case 'runnerProbe': return probeSpace(store,data.space)
     case 'executionEvents': return executionEvents(store,data)
@@ -153,7 +169,8 @@ export function perform(store, action, data = {}) {
       const dispatch = dispatchRecord(store,id)
       if (destination && dispatch?.containerId) destination.containerId = dispatch.containerId
       const runner = runnerStatus(store,id,{...job,plan})
-      return {...job,item,destination,dispatch,runner,route:routeRecord(store,job),execution:executionDetail(store,'job',job),
+      const sessionId=jobTurn(store,id)?.session
+      return {...job,item,destination,dispatch,runner,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
         activity:currentActivity(store,id),attempts:attempts(store,id)}
     })
     case 'context': return store.read(()=>preview(store,data))

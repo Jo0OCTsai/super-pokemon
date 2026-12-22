@@ -53,6 +53,15 @@ const usage = [
   '  spm plans | plan-show N | plan-cancel N',
   '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only]',
   '  spm preview ID "任务" [--agent ID]  核对目标、权限和资料，不调用模型',
+  '  spm sessions [--space ID] [--agent ID] [--status 状态]',
+  '  spm session new --space ID [--agent ID] [--title 名称] [--key 唯一标识] [首条消息]',
+  '  spm session show ID [--before 轮次] [--limit 1..50]',
+  '  spm session send ID 消息 [--send-mode auto|next|steer|follow_up] [--key 唯一标识]',
+  '  spm session interrupt|resume|close|archive ID | session rename ID 新名称',
+  '  spm session clear ID --local-only    仅清理已归档的本地会话记录',
+  '  spm approvals [--history] | approval show|allow|deny ID',
+  '  spm approval answer ID 答复 [答复...]  按提问顺序传参',
+  '  会话创建和消息发送可用 --stdin 从管道读取正文。发送会启动下一轮或追加，可能产生模型费用。',
   '  spm jobs | job N | approve N [--space ID] [--agent ID] [--stamp 预览指纹]',
   '  spm cancel N | retry N [补充] | feedback N useful|revise',
   '  spm verify N --stopped [--reason 核实依据]  本机核实目标已停止，解除占用，不回滚文件',
@@ -75,8 +84,8 @@ const usage = [
 
 const opts = {
   string: ['home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
-    'output','run-id','after','before','limit','runner','runner-id','agent-version'],
-  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','stopped','follow'],
+    'title','key','send-mode','status','output','run-id','after','before','limit','runner','runner-id','agent-version'],
+  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','stopped','follow','stdin','local-only','history'],
 }
 function parse(argv) {
   const options = { ref: { type: 'string', multiple: true } }
@@ -221,10 +230,69 @@ async function* followActivities(store,query) {
     await delay(400)
   }
 }
+async function sessionCommand(store,action,rest,args) {
+  const [op,id,...extra]=rest
+  const options=(...allowed)=>{
+    for (const name of Object.keys(args)) check(name==='home' || allowed.includes(name),'此命令不接受 --'+name)
+  }
+  const input=async words=>{
+    if (!args.stdin) return words.join(' ')
+    check(!words.length && !process.stdin.isTTY,'--stdin 请仅从管道提供一条消息')
+    const chunks=[]
+    let size=0
+    for await (const chunk of process.stdin) {
+      size+=chunk.length
+      check(size<=48000,'会话输入过长，请控制在 12000 字以内')
+      chunks.push(chunk)
+    }
+    try { return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)) }
+    catch { throw new Error('请从管道输入有效的 UTF-8 文本') }
+  }
+  if (action==='sessions' && !rest.length) {
+    options('agent','space','status')
+    return perform(store,'sessions',args)
+  }
+  if (action==='approvals' && !rest.length) {
+    options('history')
+    return perform(store,'approvals',args)
+  }
+  if (action==='approval' && id) {
+    options()
+    if (op==='show' && !extra.length) return perform(store,'approval',{id})
+    if (op==='answer' && extra.length) return perform(store,'respond',{id,decision:'answer',answers:extra})
+    check(['allow','deny'].includes(op) && !extra.length,'请核对请求编号和答复方式')
+    return perform(store,'respond',{id,decision:op})
+  }
+  check(action==='session','请使用 sessions、session、approvals 或 approval')
+  if (op==='new') {
+    options('agent','space','title','stdin','key')
+    check(args.space,'创建会话需要指定 --space')
+    return perform(store,'newSession',{space:args.space,agent:args.agent,title:args.title,clientKey:args.key,text:await input(rest.slice(1))})
+  }
+  check(id,'请指定会话 ID')
+  if (op==='send') {
+    options('key','send-mode','stdin')
+    return perform(store,'sendMessage',{id,text:await input(extra),clientKey:args.key,mode:args['send-mode']})
+  }
+  if (op==='show' && !extra.length) {
+    options('limit','before')
+    return perform(store,'session',{id,before:args.before==null?undefined:Number(args.before),
+      limit:args.limit==null?undefined:Number(args.limit)})
+  }
+  if (op==='clear') {
+    options('local-only')
+    check(args['local-only'] && !extra.length,'仅清理本地记录需明确指定 --local-only')
+  } else {
+    options()
+    check(op==='rename' || (['resume','interrupt','archive','close'].includes(op) && !extra.length),'无效的会话操作')
+  }
+  return perform(store,'changeSession',{id,action:op,title:extra.join(' ')})
+}
 async function command(store,action,rest,args) {
   const [a,b,...tail]=rest
   const id=Number(a)
   switch(action) {
+    case 'session': case 'sessions': case 'approvals': case 'approval':return sessionCommand(store,action,rest,args)
     case 'init':
       if(args.vault) switchVault(store,resolve(args.vault))
       syncVault(store)
@@ -294,7 +362,7 @@ async function command(store,action,rest,args) {
       if(a==='use') return perform(store,'skin',{name:b})
       return skins(store)
     case 'ingest': {
-      check(a && !['system','dsh','agent','manual','planner'].includes(a),'请输入独立事件来源')
+      check(a && !['system','dsh','agent','manual','planner','session'].includes(a),'请输入独立事件来源')
       const input=readFileSync(0,'utf8')
       check(input.length<=1000000,'事件过大')
       const event=JSON.parse(input)
@@ -319,14 +387,18 @@ async function main() {
     if (args[flag] != null) check(editing,'--'+flag+' 只能用于登记或编辑工作区')
   }
   for (const flag of ['agent','space','home']) if (args[flag]!=null) check(args[flag].trim(),'--'+flag+' 不能为空')
-  const choosing=['ask','suggest','approve','plan'].includes(action) || (action==='routing' && rest[0]==='enable')
+  const interactive=['session','sessions','approvals','approval'].includes(action)
+  for (const option of ['key','send-mode','title','status','stdin','local-only','history']) {
+    if (args[option]!=null) check(interactive,'--'+option+' 只用于会话管理')
+  }
+  const choosing=interactive || ['ask','suggest','approve','plan'].includes(action) || (action==='routing' && rest[0]==='enable')
   if (args.space!=null) check(choosing,'此命令不支持 --space')
   if (args.agent!=null) check(choosing || editing || action==='preview','此命令不支持 --agent')
   if (args.vault!=null) check(action==='init','--vault 只能用于 init')
   if (['approve','cancel','verify'].includes(action)) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
   if (action==='events' && rest.length) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
   for (const flag of ['after','before','limit','run-id','follow']) {
-    if (args[flag]!=null) check(action==='events' && rest.length===1,'--'+flag+' 只用于 events 任务编号')
+    if (args[flag]!=null) check(interactive || action==='events' && rest.length===1,'--'+flag+' 只用于 events 任务编号')
   }
   if(args.stamp!=null) check(action==='approve'||(action==='ask'&&args.run),'预览指纹只能用于 approve 或 ask --run')
   if(args.stopped||args.reason!=null) check(action==='verify','核实选项只能用于 verify')
@@ -335,7 +407,9 @@ async function main() {
   const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
   // The daemon validates config before each dispatch. Let it start blocked
   // so an invalid config cannot strand an existing Runner or its cancellation.
-  const recovery=['start','open','monitor','job','events','cancel','verify','stop'].includes(action)
+  const recovery=['start','open','monitor','job','events','cancel','verify','stop','sessions','approvals'].includes(action) ||
+    (action==='session' && ['show','interrupt','archive','close'].includes(rest[0])) ||
+    (action==='approval' && rest[0]==='show')
   const store=new Store(home,recovery?defaults():undefined)
   try {
     if(recovery) {

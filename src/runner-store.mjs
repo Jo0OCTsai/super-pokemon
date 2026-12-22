@@ -4,10 +4,24 @@ import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { agentIds, privateDir, check, now, validBin } from './common.mjs'
 import { agentActivity } from './agent-events.mjs'
+import { acquire } from './store.mjs'
+import { builtinSessions } from './session-spec.mjs'
+import { sessionPage, checkPrevious } from './runner-sessions.mjs'
 import { mappedResources } from './scheduler.mjs'
 import { destination, uuid, runnerName, cliVersion } from './targets.mjs'
 import { count, digest, fingerprint, limits, record, requireRunner, RunnerError, validateReport } from './runner-contract.mjs'
 
+const sessionUpgrade = `
+  ALTER TABLE runs ADD COLUMN session_id TEXT;
+  ALTER TABLE runs ADD COLUMN turn_position INTEGER;
+  ALTER TABLE runs ADD COLUMN session_binding TEXT;
+  ALTER TABLE runs ADD COLUMN native_id TEXT;
+  ALTER TABLE runs ADD COLUMN snapshot TEXT;
+  ALTER TABLE runs ADD COLUMN inbox TEXT;
+  CREATE UNIQUE INDEX session_order ON runs(session_id,turn_position) WHERE session_id IS NOT NULL;
+  PRAGMA user_version=2;
+  PRAGMA registry.user_version=2;
+`
 const schema = `
   CREATE TABLE meta (node TEXT NOT NULL, instance TEXT NOT NULL);
   CREATE TABLE registry.meta (node TEXT NOT NULL, instance TEXT NOT NULL);
@@ -69,7 +83,9 @@ export function readPolicy(home) {
   }
   const grants = new Set()
   for (const r of policy.targets) {
-    requireRunner(keys(r,['root','container','containerId','agent','version','mode','output','resource','uid']) &&
+    requireRunner(keys(r,['root','container','containerId','agent','version','mode','output','resource','uid','sessions']) &&
+      (r.sessions===undefined || typeof r.sessions==='boolean') &&
+      (!r.sessions || (builtinSessions.includes(r.agent) && r.output==='auto' && !Object.hasOwn(agents,r.agent))) &&
       (agentIds.includes(r.agent) || Object.hasOwn(agents,r.agent)) && cliVersion(r.version) &&
       ['plan','work'].includes(r.mode) && ['auto','text'].includes(r.output) &&
       (r.uid===undefined || count(r.uid)) && (!r.container || (r.uid>0 && r.containerId)),'policy')
@@ -108,12 +124,54 @@ export function initRunner(directory,node) {
   const policy = {node,instance:randomUUID(),limit:1,targets:[]}
   const db = open(home,true)
   try {
-    db.exec('BEGIN IMMEDIATE;'+schema)
+    db.exec('BEGIN IMMEDIATE;'+schema+sessionUpgrade)
     for (const name of ['meta','registry.meta']) db.prepare('INSERT INTO '+name+' VALUES(?,?)').run(node,policy.instance)
     db.exec('COMMIT')
     writeFileSync(path,JSON.stringify(policy,null,2)+'\n',{flag:'wx',mode:0o600})
     return {...policy,policy:path}
   } finally { db.close() }
+}
+
+// A v1 listener must be stopped before installing the extension. A detached
+// v1 supervisor could still be writing checkpoints, so require a drained node.
+export function upgradeRunner(directory) {
+  const home=runnerDirectory(directory)
+  const release=check(acquire({home}),'请先停止原 Runner 服务再升级')
+  let db
+  try {
+    db=open(home)
+    const policy=readPolicy(home)
+    db.exec('BEGIN IMMEDIATE')
+    const version=db.prepare('PRAGMA user_version').get().user_version
+    requireRunner([1,2].includes(version) && version===db.prepare('PRAGMA registry.user_version').get().user_version,'identity')
+    for (const name of ['meta','registry.meta']) {
+      const rows=db.prepare('SELECT * FROM '+name+' LIMIT 2').all()
+      requireRunner(rows.length===1 && rows[0].instance===policy.instance && rows[0].node===policy.node,'identity')
+    }
+    if (version===1) {
+      check(!db.prepare('SELECT 1 FROM runs WHERE finished IS NULL').get() &&
+        !db.prepare('SELECT 1 FROM registry.claims WHERE closed=0').get(),'仍有执行未核实停止，请用原版本处理后再升级')
+      requireRunner(db.prepare('SELECT count(*) n FROM runs').get().n===
+        db.prepare('SELECT count(*) n FROM registry.claims').get().n,'inconsistent')
+      // Check the original seals and bindings before changing either
+      // version. A same-size mixed backup must never become authoritative.
+      const lookup=db.prepare('SELECT * FROM registry.claims WHERE id=?')
+      for (const row of db.prepare('SELECT * FROM runs').iterate()) {
+        const claim=lookup.get(row.id)
+        requireRunner(claim && claim.fingerprint===row.fingerprint && claim.ticket===row.ticket &&
+          claim.state===stateOf(row) && claim.closed===1 && uuid(row.ticket),'inconsistent')
+        try {
+          const request=JSON.parse(row.request)
+          const report=validateReport(JSON.parse(row.report),request.target)
+          requireRunner(!request.session && request.runId===row.id && fingerprint(policy,request)===row.fingerprint &&
+            digest(report)===claim.binding)
+        } catch { throw new RunnerError('inconsistent') }
+      }
+      db.exec(sessionUpgrade)
+    }
+    db.exec('COMMIT')
+    return {node:policy.node,instance:policy.instance,from:version,version:2}
+  } finally { db?.close(); release() }
 }
 
 const nested = (a,b) => a===b || a.startsWith(b+'/') || b.startsWith(a+'/')
@@ -130,8 +188,11 @@ export function phaseOf(row) {
 // execution. A mixed backup can have the correct ID but an older phase,
 // cursor, cancellation, or answer. The heartbeat alone conveys no authority.
 function stateOf(row) {
-  return digest([row.resources,row.registered,row.phase,row.supervisor,row.started,row.pid,
-    row.first,row.high,row.ack,row.cancel,row.finished,row.proof,row.answer,row.expired])
+  const data=[row.resources,row.registered,row.phase,row.supervisor,row.started,row.pid,
+    row.first,row.high,row.ack,row.cancel,row.finished,row.proof,row.answer,row.expired]
+  // Keep the v1 digest for every historical one-shot execution.
+  if (row.session_id) data.push(row.session_id,row.turn_position,row.session_binding,row.native_id,row.snapshot,row.inbox)
+  return digest(data)
 }
 
 export class RunnerStore {
@@ -156,7 +217,9 @@ export class RunnerStore {
   checkIdentity() {
     for (const schema of ['main','registry']) {
       const rows = this.all('SELECT node,instance FROM '+schema+'.meta LIMIT 2')
-      requireRunner(this.one('PRAGMA '+schema+'.user_version').user_version===1 && rows.length===1 &&
+      const version=this.one('PRAGMA '+schema+'.user_version').user_version
+      check(version!==1,'请用 spm-runner upgrade 离线升级原节点')
+      requireRunner(version===2 && rows.length===1 &&
         rows[0].node===this.policy.node && rows[0].instance===this.policy.instance,'identity')
     }
   }
@@ -220,23 +283,28 @@ export class RunnerStore {
     try {
       const request = JSON.parse(row.request)
       const report = validateReport(JSON.parse(row.report),request.target)
+      requireRunner((request.session?.sessionId ?? null)===row.session_id &&
+        (request.session?.position ?? null)===row.turn_position,'inconsistent')
       requireRunner(request.runId===id && digest(report)===claim.binding && fingerprint(this.policy,request)===row.fingerprint)
     } catch { throw new RunnerError('inconsistent') }
     requireRunner(row.fingerprint===fp && (ticket===undefined || row.ticket===ticket),'conflict')
     return row
   }
-  register(request,fp,ticket,report,resource,cancel=false) {
+  register(request,fp,ticket,report,resource,cancel=false,sessionBinding) {
     return this.tx(()=>{
       const id = request.runId
       requireRunner(uuid(ticket) && fingerprint(this.policy,request)===fp && !this.lookup(id,fp),'conflict')
       const {resources} = this.available(request.target,resource)
       const mounts = this.policy.targets.filter(t=>resources.has(t.resource))
         .map(({root,containerId=''})=>({root,containerId}))
+      if (request.session) checkPrevious(this,request,report,sessionBinding)
       const stamp = now()
       this.run('INSERT INTO registry.claims(id,fingerprint,ticket,binding) VALUES(?,?,?,?)',id,fp,ticket,digest(report))
       this.run(`INSERT INTO runs(id,fingerprint,ticket,request,report,resources,phase,registered,heartbeat,cancel)
         VALUES(?,?,?,?,?,?,'registered',?,?,?)`,id,fp,ticket,JSON.stringify(request),JSON.stringify(report),
         JSON.stringify({names:[...resources],mounts}),stamp,stamp,cancel?stamp:null)
+      if (request.session) this.run("UPDATE runs SET session_id=?,turn_position=?,session_binding=?,inbox='[]' WHERE id=?",
+        request.session.sessionId,request.session.position,sessionBinding,id)
       this.checkpoint(id)
       return stamp
     })
@@ -257,12 +325,13 @@ export class RunnerStore {
   // The acknowledgement only advances to the controller's last *committed*
   // cursor. An expired prefix is explicit. A hole within the retained suffix
   // is a consistency problem, not permission to skip forward.
-  page({runId:id,fingerprint:fp,ticket,after,cancel}) {
+  page({runId:id,fingerprint:fp,ticket,after,cancel,since}) {
     requireRunner(uuid(ticket) && count(after) && typeof cancel==='boolean')
     // A valid stop request must reach the supervisor even when a damaged
     // activity window prevents us from returning (or acknowledging) a page.
     if (cancel) this.tx(()=>{
       const row = requireRunner(this.lookup(id,fp,ticket),'missing')
+      requireRunner(!!row.session_id===(since!==undefined),'sessions')
       requireRunner(after<=row.high,'inconsistent')
       if (row.cancel==null) {
         this.run('UPDATE runs SET cancel=? WHERE id=?',now(),id)
@@ -273,6 +342,7 @@ export class RunnerStore {
       const row = this.lookup(id,fp,ticket)
       requireRunner(row,'missing')
       requireRunner(after<=row.high,'inconsistent')
+      requireRunner(!!row.session_id===(since!==undefined),'sessions')
       const {first,high} = row
       const present = this.one('SELECT min(seq) lo,max(seq) hi,count(*) n FROM activities WHERE id=?',id)
       requireRunner(present.n===high-first+1 && (!present.n || (present.lo===first && present.hi===high)),'inconsistent')
@@ -290,6 +360,7 @@ export class RunnerStore {
         if (row.expired && page.proof.outcome==='succeeded') page.proof = {...page.proof,outcome:'failed',issue:'expired'}
         page.answer = row.answer
       }
+      if (row.session_id) page.session=sessionPage(row,since)
       return page
     })
   }
@@ -301,7 +372,7 @@ export class RunnerStore {
     for (const {id,fingerprint} of old) {
       this.lookup(id,fingerprint)
       this.run('DELETE FROM activities WHERE id=?',id)
-      this.run("UPDATE runs SET answer=NULL,resources='[]',first=high+1,expired=1 WHERE id=?",id)
+      this.run("UPDATE runs SET answer=NULL,snapshot=NULL,inbox=NULL,resources='[]',first=high+1,expired=1 WHERE id=?",id)
       this.checkpoint(id)
     }
   }

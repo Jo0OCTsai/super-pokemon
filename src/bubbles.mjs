@@ -74,7 +74,9 @@ function notification(options, event, counts) {
     case 'success': return compose(options,kind,source === 'dsh' ? '会话已完成' : undefined)
     case 'error': return compose(options,kind,source === 'dsh' ? '会话未完成' :
       source === 'planner' ? '分工未完成' : source === 'agent' ? '任务未完成' : '值守遇到问题')
-    case 'plan': case 'note': case 'attention': case 'message': return compose(options,kind)
+    case 'attention': return compose(options,kind,source==='session'?
+      (counts.questions?'会话等待补充信息':'会话等待审批'):undefined)
+    case 'plan': case 'note': case 'message': return compose(options,kind)
     default: return source === 'agent' && kind === 'info' ? '任务已取消' :
       source === 'dsh' && kind === 'info' ? '会话已停止' : '工作台有新动态'
   }
@@ -93,6 +95,7 @@ export function petBubbles({ enabled, tone, packs }, { events, counts, sessions,
     const text = compose(options,key,title)
     return { ...notice, touch:text, hover:text, pose:scenes[key].pose, target }
   }
+  if (counts.requests) return tip('attention','approvals',counts.questions?'会话等待补充信息':count(counts.requests)+' 项操作待审批')
   if (sessions.some(s=>s.phase !== 'busy')) return tip('attention','home')
   if (counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
   if (counts.proposed) return tip('proposal','proposed',count(counts.proposed)+' 个任务待确认')

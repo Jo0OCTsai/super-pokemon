@@ -50,9 +50,9 @@ export async function runnerRpc(place,message,{signal,permit,spawnChild=spawn,ti
     }
     const hello = validateHello(await nextFrame(reader),place)
     const request = encode(message,limits.request)
-    if (message.op==='start') {
+    if (message.op==='start' || message.op==='control') {
       requireRunner(!failure && !signal?.aborted && !child.stdin.destroyed,'connection')
-      awaitingAdmission = true
+      awaitingAdmission = message.op==='start'
       child.stdin.write(request)
     } else child.stdin.end(request)
     let frame = await response()
@@ -78,6 +78,19 @@ export async function runnerRpc(place,message,{signal,permit,spawnChild=spawn,ti
           frame = reply
         } else child.stdin.end()
       }
+    } else if (message.op==='control') {
+      const matches=()=>frame.runId===message.runId && frame.ticket===message.ticket &&
+        frame.commandId===message.commandId && frame.commandHash===message.commandHash
+      if (frame.type==='controlReady') {
+        requireRunner(fields(frame,['type','runId','ticket','fingerprint','commandId','commandHash']) &&
+          matches() && frame.fingerprint===message.fingerprint,'conflict')
+        requireRunner(!failure && !signal?.aborted && !child.stdin.destroyed,'connection')
+        const command=permit()
+        child.stdin.end(encode({op:'deliver',command},limits.request))
+        frame=await response()
+      } else child.stdin.end()
+      requireRunner(fields(frame,['type','runId','ticket','commandId','commandHash','status']) &&
+        frame.type==='control' && matches() && ['received','accepted','written','unknown','rejected'].includes(frame.status),'conflict')
     } else if (message.op==='probe') {
       requireRunner(fields(frame,['type','report']) && frame.type==='probe')
       validateReport(frame.report,message.target)

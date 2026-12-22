@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { root, check } from '../src/common.mjs'
+import { sessionClientVersion } from '../src/session-spec.mjs'
 import { buildNative } from './build-native.mjs'
 
 const dist=join(root,'dist')
@@ -16,6 +17,7 @@ const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
 const run=(bin,args,cwd=root)=>execFileSync(bin,args,{cwd,encoding:'utf8',timeout:90000})
 const checksum=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
 try {
+  check(meta.version===sessionClientVersion,'Agent 握手版本与包版本不一致')
   if(process.platform==='darwin') await import('./icons.mjs')
   const content=join(stage,'source')
   mkdirSync(content)
@@ -36,7 +38,11 @@ try {
     'src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
     'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
     'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs',
-    'src/runner-sync.mjs','docs/runner.md','examples/runner-policy.json',
+    'src/runner-sync.mjs','docs/runner.md','examples/runner-policy.json','src/runner-sessions.mjs','src/runner-checks.mjs',
+    'src/sessions.mjs','src/session-schema.mjs','src/session-worker.mjs','src/session-spec.mjs','src/session-wire.mjs',
+    'src/session-driver.mjs','src/session-interaction.mjs','src/session-permissions.mjs','src/session-ledger.mjs',
+    'src/session-codex.mjs','src/session-acp.mjs','src/session-cli.mjs','src/session-demo.mjs',
+    'web/sessions.js','web/sessions.css','docs/sessions.md','docs/approvals.md',
     'src/harness.mjs','src/protocol.mjs','src/agent-events.mjs','src/activity.mjs','web/timeline.js',
     'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikatail-256.png',

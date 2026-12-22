@@ -21,6 +21,8 @@ async function verifyWorkbench(folder) {
   for(const file of ['src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
     'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
     'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs','src/runner-sync.mjs',
+    'src/sessions.mjs','src/runner-sessions.mjs','src/runner-checks.mjs','web/sessions.js','web/sessions.css',
+    ...readdirSync(join(root,'src')).filter(p=>/^session-.*\.mjs$/.test(p)).map(p=>'src/'+p),
     'src/harness.mjs','src/protocol.mjs','src/agent-events.mjs','src/activity.mjs','web/timeline.js',
     'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
@@ -36,6 +38,7 @@ async function verifyWorkbench(folder) {
     {cwd:dir,env:{...env,SUPER_POKEMON_RUNNER_HOME:runnerHome},encoding:'utf8',timeout:8000}))
   const {instance,targets}=runner('init','test-node')
   assert.deepEqual(targets,[])
+  assert.deepEqual(runner('upgrade'),{node:'test-node',instance,from:2,version:2})
   assert.deepEqual(runner('status'),{node:'test-node',instance,limit:1,active:[]})
 
   // Exercise the extracted code in a fresh offline store for each package.
@@ -84,6 +87,23 @@ async function verifyWorkbench(folder) {
     perform(store,'verify',{id,stopped:true})
     assert.equal(perform(store,'job',{id}).dispatch.basis,'verified')
     assert.equal(perform(store,'executionEvents',{id}).events.at(-1).type,'run_verified')
+    const chat=(...args)=>JSON.parse(quiet(process.execPath,
+      [join(folder,'bin/super-pokemon.mjs'),...args,'--home',store.home]))
+    assert.equal((await bundled('session-spec')).sessionClientVersion,meta.version)
+    assert.deepEqual(chat('sessions'),[])
+    assert.deepEqual(chat('approvals'),[])
+    const session=chat('session','new','--space','stream','--title','离线测试')
+    assert.equal(session.simulated,true)
+    const start=()=>chat('session','send',session.id,'--key','smoke-one','测试离线发送')
+    assert.equal(start().kind,'prompt')
+    assert.equal(start().duplicate,true)
+    const turn=chat('session','show',session.id).turns[0]
+    assert.equal(turn.messages[0].body,'测试离线发送')
+    assert.equal(turn.status,'queued')
+    assert.equal(chat('session','interrupt',session.id).status,'idle')
+    chat('session','archive',session.id)
+    assert.equal(chat('session','clear',session.id,'--local-only').cleared,true)
+    assert.deepEqual(chat('sessions'),[])
   } finally { store.close() }
 }
 try {
@@ -120,7 +140,10 @@ try {
     }
     const bundle=join(dir,'super-pokemon.app')
     await verifyWorkbench(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/guide.md','docs/runner.md','examples/runner-policy.json','docs/screens/runner-fields.png','docs/screens/runner-stopped.png',
+    for(const file of ['docs/sessions.md','docs/approvals.md','docs/screens/session-approval.png','docs/screens/approvals.png',
+      'docs/screens/session-native-approval.png','docs/screens/session-native-file.png','docs/screens/session-native-follow-up.png',
+      'docs/screens/session-node-check.png','docs/screens/session-queued.png',
+      'docs/guide.md','docs/runner.md','examples/runner-policy.json','docs/screens/runner-fields.png','docs/screens/runner-stopped.png',
       'docs/screens/monitor.png','docs/screens/timeline.png','docs/screens/routing.png','docs/screens/semantic.png',
       'docs/screens/ssh-docker.png','docs/screens/unverified.png','docs/screens/verify.png']) {
       for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
@@ -165,6 +188,19 @@ try {
       assert.equal(draft.route.recommendation.space,'stream')
       assert.equal(draft.status,'proposed')
       assert.equal(draft.execution,null)
+      const session=demoCli('session','new','--space','stream','演示审批')
+      assert.equal(session.simulated,true)
+      const approval=await until(()=>demo.one("SELECT id FROM session_requests WHERE status='pending'"),9000)
+      const request=demoCli('approval','show',approval.id)
+      assert.equal(request.valid,true)
+      assert.equal(request.simulated,true)
+      assert.equal(request.sessionId,session.id)
+      assert.equal(demoCli('approval','deny',approval.id).decision,'deny')
+      await until(()=>demo.job(request.jobId).status==='succeeded',8000)
+      const end=demoCli('session','show',session.id)
+      assert.match(end.turns[0].messages.at(-1).body,/已跳过修改/)
+      assert.equal(end.turns[0].requests[0].deliveryStatus,'written')
+      console.log('✓ 安装包内的应用和独立 CLI 同步演示审批，不连接真实 Agent')
     } finally {
       if (demo.services().daemon?.owner) demo.set('stopRequested',demo.services().daemon.owner)
       demo.close()

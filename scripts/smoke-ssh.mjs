@@ -13,6 +13,8 @@ import { approve, submit, claim, recover } from '../src/jobs.mjs'
 import { executionEvents } from '../src/activity.mjs'
 import { runnerRpc } from '../src/runner-client.mjs'
 import { setupNode, startListener } from '../test/runner-fixture.mjs'
+import { runnerSessionSmoke } from './session-runner-smoke.mjs'
+import { installHarness, logAt } from '../test/session-harness.mjs'
 import { until } from '../test/fixture.mjs'
 
 const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-ssh-')))
@@ -141,6 +143,14 @@ try {
       assert.notEqual(listener.hello.boot,prior)
       return listener.hello.boot
     })
+    await listener.close()
+    installHarness(dir)
+    Object.assign(fixture.rule,{sessions:true,mode:'work'})
+    fixture.write()
+    listener=await startListener(fixture)
+    await runnerSessionSmoke(fixture,{...place,mode:'work'},spawnChild)
+    assert.equal(logAt(place.root).filter(frame=>frame.result?.decision==='accept').length,1)
+    console.log('✓ 私有 OpenSSH → Runner v2 → 固定协议进程，双向审批、一次写入与第二轮恢复。')
     forgetHost()
     await assert.rejects(rpc(query),{code:'connection'})
     assert.equal(fixture.launched().length,2)

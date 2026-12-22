@@ -1,3 +1,4 @@
+import { sessionSchema } from './session-schema.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { location } from './targets.mjs'
@@ -237,18 +238,18 @@ function initialize(store, path) {
   const { db } = store
   const version = () => store.one('PRAGMA user_version').user_version
   const initial = version()
-  check(initial >= 0 && initial <= 5, '数据由更高版本的超级精灵创建，请先升级插件')
+  check(initial >= 0 && initial <= 6, '数据由更高版本的超级精灵创建，请先升级插件')
   mode600(path)
   enableWal(store)
-  if (initial === 5) return db.exec(trackingSchema + dispatchGuard)
+  if (initial === 6) return db.exec(trackingSchema + dispatchGuard)
   let release
   // Rebuild the referenced table in one transaction, including the FK check.
   db.exec('PRAGMA foreign_keys=OFF')
   try {
     store.tx(() => {
       const current = version()
-      if (current === 5) return
-      check(current >= 0 && current < 5, '请先升级超级精灵')
+      if (current === 6) return
+      check(current >= 0 && current < 6, '请先升级超级精灵')
       release = check(acquire(store), '请先停止旧版超级精灵后台，再升级数据库')
       if (current < 2) db.exec(schema)
       db.exec(trackingSchema)
@@ -257,7 +258,8 @@ function initialize(store, path) {
         db.exec(upgrade)
       }
       if (current < 4) db.exec(activitySchema)
-      db.exec(runnerSchema + dispatchGuard)
+      if (current < 5) db.exec(runnerSchema)
+      db.exec(dispatchGuard + sessionSchema)
       check(!store.one('PRAGMA foreign_key_check'), '数据库关联异常，升级已取消')
     })
   } finally {
@@ -279,6 +281,8 @@ export class Store {
     try {
       this.db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL')
       initialize(this, path)
+      // A second CLI or a recovered daemon must never turn a demo into a live dispatch.
+      this.demo = this.get('demo')===true
     }
     catch (error) { this.db.close(); throw error }
   }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { finishTurn, jobTurn, managed, runnerSession, setTurnRun, turnInput, turnPlan, withdrawTurn } from './session-ledger.mjs'
 import { check, clean, line, now, redact } from './common.mjs'
 import { initialRoute, routeReason, routeRecord } from './router.mjs'
 import { enqueueRecord, startRecord, finishRecord } from './records.mjs'
@@ -7,22 +8,14 @@ import { acceptsContainer, destination, approvedDestination } from './targets.mj
 import { buildPrompt, contextFor, extractCandidate, proposeNote } from './memory.mjs'
 import { protocolFor } from './harness.mjs'
 import { currentRun, finishRun, recordDispatch, runnerTransition, startRun, verifyRun } from './activity.mjs'
-import { contract, digest, fingerprint, localBinding, publicReport, requestFor, requireRunner, RunnerError, validateProof } from './runner-contract.mjs'
+import { contract, digest, fingerprint, localBinding, requestFor, requireRunner, RunnerError, validateProof } from './runner-contract.mjs'
+import { lastBinding } from './runner-checks.mjs'
 
 function permissions(store, space, agent) {
   return { mode:space.mode, agent, personal:space.personal, policy:space.policy, refs:space.refs,
     vault:store.config.vault, summary:space.summary, override:store.config.agents[agent] ?? null,
     ...(space.output === 'text' ? {output:'text'} : {}) }
 }
-function lastBinding(store,space) {
-  const cached = store.one('SELECT instance,report FROM runner_checks WHERE space=?',space.id)
-  if (!cached?.report) return
-  try {
-    requireRunner(publicReport(cached.report,space).instance===cached.instance,'inconsistent')
-    return JSON.parse(cached.report).binding
-  } catch { throw new RunnerError('inconsistent') }
-}
-
 export function planOf(store, space, agent, prompt, items, bindKnown=true) {
   const excerpts = items ?? contextFor(store,space,prompt).payload.items
   const input = createHash('sha256').update(JSON.stringify([prompt,excerpts])).digest('hex')
@@ -34,6 +27,11 @@ export function planOf(store, space, agent, prompt, items, bindKnown=true) {
 // Keep the complete prepared plan in memory through preflight. Reconstructing
 // it from the *later* configuration would lose the actual command and mode.
 export function authorizedPlan(store, job, space, items) {
+  if (managed(job)) {
+    try { if (turnPlan(store,job,space)===job.plan) return job.plan }
+    catch { /* Reject on any binding, message or configuration change. */ }
+    return
+  }
   if (!store.agents.includes(job.agent) || job.space !== space.id) return
   try {
     // A group of jobs can be approved before the first probe. Learning the
@@ -55,6 +53,7 @@ export function jobView({ plan, ...job }) {
 }
 export function submit(store, input, recommendation = null) {
   const { origin = 'manual', event = null, parent = null } = input
+  check(origin!=='session.turn','外部事件不能创建会话轮次')
   const prompt = clean(input.prompt, 6001)
   check(prompt && prompt.length <= 6000, '任务字数应为 1 至 6000')
   check(redact(prompt) === prompt, '任务疑似包含凭据，请移除后再提交')
@@ -106,10 +105,7 @@ export function approve(store, id, edits = {}, followup = null, previewItems) {
       agent, space.id, prompt, time, plan, reason, id)
     // Reserve the Runner UUID at approval. Restoring a backup of this
     // queued task must still address the very same execution on the node.
-    if (space.runner) {
-      const runId = randomUUID()
-      store.run('INSERT INTO runner_keys(job,run_id,seal) VALUES(?,?,?)',id,runId,lookupSeal(store.job(id),runId))
-    }
+    if (space.runner) reserveRunner(store,id)
     if (job.prompt !== prompt) store.run('UPDATE job_routes SET prompt_edited=1 WHERE job=?', id)
     enqueueRecord(store, 'job', id, time)
     store.run('UPDATE events SET seen=1 WHERE job=?', id)
@@ -118,9 +114,15 @@ export function approve(store, id, edits = {}, followup = null, previewItems) {
     return store.job(id)
   })
 }
+export function reserveRunner(store,id) {
+  const runId=randomUUID()
+  store.run('INSERT INTO runner_keys(job,run_id,seal) VALUES(?,?,?)',id,runId,lookupSeal(store.job(id),runId))
+}
+
 export function retry(store, id, correction = '') {
   return store.tx(() => {
     const job = store.job(id)
+    check(!managed(job),'交互会话请在原会话继续，不可重试旧轮次')
     const held = job.space && blockingJob(store, store.requireSpace(job.space), { unverifiedOnly:true })
     check(!held, '任务 #' + held?.id + ' 仍占用相关资源，请先核实现场')
     check(['failed', 'cancelled', 'interrupted', 'succeeded'].includes(job.status), '请先等待任务结束')
@@ -140,6 +142,7 @@ export function retry(store, id, correction = '') {
 export function cancel(store, id) {
   return store.tx(() => {
     const job = store.job(id)
+    if (managed(job)) withdrawTurn(store,jobTurn(store,job.id),'cancelled')
     if (job.status === 'running' || (job.status==='unverified' && approvedDestination(job.plan)?.runner)) {
       const time = now()
       store.run('UPDATE jobs SET stop=1,updated=? WHERE id=? AND stop=0', time, id)
@@ -158,12 +161,23 @@ export function cancel(store, id) {
           VALUES(?,?,'not_sent','not_sent',?,'not_sent')`, id, time, time)
       }
       store.run('UPDATE events SET seen=1 WHERE job=?', id)
+      finishTurn(store,job,'cancelled')
     }
     store.markDirty(job.space)
     return store.job(id)
   })
 }
 function review(store, job, reason = '配置或任务资料发生变化，请复核') {
+  if (managed(job)) {
+    if (job.status==='running') {
+      settle(store,job.id,'failed','',reason,null,'not_sent')
+    } else {
+      cancel(store,job.id)
+      store.run('UPDATE jobs SET error=? WHERE id=?',reason,job.id)
+      finishTurn(store,job,'failed','',reason)
+    }
+    return
+  }
   finishRun(store,job.id,'proposed',now())
   // The vault only exports titles with an active or executed approval.
   store.run("UPDATE jobs SET status='proposed',plan=NULL,started=NULL,reason=?,updated=? WHERE id=?", reason, now(), job.id)
@@ -200,7 +214,8 @@ export function reservedRunnerId(store,job) {
 // This permits a read-only lookup without re-reading a changed vault.
 function saveLookup(store,job,space,runId,{payload,sources}) {
   const target = contract(store.config,space,job.agent)
-  const request = requestFor({...job,runId},target,buildPrompt(job,space,payload),store.config.timeoutSeconds)
+  const input=managed(job)?turnInput(store,job):buildPrompt(job,space,payload)
+  const request = requestFor({...job,runId},target,input,store.config.timeoutSeconds,runnerSession(store,job,space))
   request.fingerprint = fingerprint({node:space.runner,instance:space.runnerId},request)
   const lookup = JSON.stringify({request,sources:sourceRefs(sources)})
   store.run('UPDATE runner_keys SET lookup=?,seal=? WHERE job=?',lookup,lookupSeal(job,runId,lookup),job.id)
@@ -235,12 +250,12 @@ export function claim(store) {
       holdRunner(store,job.id,new RunnerError('inconsistent').message,'unknown')
       return
     }
-    let context
-    if (space.runner) {
+    let context=managed(job)?{sources:[]}:null
+    if (space.runner && !managed(job)) {
       try { context = contextFor(store,space,job.prompt) }
       catch { return review(store,job) }
     }
-    if (!!space.runner!==!!reserved || !authorizedPlan(store,job,space,context?.payload.items)) return review(store,job)
+    if (!!space.runner!==!!reserved || !authorizedPlan(store,job,space,context?.payload?.items)) return review(store,job)
     if (reserved) {
       try { saveLookup(store,job,space,reserved,context) }
       catch (e) {
@@ -252,7 +267,8 @@ export function claim(store) {
     store.run("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?", started, started, job.id)
     store.run("INSERT INTO job_dispatch(job,connection) VALUES(?,'preparing')", job.id)
     startRecord(store, 'job', job.id, job.updated, started, store.config.timeoutSeconds)
-    const runId = startRun(store,job,protocolFor(store.config,job.agent,space),started,reserved)
+    const runId = startRun(store,job,managed(job)?'session':protocolFor(store.config,job.agent,space),started,reserved)
+    setTurnRun(store,job,runId)
     store.markDirty(job.space)
     return { ...store.job(job.id), runId }
   })
@@ -299,7 +315,9 @@ export function beginDispatch(store, job, sources, containerId = null, prepared,
     }
     if (runner) {
       const binding = lastBinding(store,space)
-      requireRunner(!binding || binding===runner.report.binding,'changed')
+      const {targetBinding}=JSON.parse(current.plan)
+      requireRunner((!binding || binding===runner.report.binding) &&
+        (!targetBinding || targetBinding===runner.report.binding),'changed')
     }
     return recordDelivery(store,job,space,sources,containerId,runner)
   })
@@ -395,6 +413,7 @@ export function holdRunner(store,id,reason,link='lost') {
     ON CONFLICT(job) DO UPDATE SET connection='lost',disconnected=coalesce(disconnected,excluded.disconnected),outcome='unknown'`,id,stamp)
   store.run("UPDATE jobs SET status='unverified',error=?,updated=? WHERE id=?",reason,stamp,id)
   runnerTransition(store,id,'unverified',reason)
+  finishTurn(store,job,'unverified')
   store.emit({source:'agent',key:'runner-hold:'+id,kind:'error',space:job.space,job:id,
     title:'任务 #'+id+' 等待核实 Runner 停止，资源仍受保护',body:reason})
   store.markDirty(job.space)
@@ -436,7 +455,11 @@ export function settle(store, id, status, output = '', error = '', issue = null,
     if (runner && !confirmed && !notSent) return holdRunner(store,id,new RunnerError('unknown').message)
     if (confirmed) {
       const proof = validateProof(JSON.parse(receipt.proof),place?.containerId)
-      check(proof.outcome===status && (status!=='cancelled' || receipt.cancel_ack) &&
+      if (proof.issue==='declined') check(managed(job) && job.agent==='codex' && status==='cancelled' &&
+        store.one(`SELECT 1 FROM session_requests WHERE run_id=? AND decision='deny'
+          AND delivery IN ('written','resolved') AND json_extract(detail,'$.onDeny')='interrupt'`,receipt.run_id),
+        '无法核实引起中断的权限拒绝')
+      check(proof.outcome===status && (status!=='cancelled' || receipt.cancel_ack || proof.issue==='declined') &&
         (status!=='succeeded' || output.trim()),'Runner 停止依据与结算状态不一致')
     }
     const hold = (remote || evidence === 'unknown' || evidence === 'not_sent') && !complete && !notSent
@@ -451,7 +474,7 @@ export function settle(store, id, status, output = '', error = '', issue = null,
       unverified:['执行状态待核实，资源仍受保护', 'error'],
     }[status]
     check(state, '结束状态无效')
-    const { text, note } = status === 'succeeded' ? extractCandidate(clean(redact(output), 48000)) : { text:'' }
+    const { text, note } = status === 'succeeded' && !managed(job) ? extractCandidate(clean(redact(output), 48000)) : { text:'' }
     const message = hold ? ({
       cancelled:'已请求取消，本机连接已结束',timeout:'执行超时，本机连接已结束',
       interrupted:'后台曾中断',lost:'连接异常结束',
@@ -463,11 +486,12 @@ export function settle(store, id, status, output = '', error = '', issue = null,
     store.run('UPDATE jobs SET status=?,result=?,error=?,updated=? WHERE id=?', status, text, message, time, id)
     finishRecord(store, 'job', id, hold ? null : time, issue)
     finishRun(store,id,status,time,issue)
+    finishTurn(store,job,status,output,message)
     if (confirmed) store.run("UPDATE events SET seen=1 WHERE source='agent' AND key=?",'runner-hold:'+id)
     if (note) proposeNote(store, { ...note, scope:job.space, job:id, origin:job.agent })
     store.emit({ source:'agent', key:'end:' + id, kind:state[1], space:job.space, job:id,
-      title:job.space + ' · #' + id + ' ' + state[0],
-      body:message || (remote ? '结果已保存在本机，请打开任务详情查看。' : line(text, 180)) })
+      title:managed(job)?'交互会话 · '+(status==='succeeded'?'本轮完成':state[0]):job.space + ' · #' + id + ' ' + state[0],
+      body:managed(job)?'请打开原会话查看。':message || (remote ? '结果已保存在本机，请打开任务详情查看。' : line(text, 180)) })
     store.markDirty(job.space)
     return store.job(id)
   })
@@ -493,6 +517,7 @@ export function verify(store, id, { stopped, reason = '' }) {
     // Keep local execution duration separate from time spent awaiting review.
     store.run("UPDATE execution_records SET finished=? WHERE kind='job' AND ref=?", record.disconnected, id)
     verifyRun(store,id,job.stop ? 'cancelled' : 'interrupted',time)
+    finishTurn(store,job,job.stop?'cancelled':'interrupted')
     store.run('UPDATE events SET seen=1 WHERE job=?', id)
     store.emit({ key:'verified:' + id, job:id, space:job.space, seen:true,
       title:'任务 #' + id + ' 已由本机用户核实并解除占用', body:'文件变更未回滚。' })
@@ -503,6 +528,7 @@ export function verify(store, id, { stopped, reason = '' }) {
 export function feedback(store, id, value) {
   return store.tx(() => {
     const job = store.job(id)
+    check(!managed(job),'交互消息不参与工作区反馈')
     check(job.status === 'succeeded' && ['useful', 'revise'].includes(value), '只可评价成功返回的任务')
     if (job.feedback === value) return job
     const delta = Number(value === 'useful') - Number(job.feedback === 'useful')

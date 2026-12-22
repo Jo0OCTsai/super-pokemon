@@ -12,12 +12,85 @@ import { demoRunner, seedDemo } from '../src/demo.mjs'
 import { bubbleGenerator, previewBubbles } from '../src/bubbles.mjs'
 import { saveConfig } from '../src/settings.mjs'
 import { saveSpace } from '../src/spaces.mjs'
+import { installHarness, logAt } from '../test/session-harness.mjs'
 import { RunnerError } from '../src/runner-contract.mjs'
 import { setupNode, installBridge, startListener } from '../test/runner-fixture.mjs'
 
-const testDir = join(root, '.build','screens')
+const testDir = process.env.SPM_UI_SCREEN_DIR || join(root, '.build','screens')
 const binary = buildNative()
 mkdirSync(testDir, { recursive: true })
+const sessionNodeOnly=process.argv.includes('--session-node')
+if(!process.argv.includes('--runner') && !sessionNodeOnly) {
+  const store=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-session-ui-')))
+  try {
+    seedDemo(store)
+    store.set('nickname','会话测试')
+    const app=startDaemon(store,{binary,show:true,testDir,pollMs:120})
+    assert.equal(await app.done,0,'交互会话和审批中心')
+    assert.equal(store.one("SELECT count(*) n FROM session_requests WHERE decision='allow'").n,1)
+    assert.equal(store.one("SELECT count(*) n FROM session_requests WHERE decision='deny'").n,2)
+    assert.equal(store.one("SELECT count(*) n FROM session_requests WHERE decision='answer'").n,1)
+    const pet=JSON.parse(readFileSync(join(testDir,'pet-approval.json'),'utf8'))
+    assert.equal(pet.text,'会话等待审批')
+    assert.equal(pet.pose,'waiting')
+    console.log('✓ 工作台会话切换、追加、排队、断线、审批两端同步、提问、恢复、归档和桌宠隐私')
+  } finally {
+    store.close()
+    rmSync(store.home,{recursive:true,force:true})
+  }
+}
+// Exercise the real scheduler, private Unix socket, listener and supervisor.
+// Only the Agent and the SSH transport are fixtures. Lose the link before the
+// first permission is visible, then lose the acknowledgment of the decision.
+if (!process.argv.includes('--runner')) {
+  const f=setupNode({structured:true})
+  const store=new Store(join(f.base,'controller'))
+  let listener,offline=false,lostAck=false,starts=0
+  const path=process.env.PATH
+  try {
+    installBridge(f)
+    installHarness(f.base)
+    process.env.PATH=f.env.PATH
+    f.space.mode=f.rule.mode='work'
+    f.rule.sessions=true
+    f.write()
+    listener=await startListener(f)
+    store.set('nickname','节点会话测试')
+    saveSpace(store,{...f.space,label:'远端示例'})
+    const runnerRpc=async (place,message,opts)=>{
+      if (message.op==='start') starts++
+      if (message.op==='query' && starts===1 && !offline && message.since?.revision>0) {
+        offline=true
+        writeFileSync(join(f.space.root,'request'),'')
+        throw new RunnerError('connection')
+      }
+      const result=await f.rpc(place,message,opts)
+      if (message.op==='control' && !lostAck && result.frame.status==='received') {
+        // The first command is a steer, the second is a decision.
+        if (store.one("SELECT 1 FROM session_commands WHERE kind='decision' AND id=?",message.commandId)) {
+          lostAck=true
+          throw new RunnerError('connection')
+        }
+      }
+      return result
+    }
+    const app=startDaemon(store,{binary,show:true,testDir,pollMs:120,runnerRpc})
+    assert.equal(await app.done,0,'节点会话重连与审批回执')
+    assert.ok(offline && lostAck)
+    const calls=logAt(f.space.root)
+    assert.equal(calls.filter(c=>c.result?.decision==='accept').length,1)
+    assert.equal(calls.filter(c=>c.method==='turn/steer').length,1)
+    assert.equal(calls.filter(c=>c.method==='thread/resume').length,1)
+    assert.equal(starts,2)
+    console.log('✓ 工作台节点会话、离线审批、原轮追加、回执丢失、续聊和本地清理')
+  } finally {
+    process.env.PATH=path
+    await listener?.close()
+    store.close()
+    f.close()
+  }
+  if(process.argv.includes('--sessions') || sessionNodeOnly) process.exit(0)
+}
 // Keep both the SSH bridge and the actual Agent private. Drop only the
 // registration reply, then accept the user's queued cancellation by ticket.
 const node=setupNode({structured:true,script:`

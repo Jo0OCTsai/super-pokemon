@@ -2,6 +2,7 @@
 // The wire has no command, arguments, environment, shell, or file-read method.
 import { createHash } from 'node:crypto'
 import { constants } from 'node:os'
+import { nativeId, sessionVersion } from './session-spec.mjs'
 import { adapter, capabilities } from './harness.mjs'
 import { cliVersion, destination, runnerName, uuid } from './targets.mjs'
 
@@ -18,6 +19,9 @@ export const record = obj => obj && typeof obj === 'object' && !Array.isArray(ob
 export const fields = (obj, keys) => record(obj) && Object.keys(obj).length === keys.length && keys.every(k=>Object.hasOwn(obj,k))
 
 const reasons = {
+  sessions:'此节点未启用兼容的会话协议，请升级 Runner 并检查目标的 sessions 授权',
+  session:'远端原生会话绑定或轮次变化，未发送消息，请核实原节点历史',
+  withdrawn:'远端操作请求已撤回、过期或不再属于此轮',
   connection:'Runner 连接中断，请核对 SSH 主机密钥、桥接命令和服务状态',
   timeout:'等待 Runner 回执超时，无法据此判断目标是否已执行',
   identity:'Runner 节点、实例或协议不匹配，请核对原节点',
@@ -73,10 +77,11 @@ export function validateTarget(t) {
   return t
 }
 
-export function requestFor(job, target, input, timeoutSeconds) {
+export function requestFor(job, target, input, timeoutSeconds, session) {
   requireRunner(typeof input === 'string' && input && !input.includes('\0') && Buffer.byteLength(input)<=limits.input &&
     Buffer.byteLength(JSON.stringify(input))<=limits.request-128,'input')
-  return {runId:job.runId,approval:digest(job.plan),inputHash:digest(input),timeoutSeconds,target}
+  requireRunner(job.origin!=='session.turn' || session,'sessions')
+  return {runId:job.runId,approval:digest(job.plan),inputHash:digest(input),timeoutSeconds,target,...(session?{session}:{})}
 }
 
 // The last observed phase matters even for text-only jobs with no events.
@@ -85,6 +90,7 @@ export function localBinding(job,r,legacy=false) {
   const fields = [job.plan,job.prompt,job.space,job.agent,r.run_id,r.ticket,r.fingerprint,
     r.report,r.cursor,r.acked,r.high,r.gaps,r.cancel_ack,r.proof]
   if (!legacy) fields.push(job.id,r.phase)
+  if (job.origin==='session.turn') fields.push(sessionVersion,r.session_revision,r.session_seal)
   return digest(fields)
 }
 
@@ -93,8 +99,17 @@ export function fingerprint(identity, request) {
   requireRunner(uuid(runId) && hash(approval) && hash(inputHash) && count(timeoutSeconds) &&
     timeoutSeconds >= 1 && timeoutSeconds <= 86400)
   validateTarget(t)
-  return digest([wire,identity.node,identity.instance,runId,approval,inputHash,timeoutSeconds,t.root,t.container,
-    t.containerId,t.agent,t.version,t.mode,t.output,t.protocol,t.command])
+  const content=[wire,identity.node,identity.instance,runId,approval,inputHash,timeoutSeconds,t.root,t.container,
+    t.containerId,t.agent,t.version,t.mode,t.output,t.protocol,t.command]
+  if (Object.hasOwn(request,'session')) {
+    const s=request.session
+    requireRunner(fields(s,['version','sessionId','turnId','position','nativeId','priorRun','binding','adapter']) &&
+      s.version===sessionVersion && uuid(s.sessionId) && uuid(s.turnId) && count(s.position) && s.position>0 && hash(s.adapter) &&
+      (s.nativeId===null ? s.priorRun===null && s.binding===null :
+        nativeId(s.nativeId) && uuid(s.priorRun) && hash(s.binding)),'sessions')
+    content.push(s.version,s.sessionId,s.turnId,s.position,s.nativeId,s.priorRun,s.binding,s.adapter)
+  }
+  return digest(content)
 }
 
 export function validateHello(h,place) {
@@ -134,7 +149,7 @@ export function validateProof(p,containerId) {
   requireRunner(fields(p,['kind','exitCode','signal','groupStopped','containerId','at','outcome','issue']) &&
     p.containerId === containerId && time(p.at) && p.groupStopped === true &&
     ['succeeded','failed','cancelled'].includes(p.outcome) &&
-    [null,'timeout','execution','changed','expired'].includes(p.issue))
+    [null,'timeout','execution','changed','expired','declined'].includes(p.issue))
   if (p.kind === 'not_started') {
     requireRunner(p.exitCode === null && p.signal === null && p.outcome !== 'succeeded' &&
       (p.outcome==='cancelled' || ['changed','timeout'].includes(p.issue)))
@@ -146,6 +161,6 @@ export function validateProof(p,containerId) {
     if (p.issue === 'expired') requireRunner(p.exitCode === 0)
     if (p.outcome === 'failed') requireRunner(['timeout','execution','expired'].includes(p.issue))
   }
-  if (p.outcome==='cancelled') requireRunner(p.issue===null)
+  if (p.outcome==='cancelled') requireRunner(p.issue===null || (p.issue==='declined' && p.kind!=='not_started'))
   return p
 }

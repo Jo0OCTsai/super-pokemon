@@ -6,6 +6,9 @@ import { agentActivity } from './agent-events.mjs'
 import { ExecutionTimeout, runProcess } from './process.mjs'
 import { readPolicy, RunnerStore } from './runner-store.mjs'
 import { digest, limits, requireRunner, validateProof } from './runner-contract.mjs'
+import { SessionDeclined } from './session-wire.mjs'
+import { sessionDriver } from './session-driver.mjs'
+import { supervisorHooks } from './runner-sessions.mjs'
 import { probeTarget, supervisedSpec } from './runner-runtime.mjs'
 
 async function supervise(db,{id,fp,ticket,input}) {
@@ -73,9 +76,25 @@ async function supervise(db,{id,fp,ticket,input}) {
     abort.signal.throwIfAborted()
     // Recheck after hand-off, including the binary, directory/device, Docker
     // engine, start time, mount digest and node-side policy.
-    const prepared = await probeTarget(db.policy,target,abort.signal,db.home)
+    const prepared = await probeTarget(db.policy,target,abort.signal,db.home,request.session)
     requireRunner(digest(prepared.report)===digest(JSON.parse(row.report)),'inconsistent')
     const spec = supervisedSpec(target,prepared,input,supervision)
+    if (request.session) {
+      requireRunner(prepared.sessionBinding===row.session_binding,'session')
+      const hooks=supervisorHooks(db,row,r=>{
+        // Never invoke the abort listener from inside a database write. It
+        // may need its own transaction to revoke pending permissions.
+        if (r.cancel) cancelSeen=true
+        if (now()>=deadline) timedOut=true
+        requireRunner(!r.cancel && !timedOut,'withdrawn')
+        abort.signal.throwIfAborted()
+        requireRunner(digest(readPolicy(db.home))===digest(db.policy),'policy')
+        supervision.checkHost?.()
+      })
+      if (target.container) hooks.beforeCommand=()=>supervision.checkDialog(abort.signal)
+      spec.dialog=sessionDriver({...request.session,runId:id},{...target,protocol:prepared.spec.protocol},
+        input,hooks,Math.max(1,deadline-now()))
+    }
     const starting = () => {
       const current = db.lookup(id,fp,ticket)
       requireRunner(current?.phase==='starting' && current.supervisor===process.pid,'conflict')
@@ -104,9 +123,9 @@ async function supervise(db,{id,fp,ticket,input}) {
       signal:abort.signal,onEvent:observe})
   } catch (e) {
     timedOut ||= e instanceof ExecutionTimeout
-    failure = timedOut ? 'timeout' : permitted ? 'execution' : 'changed'
+    failure = timedOut ? 'timeout' : request.session && e instanceof SessionDeclined ? 'declined' : permitted ? 'execution' : 'changed'
   } finally { clearInterval(timer) }
-  const outcome = answer ? 'succeeded' : cancelSeen && !timedOut ? 'cancelled' : 'failed'
+  const outcome = answer ? 'succeeded' : (cancelSeen && !timedOut) || failure==='declined' ? 'cancelled' : 'failed'
   let exit = supervision.exit
   if (target.container && exit) {
     try { if (!await supervision.containerStopped()) exit = null }
@@ -116,7 +135,7 @@ async function supervise(db,{id,fp,ticket,input}) {
     proof = validateProof({
       kind:!permitted ? 'not_started' : target.container ? 'container_group' : 'process_group',
       ...(!permitted ? {exitCode:null,signal:null} : exit),groupStopped:true,containerId:target.containerId,
-      at:now(),outcome,issue:outcome==='failed'?failure:null,
+      at:now(),outcome,issue:outcome==='failed' || failure==='declined'?failure:null,
     },target.containerId)
   }
   db.tx(()=>{
@@ -124,6 +143,7 @@ async function supervise(db,{id,fp,ticket,input}) {
     db.run('UPDATE runs SET phase=?,finished=?,proof=?,answer=? WHERE id=?',
       proof?'stopped':'unknown',proof?.at ?? null,proof?JSON.stringify(proof):null,
       proof?.outcome==='succeeded'?answer:null,id)
+    if (request.session) db.run("UPDATE runs SET inbox='[]' WHERE id=?",id)
     db.checkpoint(id)
     if (proof) db.prune()
   })

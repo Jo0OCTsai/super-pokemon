@@ -2,6 +2,7 @@
 // of its intended invocation and gets a refusal if the two adapters disagree.
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, statSync, realpathSync } from 'node:fs'
+import { compatibleVersion, sessionSpec, resumeArgs, profileIdentity } from './session-spec.mjs'
 import { adapter, directoryIdentity } from './harness.mjs'
 import { contains, which } from './common.mjs'
 import { runProcess } from './process.mjs'
@@ -50,7 +51,7 @@ async function inspectContainer(t,signal,home) {
 
 // The service is also the final authority on user, mode, version, and
 // whether a particular container or physical host directory is allowed.
-export function authorize(policy,target) {
+export function authorize(policy,target,session) {
   const t = validateTarget(target)
   const rule = policy.targets.find(r=>record(r) && r.root===t.root && (r.container ?? '')===t.container &&
     (r.containerId ?? '')===t.containerId && r.agent===t.agent && r.version===t.version &&
@@ -61,7 +62,13 @@ export function authorize(policy,target) {
   const spec = adapter({agents},t.agent,{...t,kind:'ssh'})
   const expected = contract({agents},{...t,agentVersion:t.version},t.agent)
   requireRunner(t.command===expected.command && t.protocol===expected.protocol,'command')
-  return {spec,uid:rule.uid ?? process.getuid(),resource:rule.resource ?? '',
+  let dialog
+  if (session) {
+    requireRunner(rule.sessions===true && !spec.custom && t.output==='auto','sessions')
+    dialog=sessionSpec({agents},t,t.agent)
+    requireRunner(compatibleVersion(dialog,t.version) && session.adapter===digest(dialog),'command')
+  }
+  return {spec,dialog,uid:rule.uid ?? process.getuid(),resource:rule.resource ?? '',
     versionFlag:spec.custom ? agents[t.agent].versionFlag ?? '--version' : '--version'}
 }
 
@@ -95,8 +102,8 @@ function checkHostAccess({root,mode}) {
   accessSync(root,constants.R_OK | constants.X_OK | (mode==='work' ? constants.W_OK : 0))
 }
 
-export async function probeTarget(policy,target,signal,home) {
-  const {spec,uid,resource,versionFlag} = authorize(policy,target)
+export async function probeTarget(policy,target,signal,home,session) {
+  const {spec,dialog,uid,resource,versionFlag} = authorize(policy,target,session)
   const {container,root,agent} = target
   let box, actualUser, directory, binary, program
   try {
@@ -129,7 +136,13 @@ export async function probeTarget(policy,target,signal,home) {
     const version = (await execute([versionFlag])).match(/(?:^|[\s(])v?(\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?)(?=[\s)]|$)/m)?.[1]
     requireRunner(version === target.version,'version')
   } catch { throw new RunnerError('version') }
-  if (!spec.custom) {
+  if (dialog) {
+    const flag={codex:'--listen',dsh:'--profile',pi:'--mode',claude:'--input-format'}[agent]
+    try {
+      const help=await execute(agent==='codex' ? ['app-server','--help'] : ['--help'])
+      requireRunner(help.includes(flag),'command')
+    } catch { throw new RunnerError('command') }
+  } else if (!spec.custom) {
     try {
       const help = await execute(agent==='codex' ? ['exec','--help'] :
         agent==='dsh' ? ['--profile','headless','--help'] : ['--help'])
@@ -141,7 +154,11 @@ export async function probeTarget(policy,target,signal,home) {
   const binding = digest([directory,uid,program,binary,box,resource,target.command])
   const report = {binding,uid,version:target.version,protocol:spec.protocol,mode:target.mode,
     containerId:target.containerId,capabilities:spec.capabilities}
-  return {report,box,program,directory,binary,spec,resource,home}
+  // Keep the inspected target binding comparable to a v1 probe. The
+  // additional private binding pins the session profile and history roots.
+  const sessionBinding=dialog && digest([binding,dialog,box ? box.id : profileIdentity()])
+  const launch=dialog && session.sessionId ? {...dialog,args:resumeArgs(dialog,session)} : spec
+  return {report,box,program,directory,binary,spec:launch,resource,home,sessionBinding}
 }
 
 // An outer shell waits outside the setsid group. The inner leader publishes
@@ -160,6 +177,7 @@ identify() {
 }
 identify \${identity##*) }
 IFS= read -r permit && [ "$permit" = "$gate" ] || exit 123
+if [ "$input" = dialog ]; then exec "$@"; fi
 unset spm_body
 spm_body=$(cat) || exit 123
 case "$spm_body" in
@@ -205,6 +223,7 @@ export function supervisedSpec(target,prepared,input,supervision) {
   if (!box) {
     supervision.checkHost = () => {
       checkHostAccess(target)
+      requireRunner(directoryIdentity(target.root)===directory && realpathSync.native(target.root)===target.root,'directory')
       requireRunner(which(spec.bin)===program && hostIdentity(program)===binary,'version')
     }
     return {bin:program,args:spec.argv?[...spec.args,input]:spec.args,input:spec.argv?'':input,
@@ -216,6 +235,11 @@ export function supervisedSpec(target,prepared,input,supervision) {
     const current = await inspectContainer(target,signal,prepared.home)
     requireRunner(digest(current)===digest(box) && supervision.pid > 1,'container')
   }
+  if (prepared.sessionBinding) supervision.checkDialog = async signal => {
+    await supervision.checkContainer(signal)
+    const inspected = await probe(inside(box,['sh','-c',checkBox,'spm',target.root,spec.bin,target.mode]),signal)
+    requireRunner(inspected===[report.uid,directory,binary,program].join('\n'),'changed')
+  }
   const groupProbe = async (script,...args) => {
     const signal = AbortSignal.timeout(4000)
     await supervision.checkContainer(signal)
@@ -224,6 +248,6 @@ export function supervisedSpec(target,prepared,input,supervision) {
   supervision.stopContainer = () => groupProbe(signalGroup,supervision.birth)
   supervision.containerStopped = async () => await groupProbe(checkGroup)==='stopped'
   return {...inside(box,['sh','-c',waitGroup,'spm',gate,'sh','-c',leader,'spm',
-    target.root,String(report.uid),directory,binary,gate,spec.argv?'argv':'stdin',program,...spec.args],extra),
+    target.root,String(report.uid),directory,binary,gate,prepared.sessionBinding?'dialog':spec.argv?'argv':'stdin',program,...spec.args],extra),
     root:target.root,gate,input,protocol:spec.protocol,containerId:box.id,supervision}
 }

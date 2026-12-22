@@ -5,7 +5,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;'
 const val = id => $('#'+id)?.value ?? ''
 const checked = id => !!$('#'+id)?.checked
 const agentLabel = id => ({__proto__:null,codex:'Codex', claude:'Claude Code', dsh:'dsh', pi:'pi', zcode:'ZCode', qoder:'Qoder'})[id] || id || '待选择'
-const sourceLabel = id => ({ __proto__:null,planner:'智能分工', feishu:'飞书', dsh:'dsh', manual:'工作台', system:'值守', agent:'Agent' })[id] || id
+const sourceLabel = id => ({ __proto__:null,'session.turn':'会话轮次', session:'会话', planner:'智能分工', feishu:'飞书', dsh:'dsh', manual:'工作台', system:'值守', agent:'Agent' })[id] || id
 const kindLabel = kind => ({ local:'本地', ssh:'SSH', docker:'Docker', 'ssh-docker':'SSH + Docker' })[kind]
 const action = (cmd, text, cls='ghost', ic='', extra='') =>
   `<button type="button" data-action="${cmd}" class="${cls}" ${extra}>${ic ? icon(ic,16) : ''}${text}</button>`
@@ -27,7 +27,7 @@ let state, frames, page='home', category='all', focusSpace='', search='', noteSc
 let seq = 0, currentSheet, toastTimer, composing=false, revision=0, viewKey='', draft=null
 let happyUntil=0, moodTimer
 const pending = new Map()
-const tabs = {home:'工作台', inbox:'消息', plans:'智能分工', monitor:'执行监控', spaces:'工作区', notes:'记忆库', settings:'设置'}
+const tabs = {home:'工作台', sessions:'交互会话', approvals:'审批中心', inbox:'消息', plans:'智能分工', monitor:'执行监控', spaces:'工作区', notes:'记忆库', settings:'设置'}
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
 const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.runner?'Runner '+s.runner:kindLabel(s.kind))])
@@ -117,6 +117,7 @@ window.receive = message => {
         if (loadChanged(before,'job',currentSheet.id) || item && prior?.status !== item.status) showJob(currentSheet.id,currentSheet).catch(report)
       }
     }
+    Chats.update()
     updateActivities()
     updateRunnerTimes()
   } else if(message.type === 'boardClosed') {
@@ -130,7 +131,7 @@ window.receive = message => {
     if(message.tip && !state.bubble) return
     const target = message.tip && state.bubble?.target
     if(target==='proposed') return navigate('home','','proposed')
-    if(['home','monitor','notes'].includes(target)) return navigate(target)
+    if(['home','monitor','notes','sessions','approvals'].includes(target)) return navigate(target)
     const e = state.events.find(event=>!event.seen)
     if(e) showEvent(e.id).catch(report)
   }
@@ -147,6 +148,8 @@ function renderRail() {
   $('#rail').innerHTML = `<div class="brand"><img src="pikatail.png" alt=""><div><h2>超级精灵</h2><small>Super Pokémon</small></div></div>
     <nav class="nav">
       ${navRow('home','home','工作台')}
+      ${navRow('sessions','chat','交互会话')}
+      ${navRow('approvals','shield','审批中心',state.counts.requests)}
       ${navRow('inbox','inbox','消息',state.unread)}
       ${navRow('plans','branch','智能分工',[...state.monitor.running,...state.monitor.queued].filter(r=>r.kind==='plan').length)}
       ${navRow('monitor','activity','执行监控',state.monitor.running.length+state.monitor.queued.length+state.monitor.unverified.length)}
@@ -164,6 +167,7 @@ function renderRail() {
   $('#top').innerHTML = `<div class="flex"><h1 class="ell">${esc(title)}</h1>
     ${page==='home'&&!focusSpace ? `<small class="date">${new Date().toLocaleDateString('zh-CN',{month:'short',day:'numeric',weekday:'short'})}</small>` : ''}</div>
     <div class="group">${state.demo?chip('演示模式'):''}
+    ${page==='sessions' && state.spaces.length ? action('chat/new','新建会话','btn','plus'):''}
     ${square('quiet','moon',quiet()?'恢复提醒':'免打扰 1 小时',quiet()?'active':'')}
     ${action('page/inbox',icon('bell',17)+(state.unread?'<i class="dot warm"></i>':''),'square','','title="查看消息" aria-label="查看消息"')}</div>`
 }
@@ -174,6 +178,8 @@ function render() {
   if (composing && preserveSearch) return
   const scroll = $('#main').scrollTop
   renderRail()
+  $('#main').classList.toggle('with-chats',page==='sessions')
+  if(page==='sessions' || page==='approvals') return Chats.render()
   $('#page').innerHTML = ({home:homePage,inbox:inboxPage,plans:plansPage,monitor:monitorPage,spaces:spacePage,notes:notesPage,settings:settingsPage})[page]()
   drawArt($('#page'))
   refreshClocks()
@@ -182,6 +188,7 @@ function render() {
 }
 function navigate(target,focus='',filter='all') {
   if(modal.open) dismiss()
+  if (target!==page) Chats.leave()
   page = target
   focusSpace=focus
   search=''
@@ -266,7 +273,9 @@ function homePage() {
   const held=state.monitor.unverified.length
   const warning=held?`<button class="hold-link between" data-action="page/monitor">${icon('shield')}
     <span class="grow">${held} 个任务待核实，相关资源仍被占用</span>查看现场${icon('next',14)}</button>`:''
-  return hero + warning + directoryPrompt() + (attention?notice(`有 ${attention} 个 dsh 会话需要你的回应，请回到原会话处理。`,'bell','warm'):'')+
+  const requests=counts.requests?`<button class="hold-link between" data-action="page/approvals">${icon('shield')}
+    <span class="grow">${counts.requests} 个会话请求等待处理</span>去审批中心${icon('next',14)}</button>`:''
+  return hero + requests + warning + directoryPrompt() + (attention?notice(`有 ${attention} 个外部 dsh 会话需要回应。这里只观察状态，请回到原会话处理。`,'bell','warm'):'')+
     (first && !todo ? '' : jobsPane()) + (first ? setup : '')
 }
 
@@ -719,7 +728,9 @@ async function showJob(id,refresh) {
   const error=j.error&&j.status!=='unverified'&&j.dispatch?.basis!=='verified'?notice(esc(j.error),'error','warm'):''
   const delivery=result + (candidate?`<div class="between tint"><div class="grow">${hint('从结果提取了一条候选笔记')}<p class="ell">${esc(candidate.body)}</p></div>${action('note/'+candidate.id,'审核','small-btn','book')}</div>`:'')
   sheet('result','任务 #'+j.id,meta + error + executionInfo(j,'job',traceOpen,timelinePanel(j)+delivery) + planLink(j) +
-    (j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
+    (j.sessionId?hint('会话正文和请求保存在交互会话中。'):j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
+    j.origin==='session.turn'?(j.sessionId?action('chat/open/'+j.sessionId,'打开会话','ghost push','chat'):'')+
+      (j.status==='unverified'?action('verify/'+id,'核实现场','btn','shield'):action('dismiss','关闭','btn')):
     j.status==='unverified'?(j.runner?.runId && !j.stop?action('cancel/'+id,'请求取消','danger push'):'')+
       action('dismiss','关闭')+action('verify/'+id,'核实现场','btn','shield'):
     live?action('cancel/'+id,'取消任务','danger','',''+(j.stop?'disabled':''))+action('dismiss','关闭'):
@@ -741,7 +752,11 @@ async function showJob(id,refresh) {
 async function showEvent(id) {
   const item = await rpc('event',{id})
   await rpc('seen',{id})
-  if(item.job) return showJob(item.job)
+  if(item.job) {
+    const j=await rpc('job',{id:item.job})
+    if(j.sessionId) return Chats.open(j.sessionId)
+    return showJob(item.job)
+  }
   if(item.source==='planner'&&item.key.startsWith('plan:')) { navigate('plans'); return showPlan(Number(item.key.slice(5))) }
   if(item.kind==='note') return navigate('notes')
   sheet('event',item.title,`${group(chip(sourceLabel(item.source)),hint(formatTime(item.created)))}
@@ -788,6 +803,7 @@ async function handle(cmd) {
   const [key,arg]=cmd.split('/'), id=Number(arg)
   if(modal.open) $('#inline-error')?.classList.remove('on')
   switch(key) {
+    case 'chat': return Chats.handle(cmd)
     case 'page': return navigate(arg)
     case 'focus': return navigate('home',arg)
     case 'filter': category=arg; render(); break
@@ -980,7 +996,7 @@ modal.addEventListener('click',event=>{
 })
 document.addEventListener('keydown',event=>{
   if(event.key==='Enter'&&!event.isComposing&&event.target.id==='lookupText'){event.preventDefault();refreshSources().catch(report)}
-  if(event.metaKey&&event.key==='n'&&!modal.open) { event.preventDefault(); jobDraft() }
+  if(event.metaKey&&event.key==='n'&&!modal.open) { event.preventDefault(); page==='sessions'?Chats.handle('chat/new').catch(report):jobDraft() }
   if(event.metaKey&&event.key==='f'&&!modal.open&&$('#search')) { event.preventDefault();$('#search').focus() }
 })
 window.addEventListener('resize',()=>{ const scene=$('.hero canvas.view'); if(scene) SuperPokemonWorld(scene) })

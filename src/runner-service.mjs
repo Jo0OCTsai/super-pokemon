@@ -7,6 +7,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { check } from './common.mjs'
 import { acquire } from './store.mjs'
+import { sessionVersion } from './session-spec.mjs'
+import { checkPrevious, prepareControl, receiveControl } from './runner-sessions.mjs'
 import { authorize, probeTarget } from './runner-runtime.mjs'
 import { conflicts, readPolicy, runnerDirectory, RunnerStore } from './runner-store.mjs'
 import { digest, fields, fingerprint, hash, limits, requireRunner, RunnerError, wire } from './runner-contract.mjs'
@@ -71,9 +73,34 @@ export async function serveRunner(directory) {
     const {op,...message} = await nextFrame(reader)
     // The client half-closes after its last frame. Validate that boundary
     // before a query can acknowledge data, cancel a job or run a probe.
-    if (op!=='start') requireRunner((await reader.next()).done)
+    if (op!=='start' && op!=='control') requireRunner((await reader.next()).done)
+    if (op==='negotiate') {
+      requireRunner(Array.isArray(message.versions) && message.versions.includes(sessionVersion),'sessions')
+      const response={type:'sessions',version:sessionVersion}
+      if (fields(message,['versions'])) return finish(response)
+      // Optional, user-initiated capability check. No session, prompt, ticket
+      // or resource reservation is created. Keep v1 probe replies unchanged.
+      requireRunner(fields(message,['versions','target','adapter']) && hash(message.adapter))
+      requireRunner(digest(readPolicy(home))===digest(policy),'policy')
+      const {report}=await probeTarget(policy,message.target,signal,home,{adapter:message.adapter})
+      return finish({...response,binding:report.binding})
+    }
+    if (op==='control') {
+      const {existing,row,request}=prepareControl(db,message)
+      if (existing) return finish(existing)
+      requireRunner(digest(readPolicy(home))===digest(policy),'policy')
+      const {report,sessionBinding}=await probeTarget(policy,request.target,signal,home,request.session)
+      requireRunner(digest(report)===digest(JSON.parse(row.report)) && sessionBinding===row.session_binding,'changed')
+      signal.throwIfAborted()
+      send({type:'controlReady',...message})
+      const delivery=await nextFrame(reader)
+      requireRunner(fields(delivery,['op','command']) && delivery.op==='deliver' && (await reader.next()).done)
+      requireRunner(!closing && digest(readPolicy(home))===digest(policy),'policy')
+      signal.throwIfAborted()
+      return finish(receiveControl(db,message,delivery.command))
+    }
     if (op==='query' || op==='cancel') {
-      requireRunner(fields(message,['runId','fingerprint','ticket','after']) && hash(message.fingerprint))
+      requireRunner(fields(message,['runId','fingerprint','ticket','after',...('since' in message?['since']:[])]) && hash(message.fingerprint))
       if (op==='cancel') {
         const p = pending.get(message.runId)
         if (p?.ticket===message.ticket && p.fp===message.fingerprint && message.after===0) p.cancel = true
@@ -87,7 +114,7 @@ export async function serveRunner(directory) {
       return finish({type:'probe',report})
     }
     requireRunner((op==='start' || op==='lookup') &&
-      fields(message,['runId','approval','inputHash','timeoutSeconds','target','fingerprint']))
+      fields(message,['runId','approval','inputHash','timeoutSeconds','target','fingerprint',...('session' in message?['session']:[])]))
     const {fingerprint:fp,...request} = message
     const {runId,target} = request
     requireRunner(fingerprint(policy,request)===fp,'conflict')
@@ -103,11 +130,12 @@ export async function serveRunner(directory) {
     if (other) throw new RunnerError(other.fp===fp?'registering':'conflict')
     requireRunner(op==='start','missing')
     requireRunner(digest(readPolicy(home))===digest(policy),'policy')
-    const {resource} = authorize(policy,target)
+    const {resource} = authorize(policy,target,request.session)
     const slot = {...reserve(target,resource),ticket:randomUUID(),fp}
     pending.set(runId,slot)
     try {
-      const {report} = await probeTarget(policy,target,signal,home)
+      const {report,sessionBinding} = await probeTarget(policy,target,signal,home,request.session)
+      if (request.session) db.tx(()=>checkPrevious(db,request,report,sessionBinding))
       signal.throwIfAborted()
       send({type:'ready',runId,fingerprint:fp,ticket:slot.ticket,report})
       const permit = await nextFrame(reader)
@@ -121,7 +149,7 @@ export async function serveRunner(directory) {
       signal.throwIfAborted()
       // A concurrent cancel may have overtaken the permit. Consume the
       // ticket once with cancellation already committed before handoff.
-      db.register(request,fp,slot.ticket,report,resource,slot.cancel)
+      db.register(request,fp,slot.ticket,report,resource,slot.cancel,sessionBinding)
       launch(home,{id:runId,fp,ticket:slot.ticket,input:permit.input})
       finish({type:'registered',runId,fingerprint:fp,ticket:slot.ticket})
     } finally { pending.delete(runId) }

@@ -27,7 +27,7 @@ test('全新目录多客户端同时初始化，配置、WAL、外键和升级�
       const store=new Store(root+'/client-'+i)
       try {
         assert.equal(store.config.parallel,2)
-        assert.equal(store.one('PRAGMA user_version').user_version,5)
+        assert.equal(store.one('PRAGMA user_version').user_version,6)
         assert.equal(store.one('PRAGMA journal_mode').journal_mode,'wal')
         assert.equal(store.one('PRAGMA synchronous').synchronous,2)
         assert.equal(store.one('PRAGMA foreign_keys').foreign_keys,1)

@@ -78,6 +78,7 @@ function loadChanged(before,kind,id) {
   return JSON.stringify(live(before))!==JSON.stringify(live(state))
 }
 function executionTheme(r) {
+  if(r.waiting && r.status==='running' && !r.stop) return ['shield','warm','等待回应']
   if(r.status==='unverified'||r.status==='cancelled') return jobTheme(r)
   if(r.issue==='timeout') return ['wait','bad','超时']
   if(r.issue==='interrupted') return ['error','bad','已中断']
@@ -88,7 +89,7 @@ function executionTheme(r) {
 function monitorRow(r) {
   const [ic,tone,label]=executionTheme(r)
   const plan=r.kind==='plan', s=space(r.space)
-  const ref=(plan?'分工':'任务')+' #'+r.id
+  const ref=(plan?'分工':r.sessionId?'会话':'任务')+' #'+r.id
   const queued=r.status==='queued', active=r.status==='running', held=r.status==='unverified'
   const target=r.destination || (held?null:s)
   const place=plan?'本机规划':labelOf(r.space)+' · '+(held && !target?'原执行环境未记录':
@@ -100,7 +101,7 @@ function monitorRow(r) {
   const extra=held?(r.runner?.reason || connectionText(r.connection))+' · '+(target?.resource?'保护共享资源 '+target.resource:'保护工作目录'):
     r.verified?'已核实停止 · '+formatTime(r.verified)+' 解除占用':
     why || (r.status==='failed' || r.status==='interrupted' ? r.error : '')
-  return `<button type="button" class="row run-row" data-action="${r.kind}/${r.id}">
+  return `<button type="button" class="row run-row" data-action="${r.sessionId && (queued||active||held)?'chat/open/'+r.sessionId:r.kind+'/'+r.id}">
     ${round(ic,queued?'warm':tone)}
     <span class="grow"><span class="title ell" title="${esc(r.title)}">${esc(r.title)}</span>
       <span class="meta ell" title="${esc(destination)}">${ref}　·　${esc(destination)}</span>

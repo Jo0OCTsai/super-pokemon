@@ -9,6 +9,7 @@
       "version": "0.179.0",
       "mode": "plan",
       "output": "auto",
+      "sessions": true,
       "resource": "api-repo"
     },
     {

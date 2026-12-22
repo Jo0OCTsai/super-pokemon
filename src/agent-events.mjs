@@ -60,7 +60,7 @@ export function agentActivity(input) {
     }
     case 'usage_updated': {
       const metadata = {}
-      for (const key of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens']) {
+      for (const key of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','contextTokens','contextWindow']) {
         if (count(m?.[key])) metadata[key] = m[key]
       }
       if (Object.keys(metadata).length) return {...row,status:'info',summary:'用量更新',metadata}

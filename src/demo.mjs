@@ -27,6 +27,7 @@ function sampleSteps() {
 
 // An actual temporary store, with the model and event stream replaced. Never contacts an account.
 export function seedDemo(store) {
+  store.set('demo',true)
   store.demo = true
   const api = join(store.home, 'sample', 'stream-api')
   mkdirSync(api, { recursive: true })
@@ -36,7 +37,7 @@ export function seedDemo(store) {
     agent: 'claude', keywords: '手册 文档 选题', summary: '团队的产品手册与发布记录', refs: ['README.md', 'docs/index.md'] })
   saveSpace(store, { id: 'lab', label: '数据实验室', kind: 'docker', target: 'lab-dev', root: '/work',
     agent: 'pi', keywords: '数据 分析', summary: '数据清洗和可视化实验', policy: 'vault' })
-  saveSpace(store, { id: 'stream', label: '溪流 API', root: api, agent: 'codex', personal: true,
+  saveSpace(store, { id: 'stream', label: '溪流 API', root: api, agent: 'codex', mode:'work', personal: true,
     keywords: '溪流 搜索 接口 缓存', summary: '移动端内容服务，负责搜索、同步与离线缓存' })
   store.run("UPDATE spaces SET touched=? - CASE id WHEN 'stream' THEN 0 WHEN 'lab' THEN 1 ELSE 2 END",now())
   const preference = proposeNote(store, { scope: 'personal', kind: 'memory', body: '汇报先说结论，再列验证命令和风险。' })

@@ -5,48 +5,36 @@ import { beginDispatch, bindRunner, dispatchRecord, foundRunner, holdRunner, mat
   reviewTarget, runnerLookup, settle, waitForRunner } from './jobs.mjs'
 import { recordResult } from './store.mjs'
 import { cleanAnswer } from './protocol.mjs'
+import { controlGuard, jobTurn, managed, projectInteraction, runnerSession, takeControl, updateDelivery } from './session-ledger.mjs'
+import { negotiate } from './runner-sessions.mjs'
+import { sessionSpec, sessionEligibility } from './session-spec.mjs'
 import { runnerRpc } from './runner-client.mjs'
 import { contract, count, digest, fields, fingerprint, limits, publicReport, requestFor, requireRunner, validateHello,
   RunnerError, runnerError, time, validateProof } from './runner-contract.mjs'
+import { runnerCheck, recordCheck, rememberInteraction } from './runner-checks.mjs'
 
-function recordCheck(store,space,report,error) {
-  const stamp = now()
-  store.run(`INSERT INTO runner_checks(space,instance,checked,status,detail,report,retry,confirmed) VALUES(?,?,?,?,?,?,?,?)
-    ON CONFLICT(space) DO UPDATE SET instance=excluded.instance,checked=excluded.checked,status=excluded.status,
-    detail=excluded.detail,report=coalesce(excluded.report,report),retry=excluded.retry,
-    confirmed=coalesce(excluded.confirmed,confirmed)`,
-    space.id,space.runnerId,stamp,error?.code ?? 'ready',error?.message ?? '',report?JSON.stringify(report):null,
-    error?.code==='capacity'?stamp+5000:null,report?stamp:null)
-}
-export function runnerCheck(store,spaceId) {
-  const row = store.one(`SELECT c.checked,c.confirmed,c.status,c.report,c.retry,c.instance,
-    s.runner,s.runnerId,s.agentVersion,s.mode,s.containerId FROM runner_checks c JOIN spaces s ON s.id=c.space
-    WHERE c.space=?`,spaceId)
-  if (!row) return null
-  const {checked,confirmed,status,report,retry} = row
-  try {
-    const failure = status==='ready' ? null : new RunnerError(status)
-    requireRunner(row.instance===row.runnerId && (failure ? failure.code===status : report) && time(checked) &&
-      (confirmed===null || time(confirmed)) && (retry===null || count(retry)),'inconsistent')
-    return {checked,confirmed,status,detail:failure?.message ?? '',report:report && publicReport(report,row),retry}
-  } catch {
-    return {checked:time(checked)?checked:null,confirmed:null,status:'inconsistent',
-      detail:new RunnerError('inconsistent').message,report:null,retry:null}
-  }
-}
+export { runnerCheck }
 
 export async function probeSpace(store,id,rpc=runnerRpc) {
   const space = store.requireSpace(id)
   check(space.runner && !store.demo && process.env.SUPER_POKEMON_WORKER!=='1','仅可在本机主动检查已登记的 Runner 工作区')
   const target = contract(store.config,space,space.agent)
-  let report, failure
+  let report,failure,interaction
   try {
     const response = await rpc(space,{op:'probe',target})
     report = {...response.hello,...response.frame.report}
+    if (sessionEligibility(store.config,space,space.agent).available) {
+      const adapter=digest(sessionSpec(store.config,space,space.agent))
+      try {
+        await negotiate(rpc,space,undefined,{target,adapter,binding:report.binding})
+        interaction='ready'
+      } catch(e) { interaction=runnerError(e).code }
+    }
   } catch (e) { failure = runnerError(e) }
   return store.tx(()=>{
     check(JSON.stringify(store.requireSpace(id))===JSON.stringify(space),'工作区已变化，请重新检查')
     recordCheck(store,space,report,failure)
+    if (interaction) rememberInteraction(store,space,report,interaction)
     return runnerCheck(store,id)
   })
 }
@@ -102,8 +90,8 @@ function boundJob(store,row) {
 }
 
 const phases = ['registered','starting','running','stopped','unknown','stale','verified']
-function pageEntries(row,page) {
-  requireRunner(fields(page,['type','runId','fingerprint','ticket','phase','after','high','first','ack','cancelAck','events','proof','answer']) &&
+function pageEntries(row,page,interactive) {
+  requireRunner(fields(page,['type','runId','fingerprint','ticket','phase','after','high','first','ack','cancelAck','events','proof','answer',...(interactive?['session']:[])]) &&
     page.type==='page' && page.runId===row.run_id && page.fingerprint===row.fingerprint && page.ticket===row.ticket,'conflict')
   requireRunner(phases.includes(page.phase) && count(page.after) && count(page.high) &&
     count(page.first) && page.first>=1 && page.first<=page.high+1 && page.high<=100000000 &&
@@ -143,7 +131,44 @@ function pageEntries(row,page) {
   return {gap,rows,cursor,hole:rows.length!==events.size || (!rows.length && cursor<page.high)}
 }
 
+function updateControl(store,runId,id,fingerprint,status) {
+  const cmd=store.one('SELECT * FROM session_commands WHERE run_id=? AND id=?',runId,id)
+  if (!cmd) return // Local backup from before the command.
+  requireRunner(cmd.kind!=='prompt' && digest(JSON.parse(cmd.payload))===fingerprint,'inconsistent')
+  if (['queued','sending','received','unknown'].includes(cmd.delivery) && cmd.delivery!==status)
+    updateDelivery(store,cmd,status)
+}
+
+function importSession(store,job,row,page,report) {
+  const s=page.session
+  const t=jobTurn(store,job.id)
+  requireRunner(fields(s,['expired','revision','seal','state','pending']) && count(s.revision) &&
+    t?.run_id===row.run_id && t.revision===row.session_revision && t.seal===row.session_seal &&
+    typeof s.expired==='boolean' && Array.isArray(s.pending) && s.pending.length<=128,'inconsistent')
+  if (s.expired) {
+    requireRunner(!s.state && !s.pending.length && ['stopped','verified'].includes(page.phase) &&
+      page.proof?.outcome!=='succeeded','inconsistent')
+    return
+  }
+  requireRunner(s.revision>=t.revision,'inconsistent')
+  if (s.revision>t.revision) {
+    requireRunner(s.state?.revision===s.revision && digest(s.state)===s.seal,'inconsistent')
+    const protocol=job.agent==='dsh'?'acp':job.agent
+    projectInteraction(store,job,s.state,{version:report.version,binding:report.binding,protocol})
+    store.run('UPDATE runner_runs SET session_revision=?,session_seal=? WHERE job=?',s.revision,s.seal,job.id)
+  } else requireRunner(s.state===null && s.seal===t.seal,'inconsistent')
+  if (page.proof?.outcome==='succeeded') {
+    const turn=jobTurn(store,job.id)
+    requireRunner(turn.stage==='ended' && turn.native_turn,'inconsistent')
+  }
+  for (const cmd of s.pending) {
+    requireRunner(fields(cmd,['id','fingerprint']) && uuid(cmd.id))
+    updateControl(store,row.run_id,cmd.id,cmd.fingerprint,'received')
+  }
+}
+
 const issues = {
+  declined:'操作已拒绝，Agent 结束了本轮，可在原会话继续',
   execution:'Runner 上的 Agent 执行失败或未返回完整答案，请核对输出协议与权限',
   timeout:'Runner 已达到超时上限，目标进程已停止',
   expired:'Runner 已确认停止，结果已超过保留期限，请核对工作区',
@@ -159,7 +184,7 @@ export function applyRunnerPage(store,id,hello,page) {
     const {job,place,active} = boundJob(store,row)
     requireRunner(remoteActivityIntact(store,row),'inconsistent')
     validateHello(hello,place)
-    const part = pageEntries(row,page)
+    const part = pageEntries(row,page,managed(job))
     if (!part) return
     const {rows,gap,cursor,hole} = part
     const done = page.phase==='stopped' && cursor===page.high
@@ -180,6 +205,7 @@ export function applyRunnerPage(store,id,hello,page) {
     }
     if (!hole && !done) requireRunner(page.proof===null && page.answer===null)
     const report = {...JSON.parse(row.report),...hello}
+    if (managed(job)) importSession(store,job,row,page,report)
     const reason = hole ? 'gap' : ['unknown','stale','verified'].includes(page.phase) ? page.phase : ''
     // A missed heartbeat is not a rollback of the observed launch.
     const phase = page.phase==='stale' && ['starting','running'].includes(row.phase) ? row.phase : page.phase
@@ -197,15 +223,15 @@ export function applyRunnerPage(store,id,hello,page) {
       return cursor<page.high ? 'more' : 'live'
     }
     const proof = validateProof(page.proof,place.containerId)
-    requireRunner(proof.outcome!=='cancelled' || page.cancelAck)
+    requireRunner(proof.outcome!=='cancelled' || page.cancelAck || (managed(job) && proof.issue==='declined'))
     const success = proof.outcome==='succeeded'
     requireRunner(success ? typeof page.answer==='string' && page.answer.length<=48000 && page.answer.trim() : page.answer===null)
     const answer = success ? cleanAnswer(page.answer) : ''
     requireRunner(!success || answer)
     store.run("UPDATE runner_runs SET proof=?,link='closed' WHERE job=?",JSON.stringify(proof),id)
     bindRunner(store,job)
-    settle(store,id,proof.outcome,answer,proof.outcome==='failed'?(issues[proof.issue] ?? issues.execution):'',
-      proof.issue==='timeout'?'timeout':null,'runner_exit')
+    settle(store,id,proof.outcome,answer,proof.outcome==='failed' || proof.issue==='declined'?(issues[proof.issue] ?? issues.execution):'',
+      ['timeout','declined'].includes(proof.issue)?proof.issue:null,'runner_exit')
     return 'settled'
   })
 }
@@ -234,6 +260,7 @@ export class RunnerSync {
         const allowed = beginDispatch(store,job,sources,space.containerId || null,prepared,{runner})
         if (!allowed) return false
         recordCheck(store,space,report)
+        if (managed(job)) rememberInteraction(store,space,report,'ready')
         requireRunner(now()<deadline,'timeout')
         return true
       })
@@ -243,7 +270,9 @@ export class RunnerSync {
     }
     try {
       const target = contract(store.config,space,job.agent)
-      const request = requestFor(job,target,input,store.config.timeoutSeconds)
+      const session=runnerSession(store,job,space)
+      if (session) await negotiate(this.rpc,space,signal)
+      const request = requestFor(job,target,input,store.config.timeoutSeconds,session)
       fp = fingerprint({node:space.runner,instance:space.runnerId},request)
       requireRunner(runnerLookup(store,job.id,job.runId).request.fingerprint===fp,'inconsistent')
       deadline = now()+request.timeoutSeconds*1000
@@ -292,6 +321,40 @@ export class RunnerSync {
     return 'more'
   }
 
+  // Query the original run first, even on an apparently healthy connection.
+  // Admission carries hashes only. Before the second frame, recheck the local
+  // lease, target and expiry. A lost receipt never requeues the command.
+  async control(row,place,signal) {
+    const store=this.store
+    const job=store.job(row.job)
+    if (job.status!=='running' || job.stop || !store.one(`SELECT 1 FROM session_commands
+      WHERE run_id=? AND delivery='queued' AND kind<>'prompt' LIMIT 1`,row.run_id)) return
+    const cmd=takeControl(store,job,row.run_id)
+    if (!cmd) return
+    const message={op:'control',runId:row.run_id,fingerprint:row.fingerprint,ticket:row.ticket,
+      commandId:cmd.id,commandHash:digest(cmd)}
+    const permit=()=>{
+      signal.throwIfAborted()
+      store.read(()=>controlGuard(store,job,row.run_id,cmd))
+      return cmd
+    }
+    let status='unknown', failure
+    try {
+      const {frame}=await this.rpc(place,message,{signal,permit})
+      requireRunner(frame.type==='control' && frame.runId===message.runId && frame.ticket===row.ticket &&
+        frame.commandId===cmd.id && frame.commandHash===message.commandHash &&
+        ['received','accepted','written','rejected','unknown'].includes(frame.status),'conflict')
+      status=frame.status
+    } catch (e) {
+      if (['withdrawn','policy','changed','directory','version','container','sessions','capacity'].includes(e?.code))
+        status='rejected'
+      else failure=e
+    }
+    await this.save(()=>store.tx(()=>updateControl(store,row.run_id,cmd.id,message.commandHash,status)))
+    if (failure) throw failure
+    return 'more'
+  }
+
   async poll(row,signal) {
     const store = this.store
     try {
@@ -302,10 +365,14 @@ export class RunnerSync {
         const intact = remoteActivityIntact(store,row)
         requireRunner(intact || cancel,'inconsistent')
         return {place,message:{op:cancel?'cancel':'query',runId:row.run_id,
-          fingerprint:row.fingerprint,ticket:row.ticket,after:intact?row.cursor:0}}
+          fingerprint:row.fingerprint,ticket:row.ticket,after:intact?row.cursor:0,
+          ...(managed(job)?{since:{revision:row.session_revision,seal:row.session_seal}}:{})}}
       })
       const {hello,frame} = await this.rpc(place,message,{signal})
-      return await this.save(()=>applyRunnerPage(store,row.job,hello,frame))
+      const result=await this.save(()=>applyRunnerPage(store,row.job,hello,frame))
+      if (message.since && result==='live' && frame.phase==='running' && !signal.aborted)
+        return await this.control(row,place,signal) ?? result
+      return result
     } catch (e) {
       const error = runnerError(e)
       await this.save(()=>store.tx(()=>{

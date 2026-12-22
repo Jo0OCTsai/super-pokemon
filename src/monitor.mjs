@@ -74,6 +74,12 @@ export function executionMonitor(store) {
       const runner = row.kind==='job' && remote.has(row.space) && runnerStatus(store,row.id)
       if (runner) row.runner = runner
     }
+    const sessionJobs=store.db.prepare(`SELECT t.session AS sessionId,t.stage,t.revision,
+      (SELECT count(*) FROM session_requests a WHERE a.turn=t.id AND a.status='pending' AND a.expires>?) AS waiting
+      FROM session_turns t WHERE t.job=?`)
+    for (const row of [...load.running,...load.queued,...load.unverified,...recent]) {
+      if (row.kind==='job') Object.assign(row,sessionJobs.get(now(),row.id))
+    }
     return { ...load, recent }
   })
 }

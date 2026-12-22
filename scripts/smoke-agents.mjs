@@ -2,7 +2,7 @@
 // from the parent. On macOS deny all client network access except our one fixture port.
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { zstdDecompressSync } from 'node:zlib'
@@ -15,22 +15,36 @@ import { plannerSpec,parseSteps } from '../src/plans.mjs'
 import { routingPrompt,parseRoute } from '../src/semantic.mjs'
 import { bubblePrompt,parseBubbleLines,previewBubbles } from '../src/bubbles.mjs'
 import { setupNode, startListener } from '../test/runner-fixture.mjs'
+import { runnerSessionSmoke } from './session-runner-smoke.mjs'
+import { agentSessions } from './agent-sessions.mjs'
 import { until } from '../test/fixture.mjs'
 
 assert.equal(process.platform,'darwin','本机命令测试使用 macOS 的进程隔离')
 const temp=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-model-')))
 const bubbles=process.argv.includes('--bubbles')
-const input=bubbles?bubblePrompt('warm').split('\n')[0]:'SuperPokemon回环测试 '+randomUUID()
+const workbench=process.argv.includes('--workbench')
+const input=workbench?'请给登录模块新增一份异常处理说明。':bubbles?bubblePrompt('warm').split('\n')[0]:'SuperPokemon回环测试 '+randomUUID()
+const sessions=process.argv.includes('--sessions')
+const control=process.argv.slice(2).find(a=>['--steer','--follow_up','--interrupt','--missing'].includes(a))?.slice(2)
+const modified=new Set()
+const addition='运行中补充-'+randomUUID()
+const question=sessions && process.argv.includes('--question')
+const deny=process.argv.includes('--deny')
+const runnerPermission=sessions && process.argv.includes('--runner-permission')
+const permission=process.argv.includes('--permission') || deny || runnerPermission
+let operationRoot=temp
+let inspected=false
+const continued=new Set()
 const mcp=process.argv.includes('--mcp')
-const writing=process.argv.includes('--write')
-const toolProbe=process.argv.includes('--tools') || mcp || writing
+const writing=workbench || process.argv.includes('--write')
+const toolProbe=question || permission || process.argv.includes('--tools') || mcp || writing
 const planning=process.argv.includes('--plan')
 const routing=process.argv.includes('--route')
 const catalog=[{id:'sample',label:'示例工作区',summary:'用于回环验证',keywords:'示例'}]
 if (planning) catalog[0].agent='pi'
 const token='SUPER_POKEMON_OK_'+randomUUID().slice(0,8)
 const lines=Object.fromEntries(previewBubbles({tone:'warm'}).map(({key,text})=>[key,text.split('\n')[1]]))
-const answer=bubbles?JSON.stringify(lines):routing?JSON.stringify({space:'sample',confidence:0.91,reason:token}):
+const answer=workbench?'已新增 `codex-write.md`，请检查登录回调超时的处理。':bubbles?JSON.stringify(lines):routing?JSON.stringify({space:'sample',confidence:0.91,reason:token}):
   planning?JSON.stringify({steps:[{space:'sample',prompt:token,why:'示例',acceptance:'提供结果'}]}):token
 const message={id:'msg_super-pokemon',role:'assistant',type:'message',model:'deepseek-v4-pro',content:[],stop_reason:null,
   stop_sequence:null,usage:{input_tokens:11,output_tokens:1,cache_creation_input_tokens:0,cache_read_input_tokens:0}}
@@ -41,17 +55,40 @@ const example='sample-read.md', sentinel='fixture-content-'+randomUUID()
 const writeFile=agent=>agent+'-write.md'
 
 function fixtureCall(agent,tools) {
+  if (sessions && writing && agent==='codex') {
+    // This CLI's loopback provider offers exec_command. Its patch handler
+    // recognizes the patch form and emits a real fileChange approval.
+    const input='*** Begin Patch\n*** Add File: '+writeFile(agent)+'\n+'+sentinel+'\n*** End Patch\n'
+    if (tools.some(t=>t.name==='exec_command')) return {name:'exec_command',
+      arguments:JSON.stringify({cmd:"apply_patch <<'PATCH'\n"+input+"PATCH",login:false})}
+    return
+  }
+  if (question && agent==='codex') {
+    if (tools.some(t=>t.name==='message_user' && t.tools?.some(c=>c.name==='request_user_input')))
+      return {namespace:'message_user',name:'request_user_input',arguments:JSON.stringify({questions:[{
+        id:'login',header:'登录方式',question:'先测试哪种登录方式？',options:[
+          {label:'邮箱',description:'测试邮箱登录'},{label:'GitHub',description:'测试 OAuth 回调'}]}]})}
+    return
+  }
+  if (question && agent==='claude' && tools.some(tool=>tool.name==='AskUserQuestion')) {
+    return {name:'AskUserQuestion',arguments:JSON.stringify({questions:[{header:'登录方式',question:'先测试哪种登录方式？',
+      options:[{label:'邮箱',description:'测试邮箱登录'},{label:'GitHub',description:'测试 OAuth 回调'}],multiSelect:false}]})}
+  }
+  if (permission && agent==='codex') return {name:'exec_command',
+    arguments:JSON.stringify({cmd:'pwd',login:false,sandbox_permissions:'require_escalated',justification:'Fixture inspection'})}
   if (mcp) {
     const namespace='mcp__spm_read', name='read_sample'
     if (tools.some(t=>t.name===namespace && t.tools?.some(f=>f.name===name))) return {namespace,name,arguments:'{}'}
     return
   }
-  const name=writing ? {claude:'Write',pi:'write',dsh:'write'}[agent] :
+  const name=(writing || permission) ? {claude:'Write',pi:'write',dsh:'write'}[agent] :
     {codex:'exec_command',claude:'Read',pi:'read',dsh:'read'}[agent]
   if (!name || !tools.some(t=>(t.function || t).name===name)) return
-  const path=writing?writeFile(agent):example
-  const args=agent==='codex'?{cmd:'cat '+path,login:false}:agent==='pi'?{path}:{file_path:join(temp,path)}
-  if (writing) args.content=sentinel
+  const path=(writing || permission)?writeFile(agent):example
+  const args=agent==='codex'?{cmd:'cat '+path,login:false}:agent==='pi'?{path}:{file_path:join(operationRoot,path)}
+  if (writing || permission) args.content=sentinel
+  if (agent==='dsh' && deny) Object.assign(args,{sandbox_permissions:'danger-full-access',
+    justification:'Fixture tests refusing an expanded scope'})
   return {name,arguments:JSON.stringify(args)}
 }
 
@@ -62,12 +99,22 @@ const server=createServer(async (req,res)=>{
   const buffer=Buffer.concat(chunks)
   const body=(req.headers['content-encoding']==='zstd'?zstdDecompressSync(buffer):buffer).toString()
   const agent=req.url.split('/')[1]
-  if(body.includes(input)) seen.add(agent)
+  if (body.includes(addition)) modified.add(agent)
+  if (body.includes(input) && !seen.has(agent)) {
+    seen.add(agent)
+    if (control && control!=='missing') await new Promise(resolve=>setTimeout(resolve,800))
+  }
+  if(body.includes(input) && body.includes('回环后续问题') && body.includes(JSON.stringify(answer).slice(1,-1))) continued.add(agent)
   if(toolProbe && !writing && body.includes(sentinel)) returned.add(agent)
   if(toolProbe && !mcp && agent==='codex' && calls.has(agent)) {
     // macOS can refuse Codex's nested sandbox inside this network sandbox.
     // Keep both protections. A verified failure is a useful tool-result case.
     const result=JSON.parse(body).input?.find?.(item=>item.type==='function_call_output' && item.call_id==='call_fixture')
+    if (question && result && process.env.SUPER_POKEMON_TEST_TRACE) console.log('fixture question reply',result.output.slice(0,160))
+    if (permission && result && !writing) {
+      inspected ||= result.output.includes(operationRoot) && /(?:code|status)[: ]+0\b/i.test(result.output)
+      if (process.env.SUPER_POKEMON_TEST_TRACE) console.log('fixture pwd',result.output.replaceAll(temp,'<tmp>').slice(0,200))
+    }
     nestedSandboxDenied ||= /exit(?:ed)? (?:with )?code:? 71/i.test(result?.output) && /sandbox/i.test(result?.output)
   }
   let tool
@@ -94,12 +141,13 @@ const server=createServer(async (req,res)=>{
     stream('message_stop')
   } else if(req.url.endsWith('/responses')) {
     const response={id:'resp_super-pokemon',object:'response',status:'in_progress',output:[],model:'gpt-5'}
+    const text=workbench && continued.has(agent)?'沿用第一轮的说明，建议分别测试回调超时和凭据无效。':answer
     const item=tool?{id:'fc_fixture',type:'function_call',call_id:'call_fixture',status:'completed',...tool}:
-      {id:'msg_super-pokemon',type:'message',role:'assistant',content:[{type:'output_text',text:answer,annotations:[]}],status:'completed'}
+      {id:'msg_super-pokemon',type:'message',role:'assistant',content:[{type:'output_text',text,annotations:[]}],status:'completed'}
     stream('response.created',{response})
     stream('response.output_item.added',{output_index:0,item:{...item,status:'in_progress',...(tool?{arguments:''}:{content:[]})}})
     if(tool) stream('response.function_call_arguments.delta',{output_index:0,item_id:item.id,delta:tool.arguments})
-    else stream('response.output_text.delta',{output_index:0,item_id:item.id,content_index:0,delta:answer})
+    else stream('response.output_text.delta',{output_index:0,item_id:item.id,content_index:0,delta:text})
     stream('response.output_item.done',{item,output_index:0})
     stream('response.completed',{response:{...response,status:'completed',output:[item],usage:{input_tokens:11,output_tokens:6,total_tokens:17}}})
   } else if(req.url.endsWith('/chat/completions')) {
@@ -121,8 +169,8 @@ const port=server.address().port
 const url='http://127.0.0.1:'+port
 const policy='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:'+port+'"))'
 const write=(path,obj)=>writeFileSync(path,typeof obj==='string'?obj:JSON.stringify(obj),{mode:0o600})
-const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles','--tools','--mcp','--write'].includes(a))
-const selected=mcp?['codex']:writing?['claude','pi','dsh']:toolProbe?['codex','claude','pi','dsh']:['codex','claude','pi','dsh','zcode']
+const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles','--tools','--mcp','--write','--sessions','--permission','--runner-permission','--question','--workbench','--deny','--'+control].includes(a))
+const selected=workbench?['codex']:question?['claude','codex']:control==='steer'?['codex','pi']:control==='follow_up'?['pi']:deny?['codex','claude','dsh']:permission?['codex','claude']:sessions?['codex','claude','pi','dsh']:mcp?['codex']:writing?['claude','pi','dsh']:toolProbe?['codex','claude','pi','dsh']:['codex','claude','pi','dsh','zcode']
 
 // Exercise the actual version/help probes, fixed argv and detached agent
 // under the same loopback-only sandbox as the direct path. No SSH config.
@@ -134,13 +182,29 @@ async function throughRunner(agent,env) {
     const info=execFileSync(prefix[0],[...prefix.slice(1),which(agent),'--version'],
       {cwd:f.base,env,encoding:'utf8',timeout:8000,stdio:['ignore','pipe','pipe']})
     const [version]=info.match(/\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?/)
-    Object.assign(f.rule,{agent,version})
+    Object.assign(f.rule,{agent,version,...(sessions?{sessions:true}:{})})
     Object.assign(f.space,{agent,agentVersion:version})
+    if (runnerPermission) {
+      f.rule.mode=f.space.mode='work'
+      operationRoot=f.space.root
+    }
     f.write()
     const nodeEnv={...env}
     delete nodeEnv.SUPER_POKEMON_WORKER
     listener=await startListener(f,nodeEnv,prefix)
     seen.delete(agent)
+    if (sessions) {
+      continued.delete(agent)
+      await runnerSessionSmoke(f,f.space,f.spawnChild,{permission:runnerPermission,input,answer,follow:'回环后续问题',final:answer})
+      assert.ok(seen.has(agent) && continued.has(agent),'Runner 第二轮未复用原生历史')
+      if (runnerPermission) {
+        assert.ok(calls.has(agent))
+        if (agent==='codex' && !writing) assert.ok(inspected,'Runner 未执行批准的 pwd')
+        if (agent==='claude' || writing) assert.equal(readFileSync(join(operationRoot,writeFile(agent)),'utf8').trim(),sentinel)
+        console.log('✓ '+agent+' '+version+' · Runner 原生审批回传、实际操作与第二轮上下文')
+      } else console.log('✓ '+agent+' '+version+' · Runner 双向协议与两轮原生历史，监督进程已正常退出')
+      return
+    }
     const {frame:{runId,fingerprint,ticket}}=await f.rpc(f.space,f.start(input,randomUUID(),undefined,25),
       {permit:()=>input,timeoutMs:20000})
     const page=await until(async()=>{
@@ -155,7 +219,7 @@ async function throughRunner(agent,env) {
     assert.equal(page.events.at(-1)?.event.type,'agent_completed')
     assert.doesNotMatch(JSON.stringify(page.events),/fixture-secret|SUPER_POKEMON_OK|super-pokemon-model-/)
     console.log('✓ '+agent+' '+version+' · Runner 的版本、帮助、进程组、事件及回环回复验证成功')
-  } finally { await listener?.close(); f.close() }
+  } finally { operationRoot=temp; await listener?.close(); f.close() }
 }
 
 try {
@@ -183,6 +247,9 @@ try {
       ANTHROPIC_API_KEY:'fixture-secret',ANTHROPIC_BASE_URL:url+'/claude',DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1'}
     if(agent==='codex') write(join(config,'config.toml'),[
       'model = "gpt-5"','model_provider = "super-pokemon_test"','check_for_update_on_startup = false',
+      // Exercise this experimental mode in an isolated profile only. The
+      // workbench never enables this flag or changes the user's configuration.
+      ...(question?['[features]','default_mode_request_user_input = true']:[]),
       '[model_providers.super-pokemon_test]','name = "SuperPokemon Fixture"','base_url = "'+url+'/codex/v1"',
       'wire_api = "responses"','env_key = "CODEX_TEST_KEY"','supports_websockets = false','request_max_retries = 0','stream_max_retries = 0',
       ...(mcp?['[mcp_servers.spm_read]','command = '+JSON.stringify(process.execPath),
@@ -206,6 +273,42 @@ try {
     const events=[]
     let diag=''
     try {
+      if (sessions) {
+        if (workbench) {
+          const {sessionWorkbench}=await import('./session-workbench.mjs')
+          await sessionWorkbench({temp,env,policy,answer,sentinel})
+          assert.ok(calls.has(agent) && continued.has(agent),'工作台第二次模型请求未带原生上下文')
+          console.log('✓ 工作台 → 本机 daemon → Codex App Server 真实文件审批、实际写入、活动与上下文复用')
+          continue
+        }
+        if (runnerPermission) {
+          await throughRunner(agent,env)
+          continue
+        }
+        let root=temp
+        if (permission && agent==='dsh') {
+          // Outside this fixture workspace, still inside the private test dir.
+          root=join(temp,'project')
+          mkdirSync(root)
+          env.TMPDIR=join(home,'tmp')
+          mkdirSync(env.TMPDIR)
+        }
+        await agentSessions({agent,env,policy,root,input,answer,seen,continued,permission,question,deny,planning,control,modified,addition,writing})
+        if (writing && !deny) {
+          assert.ok(calls.has(agent),'未调用文件工具')
+          assert.equal(readFileSync(join(root,writeFile(agent)),'utf8').trim(),sentinel)
+          console.log('✓ '+agent+' · 工作区内的实际文件内容与回环输入一致')
+        }
+        if (permission) {
+          assert.ok(calls.has(agent),'回环服务未触发审批工具')
+          if (agent==='codex' && !writing) assert.equal(inspected,!deny,'请核实 pwd 的实际执行结果')
+          else if (deny) assert.equal(existsSync(join(temp,writeFile(agent))),false,'发生未授权写入')
+          else if (agent==='claude')
+            assert.equal(readFileSync(join(temp,writeFile(agent)),'utf8').trim(),sentinel,'Claude 未实际写入批准的临时文件')
+        }
+        if (!toolProbe && !control && !planning) await throughRunner(agent,env)
+        continue
+      }
       const result=await runProcess(spec,{agent,timeoutMs:20000,signal:new AbortController().signal,
         onEvent:e=>events.push(e),
         spawnChild(bin,args,options) {

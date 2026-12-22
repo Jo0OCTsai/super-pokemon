@@ -46,8 +46,24 @@ export async function until(test,timeout=4500) {
   throw new Error('条件等待超时 '+String(test).slice(0,140))
 }
 
+export function asV5(store) {
+  store.db.exec(`
+    DROP TRIGGER guard_session_job;
+    DROP TABLE session_commands;
+    DROP TABLE session_requests;
+    DROP TABLE session_messages;
+    DROP TABLE session_turns;
+    DROP TABLE managed_sessions;
+    ALTER TABLE runner_checks DROP COLUMN interaction;
+    ALTER TABLE runner_runs DROP COLUMN session_revision;
+    ALTER TABLE runner_runs DROP COLUMN session_seal;
+    PRAGMA user_version=5;
+  `)
+}
+
 // Downgrade only fixtures without Runner data, for the v2, v3 and v4 migrations.
 export function asV4(store) {
+  asV5(store)
   store.db.exec(`
     DROP TRIGGER require_runner_plan;
     DROP TRIGGER require_dispatch_release;

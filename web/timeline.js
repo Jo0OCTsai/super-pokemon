@@ -88,7 +88,8 @@ function activityText(e,live) {
   let text=e.summary, detail=''
   if(e.type==='usage_updated') {
     const m=e.metadata||{}
-    text='用量 · '+[['inputTokens','输入'],['outputTokens','输出'],['cacheReadTokens','读缓存'],['cacheWriteTokens','写缓存']]
+    text=m.contextTokens!=null?'上下文 · '+m.contextTokens.toLocaleString('zh-CN')+' / '+m.contextWindow.toLocaleString('zh-CN')+' tokens':
+      '用量 · '+[['inputTokens','输入'],['outputTokens','输出'],['cacheReadTokens','读缓存'],['cacheWriteTokens','写缓存']]
       .filter(([key])=>m[key]!=null).map(([key,title])=>title+' '+m[key].toLocaleString('zh-CN')).join(' / ')+' tokens'
   } else if(e.type==='tool_started') detail=live?'调用中':'未收到结束事件'
   else if(e.type==='tool_completed') {

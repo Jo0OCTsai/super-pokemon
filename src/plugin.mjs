@@ -70,7 +70,7 @@ export function command(store, { agent, rawInput = '' }) {
       case 'recall': result = recallText(store, s, text); break
       case 'result': {
         check(s && /^\d+$/u.test(text), '请在已登记的工作区输入任务号')
-        const job = store.one('SELECT * FROM jobs WHERE id=? AND space=?', Number(text), s.id)
+        const job = store.one("SELECT * FROM jobs WHERE id=? AND space=? AND origin<>'session.turn'", Number(text), s.id)
         check(job, '当前工作区没有此任务')
         result = '#' + job.id + ' · ' + job.status + '\n' + (job.error || job.result || '尚无结果')
         break
@@ -78,7 +78,7 @@ export function command(store, { agent, rawInput = '' }) {
       case 'status': {
         const daemon = store.services().daemon
         const live = daemon?.owner && now() - daemon.heartbeat < 15000
-        const jobs = s ? store.many('SELECT * FROM jobs WHERE space=? ORDER BY id DESC LIMIT 8', s.id) : []
+        const jobs = s ? store.many("SELECT * FROM jobs WHERE space=? AND origin<>'session.turn' ORDER BY id DESC LIMIT 8", s.id) : []
         result = [live ? '超级精灵值守中' : '后台离线，可输入 /spm open 启动',
           s ? '当前工作区 ' + s.id : '当前会话尚未关联工作区',
           ...jobs.map(j => '#' + j.id + ' · ' + j.status + ' · ' + line(j.prompt, 60)), '', usage].join('\n')

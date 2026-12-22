@@ -47,10 +47,12 @@ export async function runProcess(spec, { agent, timeoutMs, signal, spawnChild = 
 
 // A child can outlive its leader and close its pipes. On normal completion
 // only observe the group. On cancellation also finish stopping it.
-async function groupExited(pid, terminate) {
+async function groupExited(pid, terminate, dialog=false) {
   try {
     process.kill(-pid, terminate ? 'SIGKILL' : 0)
-    for (let attempt=0; attempt<20; attempt++) {
+    // Interactive CLI helpers can still be flushing native history after
+    // closing stdio. Observe them for up to 2.5s without releasing the slot.
+    for (let attempt=0; attempt<(dialog?100:20); attempt++) {
       await delay(25)
       process.kill(-pid, 0)
     }
@@ -60,7 +62,7 @@ async function groupExited(pid, terminate) {
 
 function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEvent }) {
   return new Promise((resolve, reject) => {
-    const { gate, supervision } = spec
+    const { gate, supervision, dialog } = spec
     const marker = gate && '\n' + gate + ':'
     let sent = false, exitStatus
     const timeoutError = () => new ExecutionTimeout(!sent || spec.probe ?
@@ -80,8 +82,8 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
       sent = true
     }
     checkWindow()
-    const stream = spec.protocol && spec.protocol !== 'text'
-      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent}) : null
+    const stream = dialog ?? (spec.protocol && spec.protocol !== 'text'
+      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent}) : null)
     const childEnv = childEnvironment(spec)
     const group = process.platform !== 'win32'
     if (!gate) permit()
@@ -113,7 +115,18 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         proc.stderr.destroy()
       }, 2500)
     }
+    let grace,drain
+    function startDialog() {
+      dialog.start(proc.stdin,onEvent,()=>{
+        proc.stdin.end()
+        drain=setTimeout(()=>stop(new Error('会话结束后进程未退出，请检查现场')),5000)
+      },stop)
+    }
     const cancel = () => {
+      if (sent && dialog?.interrupt()) {
+        grace=setTimeout(()=>stop(signal.reason || new Error('本轮已中断')),1800)
+        return
+      }
       exitedBeforeCancel = !gate && !spec.probe && proc.exitCode != null && !proc.signalCode
       stop(signal.reason || new Error('用户已取消'))
     }
@@ -179,7 +192,10 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
             return stop(new Error('目标就绪连接已结束，未发送任务'))
         }
         permit()
-        proc.stdin.end(gate + '\n' + spec.input + gate + ':end')
+        if (dialog) {
+          proc.stdin.write(gate+'\n')
+          startDialog()
+        } else proc.stdin.end(gate + '\n' + spec.input + gate + ':end')
       } catch (e) { stop(e) }
     })
     proc.once('close', async (code, sig) => {
@@ -187,9 +203,12 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
       signal.removeEventListener('abort', cancel)
       clearTimeout(timeout)
       clearTimeout(escalator)
+      clearTimeout(grace)
+      clearTimeout(drain)
+      dialog?.dispose()
       const local = !gate && !spec.probe
       const checkGroup = group && proc.pid && (local || error)
-      const stopped = !checkGroup || await groupExited(proc.pid, !!error)
+      const stopped = !checkGroup || await groupExited(proc.pid, !!error, !!dialog)
       if (local && !stopped) {
         const Failure = error instanceof ExecutionTimeout ? ExecutionTimeout : Error
         return reject(Object.assign(new Failure('未能确认本机进程组已停止'), { evidence:'unknown' }))
@@ -203,6 +222,9 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
       if (stream && sent && !outputError) {
         try { result = stream.end() }
         catch (e) { streamError = e }
+      }
+      if (dialog && local && stopped && proc.pid) {
+        for (const cause of [error,outputError,streamError]) if (cause) cause.evidence='local_exit'
       }
       // An abort can arrive after exit while the stdio pipes are still
       // draining. Keep positive evidence, but never treat a signal as proof.
@@ -221,6 +243,10 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         if (!report) return reject(new Error('连接已结束，未收到目标退出状态'))
         code = exitStatus
       }
+      if (dialog && streamError) {
+        if (gate) streamError.evidence='target_exit'
+        return reject(streamError)
+      }
       if (!stream) {
         const output = out + decoder.end()
         result = spec.probe ? output.replace(/\n$/, '') : spec.protocol && !spec.advisory ? cleanAnswer(output) : output.trim()
@@ -230,12 +256,14 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         const failure = new Error(unsupported ? '目标 CLI 不支持当前参数，请检查版本或将工作区设为文本模式。未自动重试。' :
           code !== 0 ? diagnostic(err, agent, code, sig) : streamError?.message || 'Agent 未返回内容，请检查凭据和执行方式')
         if (gate) failure.evidence = 'target_exit'
-        else if (local && code != null && !sig) failure.evidence = 'local_exit'
+        else if (local && (code != null && !sig || (dialog && stopped && proc.pid))) failure.evidence = 'local_exit'
         return reject(failure)
       }
       resolve(result.length > 48000 ? result.slice(0, 45000) + '\n…中间内容已截断…\n' + result.slice(-2700) : result)
     })
     proc.stdin.on('error', e => { if (gate || e.code !== 'EPIPE') pipeError() })
-    if (!gate) proc.stdin.end(spec.input)
+    if (!gate && dialog) {
+      try { startDialog() } catch (e) { stop(e) }
+    } else if (!gate) proc.stdin.end(spec.input)
   })
 }

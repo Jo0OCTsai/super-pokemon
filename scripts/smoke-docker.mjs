@@ -15,6 +15,8 @@ import { approve, cancel, claim, dispatchRecord, settle, submit, verify } from '
 import { until } from '../test/fixture.mjs'
 import { privateSSH } from '../test/ssh/fixture.mjs'
 import { setupNode, startListener } from '../test/runner-fixture.mjs'
+import { answerRequest, sendMessage, sessionDetail } from '../src/sessions.mjs'
+import { runnerSessionSmoke } from './session-runner-smoke.mjs'
 import { runnerRpc } from '../src/runner-client.mjs'
 
 const name = 'super-pokemon-test-' + randomUUID()
@@ -27,7 +29,8 @@ const docker = (...args) => execFileSync('docker', ['--host',endpoint,...args], 
 const image = docker('image','inspect','--format','{{.Id}}','alpine:latest')
 assert.match(image, /^sha256:[a-f0-9]{64}$/)
 const container = docker('run', '--pull=never', '--init', '--detach', '--rm', '--read-only', '--network=none', '--cap-drop=ALL',
-  '--security-opt=no-new-privileges', '--user=65534:65534', '--name', name, image, 'sleep', '60')
+  '--security-opt=no-new-privileges', '--user=65534:65534','--tmpfs','/spm:rw,exec,uid=65534,gid=65534,mode=0700,size=1048576',
+  '--env','PATH=/spm:/usr/local/bin:/usr/bin:/bin','--name',name,image,'sleep','120')
 // Alpine has no model CLI. Exercise the real wrapper and stdout decoder
 // with fixed protocol frames and the same identity/permission handshake.
 async function structured(target,input,spawnChild) {
@@ -58,6 +61,13 @@ async function runnerContainer() {
     const target={root:'/tmp',container:name,containerId:container}
     Object.assign(f.rule,target,{uid:65534,version})
     Object.assign(f.space,target,{agentVersion:version})
+    // Keep the image and root filesystem untouched. The only interactive
+    // peer is a fixed stdio fixture, discarded with the networkless container.
+    execFileSync('docker',['--host',endpoint,'exec','-i',container,'sh','-c',
+      'mkdir /spm/repo && cat >/spm/codex && chmod 700 /spm/codex'],
+      {input:readFileSync(new URL('../test/fixtures/codex-session.sh',import.meta.url)),timeout:12000})
+    const dialog={...target,uid:65534,version:'0.179.0',agent:'codex',root:'/spm/repo',output:'auto',mode:'work',sessions:true}
+    f.policy.targets.push(dialog)
     const wrongId=(container[0]==='a'?'b':'a').repeat(64)
     // These requests all have matching grants. Reject the actual identity,
     // UID and directory permissions rather than relying on policy alone.
@@ -105,6 +115,34 @@ async function runnerContainer() {
     assert.equal(cancelled.proof.outcome,'cancelled')
     assert.ok(cancelled.proof.groupStopped)
     assert.ok(!sleeping(25))
+    // Keep the container, user and visible path. Only the actual directory
+    // has changed. Neither the listener nor the supervisor may forward a grant.
+    const checkAfter=async({store,id,wait})=>{
+      assert.equal(docker('exec',container,'cat','/spm/repo/resumed'),'')
+      docker('exec',container,'touch','/spm/repo/ask_again')
+      sendMessage(store,{id,text:'请求再次确认当前目录'})
+      const before=await wait('waiting_approval')
+      assert.equal(before.turns.length,3)
+      assert.equal(before.turns.at(-1).requests[0].valid,true)
+      docker('exec',container,'sh','-c','mv /spm/repo /spm/previous && mkdir /spm/repo')
+      const decide=()=>answerRequest(store,{id:before.requestId,decision:'allow'})
+      if (sessionDetail(store,{id}).status==='waiting_approval') decide()
+      else assert.throws(decide)
+      const after=await until(()=>{
+        const row=sessionDetail(store,{id})
+        return row.status==='failed' && row
+      },14000)
+      const turn=after.turns.at(-1)
+      assert.equal(turn.runId,before.runId)
+      assert.ok(['withdrawn','rejected'].includes(turn.requests[0].deliveryStatus))
+      assert.equal(turn.requests[0].valid,false)
+      assert.throws(decide)
+      assert.equal(docker('exec',container,'sh','-c',
+        'test ! -e /spm/duplicate && test -e /spm/previous/allowed && test ! -e /spm/repo/started && echo safe'),'safe')
+    }
+    await runnerSessionSmoke(f,{...place,agent:'codex',agentVersion:dialog.version,root:dialog.root,mode:'work'},
+      peer?.spawnChild ?? f.spawnChild,{checkAfter})
+    console.log('✓ '+(peer?'私有 OpenSSH + ':'')+'Runner v2 容器内双向审批、原生续聊、审批期间替换实际目录后禁止写入。')
     const unknown=await wait(await start('orphan'))
     assert.equal(unknown.phase,'unknown')
     assert.equal(unknown.proof,null)

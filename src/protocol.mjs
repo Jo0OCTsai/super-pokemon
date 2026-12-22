@@ -32,7 +32,7 @@ function commandAction(command) {
   }
   return { action:'command' }
 }
-function describe(name, input, root) {
+export function describe(name, input, root) {
   const key = typeof name === 'string' && name.length <= 80 ? name.toLowerCase() : ''
   let action = Object.hasOwn(toolNames,key) ? toolNames[key] : key.startsWith('mcp__') ? 'mcp' : 'other'
   let file
@@ -55,7 +55,7 @@ function diagnostic(message) {
   return 'Agent 报告异常'
 }
 
-// The only free-form user-visible text from the wire is the final answer.
+// Only visible assistant text belongs in answers or interactive previews.
 // Scrub it before the existing head/tail truncation and note extraction.
 export function cleanAnswer(text) {
   const plain = clean(text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]/g,''),text.length)
@@ -65,8 +65,9 @@ export function cleanAnswer(text) {
     .trim()
 }
 
-class Projection {
-  constructor(root,emit) {
+export class Projection {
+  constructor(root,emit,preview) {
+    this.preview = preview
     this.root = root
     this.emit = emit
     this.seen = new Set()
@@ -126,11 +127,14 @@ class Projection {
     this.finished = true
   }
   delta(text) {
-    if (typeof text !== 'string' || !text || this.partial) return
+    if (typeof text !== 'string' || !text) return
+    this.preview?.delta(text)
+    if (this.partial) return
     this.partial = true
     this.event('message_delta')
   }
   message() {
+    this.preview?.clearPreview()
     this.partial = false
     this.event('message_completed')
   }
