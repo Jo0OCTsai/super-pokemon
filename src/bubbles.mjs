@@ -69,6 +69,8 @@ export function previewBubbles({ tone, lines = null }) {
 const count = n => n > 99 ? '99+' : String(n)
 function notification(options, event, counts) {
   const { kind, source } = event
+  if (source==='environment') return kind==='error'?compose(options,'error','执行环境需要核实'):
+    compose(options,'success','有新成果待验收')
   switch (kind) {
     case 'proposal': return compose(options,kind,counts.proposed ? count(counts.proposed)+' 个任务待确认' : undefined)
     case 'success': return compose(options,kind,source === 'dsh' ? '会话已完成' : undefined)
@@ -98,6 +100,8 @@ export function petBubbles({ enabled, tone, packs }, { events, counts, sessions,
   if (counts.requests) return tip('attention','approvals',counts.questions?'会话等待补充信息':count(counts.requests)+' 项操作待审批')
   if (sessions.some(s=>s.phase !== 'busy')) return tip('attention','home')
   if (counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
+  if (counts.environmentIssues) return tip('error','environments',count(counts.environmentIssues)+' 个环境待核实')
+  if (counts.review) return tip('success','environments',count(counts.review)+' 份成果待验收')
   if (counts.proposed) return tip('proposal','proposed',count(counts.proposed)+' 个任务待确认')
   if (counts.issues) return tip('error','monitor','执行中有异常提示')
   if (counts.tools) return tip('busy','monitor',count(counts.tools)+' 项工具调用中')

@@ -9,6 +9,8 @@ import { digest, limits, requireRunner, validateProof } from './runner-contract.
 import { SessionDeclined } from './session-wire.mjs'
 import { sessionDriver } from './session-driver.mjs'
 import { supervisorHooks } from './runner-sessions.mjs'
+import { executionPolicy } from './runner-environment-policy.mjs'
+import { collectEnvironment } from './environment-provider.mjs'
 import { probeTarget, supervisedSpec } from './runner-runtime.mjs'
 
 async function supervise(db,{id,fp,ticket,input}) {
@@ -76,7 +78,8 @@ async function supervise(db,{id,fp,ticket,input}) {
     abort.signal.throwIfAborted()
     // Recheck after hand-off, including the binary, directory/device, Docker
     // engine, start time, mount digest and node-side policy.
-    const prepared = await probeTarget(db.policy,target,abort.signal,db.home,request.session)
+    const policy=executionPolicy(db,target,id)
+    const prepared = await probeTarget(policy,target,abort.signal,db.home,request.session)
     requireRunner(digest(prepared.report)===digest(JSON.parse(row.report)),'inconsistent')
     const spec = supervisedSpec(target,prepared,input,supervision)
     if (request.session) {
@@ -145,8 +148,17 @@ async function supervise(db,{id,fp,ticket,input}) {
       proof?.outcome==='succeeded'?answer:null,id)
     if (request.session) db.run("UPDATE runs SET inbox='[]' WHERE id=?",id)
     db.checkpoint(id)
+    db.finishEnvironment(row,!!proof)
     if (proof) db.prune()
   })
+  if (proof && target.environment) {
+    // The listener and SSH connection are not required for collection.
+    // A restarted listener reconciles a durable collecting record.
+    try {
+      requireRunner(digest(readPolicy(db.home))===digest(db.policy),'policy')
+      await collectEnvironment(db,target.environment)
+    } catch { /* receipt remains on the node */ }
+  }
 }
 
 try {

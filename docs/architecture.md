@@ -31,6 +31,47 @@ macOS 工作台和 dsh 插件共用本地存储。独立 daemon 负责调度，�
 |Companion|即时状态 → 形象、气泡|仅展示，交互不写历史，关闭不取消任务|
 |智能气泡生成|固定场景和所选语气 → 十条可预览的短句|显式请求，保存后本地复用，状态与跳转目标由本机决定|
 
+## 逻辑工作区、环境和成果
+
+[技术选型及依据](environment-design.md) · [模式矩阵与操作](environments.md) · [成果语义](artifacts.md)
+
+```text
+Workspace ── Source (repository / files) ── Target + Transport
+   │                                            │
+   ├─ 原目标直连或 Runner ── Job / Session         │
+   └─ Environment (owner, instance, intent) ─────┘
+         ├─ Working Copy (path, identity, baseline)
+         ├─ Runtime + Isolation Policy
+         ├─ Job ── Run  /  Session ── Turn ── Job
+         └─ Artifacts (views, reports, digests, acceptance)
+```
+
+`spaces` 继续存逻辑工作区、来源目录与原目标。`targets` 和 `transport` 表达执行节点与通道。`executionSpace` 从持久环境合成真实目录、宿主或容器运行时，授权和执行复用这份投影，不改写逻辑工作区。一个环境同时约束所有者、Agent、来源物理身份、工作副本、权限与模板。副本是环境内的一对一资源，模板以可信配置为准并随环境冻结，避免管理一组彼此失配的可变行。
+
+| 模块 | 责任 |
+| --- | --- |
+| `environments.mjs`、`environment-cli.mjs` | 可信工作台与命令入口、能力检查、预览、分发到原执行端、摘要与后台恢复 |
+| `environment-schema.mjs`、`environment-ledger.mjs` | 控制端实例、环境及操作登记、签收与资源占用。节点登记簿另存版本、授权摘要与状态摘要。两库的 `environment_withdrawals` 记录未送达且已核实撤销的创建标识 |
+| `environment-provider.mjs` | 统一本机与 Runner 的准备、核实、收集、验收、保留和分项回收。外部动作前先存可核对的稳定标识 |
+| `environment-worker.mjs`、`environment-fs.mjs`、`environment-paths.mjs`、`worktrees.mjs` | 在独立线程执行有界扫描和 Git 命令，核对路径、目录身份与文件类型。按环境和 Git 公共目录加短期跨进程锁 |
+| `environment-policy.mjs`、`managed-docker.mjs` | 封闭模板、固定镜像、挂载与运行限制、完整 CID 回执和受监督进程。复用 `runner-runtime` 的容器身份检查与组停止证据 |
+| `artifact-store.mjs` | 基线和每次收集的独立树、不同视图、附件、清单、二进制补丁与完整性检查。大文件存执行端私有目录 |
+| `runner-environment-*.mjs` | 原端策略交集、环境 v3 消息、控制端镜像、按授权传输、原端补收与本地管理员核实 |
+| `web/environment-choice.js`、`environments.js`、`artifacts.js` | 任务与会话共用预览，环境详情和按需读取的成果页分别呈现。敏感正文不进入桌宠载荷 |
+
+原生窗口的实时数据保留活动、待验收、异常处理中的环境和待单独清理的专用 HOME。已完整回收的历史按更新时间和行号倒序，每页最多 24 条。前台翻页时用最后一条的位置继续请求，执行中产生的新记录不挤占旧页。每条显示的数据均核对登记摘要。CLI 仍可读完整列表，实际管理操作只使用重新读取的完整记录。
+
+### 操作、恢复和并发不变量
+
+1. 预览冻结实际 SHA 或文件摘要、工作区、执行端、Agent 与权限范围。创建键只对同一确认摘要生效。控制库先分配 UUID 并登记意图，节点在实际准备前再次核对授权。所有者不是 SSH 主机别名。
+2. 资源操作使用 `environment_operations` 的环境、类型和令牌去重，持久化开始、结果与参数摘要。每个外部步骤独立落证据，包含工作副本实际目录身份、所有者回执、容器 CID 和实际检查摘要。运行状态、保留、验收和清理分开表达。长时外部调用不持有控制库的全局写事务。
+3. 领取和监控使用同一套实际资源判断。同工作副本及原目录直连仍互斥。不同副本在存储根、物理身份、目标锁和用户共享资源允许时可以并行。共享 Git 元数据的管理操作按 common directory 身份串行。管理操作与待核实环境即使没有活跃任务，仍阻塞原目录和已登记的共享依赖，不占去无关项目的运行名额。不能据此约束任意第三方 Git 或宿主进程。
+4. `jobs.environment`、`managed_sessions.environment` 可为空。`single_writer` 继续保护直接任务，`copy_writer` 保护同一环境的运行或待核实占用。`guard_environment_claim` 在领取时核对批准的环境、Agent、授权摘要和可执行阶段。会话归档或清除不会创建可冒用旧原生历史的新绑定。
+5. 可靠结束后按环境和 run ID 收集。完成档案先写入私有暂存目录，再发布、核实并关联记录。执行回执未明时保留占用。异常重启时按原标识核实，不能以超时推断停止。待验收、保留和清理资格可相互独立。
+6. 回收前再次查活动任务、排队轮次、原始会话、保持状态、物理资源和归档。确认值绑定资源与当时的状态。清理中断时只对照原操作核实结果，可疑资源保持待核实。摘要用于检测不一致，不能抵御已取得完整宿主或数据库写权限的人。
+
+节点执行端与控制库逐步同步，`registry.environments` 记录 `id / intent / revision / seal`。节点在放行前复核当前策略和创建时的授权。受管任务另绑定环境、操作和上游任务编号，原生会话仍沿用 v2 交互消息。控制端不从未核实的节点答复生成本机路径操作。文件清单、差异正文和导出字节需要单独的远端读取授权。
+
 ## 交互会话的生命周期
 
 `sessions` 保留 dsh 插件的观察语义。工作台管理的原生会话用独立的表和 ID。每条可见回答、命令和审批都能追溯到具体轮次。管理会话使用原有任务队列、进程组监督、活动存储和远程停止证明。
@@ -177,9 +218,9 @@ COMMIT → 下次请求才确认该页
 
 ## 命名与验证
 
-展示名统一为 Super Pokémon（超级精灵），插件、应用标识使用 `super-pokemon`，数据目录使用 `SuperPokemon`。项目尚未发布，不保留旧名称兼容层。
+展示名统一为 Super Pokémon（超级精灵），插件、应用标识使用 `super-pokemon`，默认数据目录为 `~/.super-pokemon`。项目尚未发布，不保留旧名称兼容层。
 
-控制库当前为 v6。`session-schema.mjs` 从 v5 增加五张交互表、索引、命令唯一性、旧客户端防误改触发器、`runner_runs` 的版本与摘要列，以及 `runner_checks.interaction` 会话协商结果。外部 dsh 记录不迁为受管会话。节点两库另行离线[升级到 v2](runner.md#升级与启用交互会话)。
+控制库当前为 v7，新增受管环境与成果登记，用 `spaces.environmentAgents` 保存仅限独立副本的 Agent 版本。调度器核对在线执行的节点身份与名额，副本握手不能替换来源的程序绑定。v6 继续作为历史迁移步骤。`session-schema.mjs` 从 v5 增加五张交互表、索引、命令唯一性、旧客户端防误改触发器、`runner_runs` 的版本与摘要列，以及 `runner_checks.interaction` 会话协商结果。外部 dsh 记录不迁为受管会话。节点两库另行离线[升级到 v3](runner.md#升级与启用交互会话)。
 
 数据库结构 v5 在 v4 上增加 Runner 工作区字段、`runner_checks`、`runner_keys`、`runner_runs` 和活动的 `remote_seq`。v4 增加工作区输出选择、`execution_runs` 和 `execution_events`，保留 v3 的 `job_dispatch` 表，`single_writer` 部分唯一索引同时保护 `running` 和 `unverified`。迁移与后台共用 `daemon.lock`。在 `BEGIN IMMEDIATE` 内重新读取版本。v2 先完成工作区表和索引重建，再与 v3 一样创建活动存储、检查外键，失败整体回滚。旧版运行中的任务缺少派发证据，恢复时保留占用。仅复用与旧字段逐项匹配的授权。旧版客户端按版本拒绝打开新库。`require_runner_plan` 拦截旧客户端的直连领取，`require_dispatch_release` 触发器防止升级前已打开的旧连接在恢复时绕过占用。缺失的历史时间或路由依据不补造。
 

@@ -2,11 +2,17 @@
 
 [产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md) · [交互会话](docs/sessions.md) · [权限审批](docs/approvals.md)
 
-**0.8.0 持久会话与本机审批** 可以在一个工作区里连续使用 Codex、DSH、Pi 或 Claude Code。执行中可补充要求，看清命令、文件与授权范围后决定是否允许本次操作。关窗后再回来，仍能找到原生会话和每轮执行记录。各 Agent 支持的能力见[对照表](docs/sessions.md#harness-能力)。
+**0.9.0 独立工作副本与成果验收** 可以从同一份已提交的代码创建多个 Git 工作树，让不同 Agent 并行开发。也可以选择独立源码副本，或在经授权的本机与 Runner 上使用托管 Docker。每次执行后都能追溯基线，查看文件变化、逐项核对报告、导出补丁。验收和回收分开管理。未选择新环境时仍按原目标运行。
+
+![工作台中并行开发的四个环境，演示数据](docs/screens/env-list.png)
+
+[环境能力与清理](docs/environments.md) · [成果查看与导出](docs/artifacts.md) · [托管模板示例](examples/environment-config.json) · [Runner v3 策略](examples/runner-environments.json) · [技术选型](docs/environment-design.md) · [验证记录与限制](docs/verification-0.9.0.md)
+
+**持久会话与本机审批** 可以在一个工作区里连续使用 Codex、DSH、Pi 或 Claude Code。执行中可补充要求，看清命令、文件与授权范围后决定是否允许本次操作。关窗后再回来，仍能找到原生会话和每轮执行记录。各 Agent 支持的能力见[对照表](docs/sessions.md#harness-能力)。
 
 ![真实 Codex App Server 与固定回环模型的临时项目审批](docs/screens/session-native-approval.png)
 
-交互会话支持本机宿主，以及[显式授权的 Remote Runner](docs/runner.md#升级与启用交互会话)。合盖或断网后，节点上已接手的执行可继续工作。重连会核对原执行、补回活动和仍有效的审批，不会重发消息。
+交互会话支持本机宿主、兼容的托管容器，以及[显式授权的 Remote Runner](docs/runner.md#升级与启用交互会话)。合盖或断网后，节点上已接手的执行可继续工作。重连会核对原执行、补回活动和仍有效的审批，不会重发消息。
 
 支持本机、SSH，以及两者上已有的 Docker 容器。遇到断线、超时或取消，目标进程可能仍在写文件。工作台会保留相关目录的占用，提示你[核实现场](docs/guide.md#核实失联任务)，其他项目可以继续执行。
 
@@ -22,6 +28,25 @@
 - **从源码启动** 时，使用 Node.js 24 或更高版本，执行 `npm start -- --show`。macOS 首次运行源码需要 Swift 编译器和 Command Line Tools。核心、命令行和插件没有生产 npm 依赖。
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
+
+## 先试两个 Agent 修改同一项目
+
+在演示里打开「执行环境 → 体验并行开发」。等待三个模拟任务完成，选 Codex 查看登录 API 的累计变化，切换到测试报告，继续要求它处理空授权码。再看「本轮变更」，导出补丁、逐份验收、保留或单独回收。演示里还能模拟异常和恢复。
+
+![模拟任务的逐文件差异与操作](docs/screens/env-review.png)
+
+正式使用时，在新建任务或会话里选择执行环境。独立工作树需要执行端的 Git 2.40+ 和仓库顶层目录。指定 HEAD、本地分支或 commit，核对最终 SHA。Git 来源默认排除原目录未提交和未跟踪内容。工作树共享 Git 对象与引用，宿主 Agent 仍有执行账号的权限。托管容器固定镜像 ID，只挂载专用源码与历史目录。离线模板不能调用云模型。在[同一 Runner 来源使用多个 Agent](docs/runner.md#同一来源使用多个-agent)时，分别固定精确版本，并核对各自的节点策略。
+
+```sh
+spm env preview --space api --agent codex --copy worktree --base main
+spm env create --space api --agent codex --copy worktree --base main --confirm "$STAMP" --env-key login-01
+spm session new --space api --environment "$ENV_ID" '实现登录 API 并添加测试'
+spm artifacts --environment "$ENV_ID"
+spm artifact diff "$ARTIFACT_ID" --file 0
+spm artifact export "$ARTIFACT_ID"
+```
+
+`spm` 可换成 `node bin/super-pokemon.mjs`。先登记 `api`，按每一步的结果替换指纹和 UUID，运行任务前启动后台。远端成果留在原节点，需[显式授权传输](docs/artifacts.md#远程数据)。不会自动应用补丁、推送代码或创建 PR。
 
 ## 在同一会话中继续工作
 
@@ -77,7 +102,7 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 
 同一个仓库如果同时出现在主机和容器里，给两边填写同一个「共享资源标识」。[登记执行目标](docs/guide.md#2-登记执行目标)后，两个入口会串行使用这份代码。未登记的挂载和主机别名可能无法自动识别。
 
-**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。0.8.0 首次打开数据库会自动把 SQLite 结构 v2–v5 升至 v6，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。已有 Runner 节点需单独停服备份并执行 `spm-runner upgrade`。详见[升级步骤](docs/guide.md#从旧版升级)。
+**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。0.9.0 首次打开数据库会自动把 SQLite 结构 v2–v6 升至 v7，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。已有 Runner 节点启用新版服务前需单独停服备份并执行 `spm-runner upgrade`，节点双库升至 v3。详见[升级步骤](docs/guide.md#从旧版升级)。
 
 ## 安装到 dsh Desktop
 
@@ -89,10 +114,10 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.8.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.9.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.8.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.9.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
 
@@ -126,7 +151,7 @@ dsh Agent 还可调用 `spm_recall` 和 `spm_propose`。两个工具按会话目
 
 ## 工作区、Agent 和消息
 
-- 支持本机、SSH 主机，以及两者上已运行的 Docker 容器。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
+- 默认直接执行支持本机、SSH 主机，以及两者上已运行的 Docker 容器。选择独立副本或托管容器前请先核对[目标能力和授权范围](docs/environments.md)。Agent 需安装和登录在**实际执行环境**里。支持 `codex`、`claude`、`pi`、`dsh`、`zcode`、`qoder`，也可配置接收 stdin 的自定义程序。
 - 飞书默认关闭。配置本机 `lark-cli` 机器人，订阅 `im.message.receive_v1`，在「设置 → 飞书消息」填写白名单。普通消息进收件箱。用 `/spm` 加空格和任务正文可创建待确认任务。插件不向飞书回发内容。
 - 「设置 → 记忆库」可选择已有 Obsidian 库根目录。仅复制超级精灵管理的 Markdown，保留旧库。工作区有各自的记忆和知识，可选引用仓库中的原文。个人库维护工作区概况、任务状态和取用指引。
 - 「设置 → 登录时启动」可启用下次登录值守。默认关闭。本机休眠、退出登录或关机期间不派发新任务。已交付给 Runner 的任务由目标节点继续管理。
@@ -150,6 +175,8 @@ node bin/super-pokemon.mjs suggest '写一份新手入门指南' --rules-only
 node bin/super-pokemon.mjs preview api '检查分页游标'
 node bin/super-pokemon.mjs ask '检查分页游标' --space api
 node bin/super-pokemon.mjs jobs
+node bin/super-pokemon.mjs environments
+node bin/super-pokemon.mjs artifacts
 node bin/super-pokemon.mjs monitor
 node bin/super-pokemon.mjs job 1
 node bin/super-pokemon.mjs events 1 --limit 20
@@ -167,6 +194,6 @@ node bin/super-pokemon.mjs events
 - [Remote Runner 部署与恢复](docs/runner.md)包含[节点策略示例](examples/runner-policy.json)、连接核对、保留期限和双端核实流程。
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
-- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍、0.8.0 的实测范围和后续里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
+- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍、0.9.0 的实测范围和后续里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
 - 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。导入本地素材时请确认你具有使用权限。

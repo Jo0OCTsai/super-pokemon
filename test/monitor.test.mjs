@@ -272,7 +272,7 @@ test('元数据缺失的旧任务无评分与结束时间时不补算，多个�
   store.db.exec('DROP TABLE execution_records; DROP TABLE job_routes')
   const other=new Store(home)
   try {
-    assert.equal(other.one('PRAGMA user_version').user_version,6)
+    assert.equal(other.one('PRAGMA user_version').user_version,7)
     const view=detail(other,old.id)
     assert.equal(view.route,null)
     assert.equal(view.result,'原始结果')

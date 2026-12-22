@@ -9,6 +9,8 @@ import { check } from './common.mjs'
 import { acquire } from './store.mjs'
 import { sessionVersion } from './session-spec.mjs'
 import { checkPrevious, prepareControl, receiveControl } from './runner-sessions.mjs'
+import { serveEnvironment, nodeCollector } from './runner-environment-service.mjs'
+import { executionPolicy, prepareAdmission } from './runner-environment-policy.mjs'
 import { authorize, probeTarget } from './runner-runtime.mjs'
 import { conflicts, readPolicy, runnerDirectory, RunnerStore } from './runner-store.mjs'
 import { digest, fields, fingerprint, hash, limits, requireRunner, RunnerError, wire } from './runner-contract.mjs'
@@ -58,7 +60,9 @@ export async function serveRunner(directory) {
   const boot = randomUUID()
   const pending = new Map(), connections = new Set()
   const server = createServer({allowHalfOpen:true},accept)
-  let release, sweep, closing = false
+  let release, sweep, closeCollector, closing = false
+  const operations=new Set()
+  const checkPolicy=()=>requireRunner(!closing && digest(readPolicy(home))===digest(policy),'policy')
   function reserve(target,resource) {
     const candidate = db.tx(()=>db.available(target,resource))
     requireRunner(db.used()+pending.size<limit &&
@@ -74,6 +78,9 @@ export async function serveRunner(directory) {
     // The client half-closes after its last frame. Validate that boundary
     // before a query can acknowledge data, cancel a job or run a probe.
     if (op!=='start' && op!=='control') requireRunner((await reader.next()).done)
+    if (op==='environment') {
+      return finish(await serveEnvironment(db,message,checkPolicy))
+    }
     if (op==='negotiate') {
       requireRunner(Array.isArray(message.versions) && message.versions.includes(sessionVersion),'sessions')
       const response={type:'sessions',version:sessionVersion}
@@ -89,7 +96,7 @@ export async function serveRunner(directory) {
       const {existing,row,request}=prepareControl(db,message)
       if (existing) return finish(existing)
       requireRunner(digest(readPolicy(home))===digest(policy),'policy')
-      const {report,sessionBinding}=await probeTarget(policy,request.target,signal,home,request.session)
+      const {report,sessionBinding}=await probeTarget(executionPolicy(db,request.target,request.runId),request.target,signal,home,request.session)
       requireRunner(digest(report)===digest(JSON.parse(row.report)) && sessionBinding===row.session_binding,'changed')
       signal.throwIfAborted()
       send({type:'controlReady',...message})
@@ -114,7 +121,8 @@ export async function serveRunner(directory) {
       return finish({type:'probe',report})
     }
     requireRunner((op==='start' || op==='lookup') &&
-      fields(message,['runId','approval','inputHash','timeoutSeconds','target','fingerprint',...('session' in message?['session']:[])]))
+      fields(message,['runId','approval','inputHash','timeoutSeconds','target','fingerprint',
+        ...(message.target?.environment?['job']:[]),...('session' in message?['session']:[])]))
     const {fingerprint:fp,...request} = message
     const {runId,target} = request
     requireRunner(fingerprint(policy,request)===fp,'conflict')
@@ -130,11 +138,14 @@ export async function serveRunner(directory) {
     if (other) throw new RunnerError(other.fp===fp?'registering':'conflict')
     requireRunner(op==='start','missing')
     requireRunner(digest(readPolicy(home))===digest(policy),'policy')
-    const {resource} = authorize(policy,target,request.session)
+    const currentPolicy=executionPolicy(db,target)
+    const {resource} = authorize(currentPolicy,target,request.session)
     const slot = {...reserve(target,resource),ticket:randomUUID(),fp}
     pending.set(runId,slot)
+    let finishAdmission
     try {
-      const {report,sessionBinding} = await probeTarget(policy,target,signal,home,request.session)
+      finishAdmission=await prepareAdmission(db,request,currentPolicy,signal)
+      const {report,sessionBinding} = await probeTarget(currentPolicy,target,signal,home,request.session)
       if (request.session) db.tx(()=>checkPrevious(db,request,report,sessionBinding))
       signal.throwIfAborted()
       send({type:'ready',runId,fingerprint:fp,ticket:slot.ticket,report})
@@ -152,7 +163,10 @@ export async function serveRunner(directory) {
       db.register(request,fp,slot.ticket,report,resource,slot.cancel,sessionBinding)
       launch(home,{id:runId,fp,ticket:slot.ticket,input:permit.input})
       finish({type:'registered',runId,fingerprint:fp,ticket:slot.ticket})
-    } finally { pending.delete(runId) }
+    } finally {
+      pending.delete(runId)
+      await finishAdmission?.()
+    }
   }
   function accept(socket) {
     if (connections.size>=limits.connections || closing) return socket.destroy()
@@ -164,6 +178,7 @@ export async function serveRunner(directory) {
           e?.code==='ERR_SQLITE_ERROR' ? 'storage' : 'protocol'},limits.response))
     })
     connections.add(socket)
+    operations.add(task)
     socket.task = task
     socket.on('error',()=>socket.destroy())
     socket.on('close',()=>{
@@ -171,7 +186,7 @@ export async function serveRunner(directory) {
       clearTimeout(timer)
       connections.delete(socket)
     })
-    task.finally(()=>{ if (!socket.destroyed) socket.resume() })
+    task.finally(()=>{ operations.delete(task); if (!socket.destroyed) socket.resume() })
   }
   try {
     release = check(acquire(db),'此目录的 Runner 正在运行')
@@ -181,6 +196,7 @@ export async function serveRunner(directory) {
     await once(server,'listening')
     chmodSync(path,0o600)
     db.prune()
+    closeCollector=nodeCollector(db,checkPolicy)
     sweep = setInterval(()=>{ try { db.prune() } catch { /* fail closed on the next registration */ } },60000)
   } catch (error) {
     server.close()
@@ -196,7 +212,7 @@ export async function serveRunner(directory) {
       clearInterval(sweep)
       const stopped = new Promise(resolve=>server.close(resolve))
       const work = [...connections].map(s=>{s.destroy();return s.task})
-      await Promise.allSettled([...work,stopped])
+      await Promise.allSettled([...work,...operations,stopped,closeCollector()])
       db.close()
       release()
     },

@@ -105,6 +105,7 @@ function monitorRow(r) {
     ${round(ic,queued?'warm':tone)}
     <span class="grow"><span class="title ell" title="${esc(r.title)}">${esc(r.title)}</span>
       <span class="meta ell" title="${esc(destination)}">${ref}　·　${esc(destination)}</span>
+      ${r.environment?`<span class="meta ell runner-line">独立环境 · ${esc(Env.short(r.environment))} · ${esc(Env.phase(state.environments.find(e=>e.id===r.environment)))}</span>`:''}
       ${r.runner?.runId?`<span class="meta ell runner-line">Runner · ${esc(r.runner.node)} · ${runnerLink(r.runner)} · 最后确认 <span data-runner-time="${r.id}">${traceTime(r.runner.confirmed)}</span></span>`:''}
       ${active&&!plan?`<span id="current-${r.id}" class="run-live" data-seq="${r.activity?.seq}">${liveActivity(r)}</span>`:''}
       ${extra?`<span class="run-reason ${queued||held?'caution':r.verified?'':'error-text'}">${esc(extra)}</span>`:''}</span>
@@ -151,8 +152,13 @@ function monitorPage() {
     <div class="group"><div class="tabbar">${filterTab('filter','all','全部',0,category)}
       ${filterTab('filter','issues','异常',recent.filter(failed).length,category)}</div>${query('搜索执行记录',search)}</div></div>
     <div class="rows">${results}</div>${recent.length===50?hint('显示最近结束的 50 条记录。'):''}</section>`
+  const tracked=(state.environments || []).filter(e=>!e.busy && (e.pending ||
+    !['ready','stopped','awaiting_review','cleaned'].includes(e.phase)))
+  const stages=tracked.length?`<section class="col runs"><div class="between"><h2>环境与成果<small>${tracked.length}</small></h2>
+    ${action('page/environments','所有环境','link','layers')}</div>
+    <div class="col env-stages">${tracked.slice(0,4).map(e=>Env.link(e.id)).join('')}</div></section>`:''
   return summary+warning+(state.sessions.length?hint('另有 '+state.sessions.length+' 个 dsh 会话，不占用并发名额。'):'')+
-    protectedJobs+list('正在执行','running',running)+list('等待分发','queued',queued)+idle+recentList
+    protectedJobs+list('正在执行','running',running)+list('等待分发','queued',queued)+stages+idle+recentList
 }
 
 function routeTarget(choice) {
@@ -232,7 +238,8 @@ function executionInfo(item,kind,expanded=false,process='') {
     <div>${disconnected?'本机断开':'结束'}<b>${queued||running?'—':traceTime(end)}</b>${e.timeoutSeconds?hint('超时上限 '+elapsed(e.timeoutSeconds*1000)):''}</div>
     </div>`:''
   const blockers=(e.reasons||[]).map(r=>r.job?action('job/'+r.job,esc(r.text),'link','go'):
-    r.plan?action('plan/'+r.plan,esc(r.text),'link','go'):esc(r.text))
+    r.plan?action('plan/'+r.plan,esc(r.text),'link','go'):
+    r.environment?action('env/open/'+r.environment,esc(r.text),'link','go'):esc(r.text))
   const note=held?notice((item.runner||item.destination?.runner?esc(item.runner?.reason||item.error)+'。':
     connectionText(item.dispatch?.connection)+'，无法确认目标是否停止。')+'相关资源仍被占用，核实前不能重试。','shield','warm'):
     queued?notice(blockers.join('<br>')||'等待后台调度','wait','warm'):

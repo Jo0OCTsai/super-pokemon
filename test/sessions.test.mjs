@@ -292,7 +292,7 @@ test('旧数据库迁移 · v5 外部 sessions 保留、锁冲突回滚，已派
   assert.equal(store.one('PRAGMA user_version').user_version,5)
   const peer=new Store(home)
   try {
-    assert.equal(peer.one('PRAGMA user_version').user_version,6)
+    assert.equal(peer.one('PRAGMA user_version').user_version,7)
     assert.equal(peer.one('SELECT id FROM sessions').id,'external')
     assert.equal(sessionList(peer).length,0)
     assert.deepEqual(peer.many('PRAGMA foreign_key_check'),[])

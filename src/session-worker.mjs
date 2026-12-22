@@ -22,9 +22,15 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
     const session={sessionId:s.id,turnId:t.id,runId,nativeId:s.native_id,position:t.position}
     const spec=sessionSpec(store.config,space,s.agent)
     let version=sessionClientVersion,binding=hashOf([s.scope,'demo']),launch
-    if (!store.demo) {
+    if (!store.demo && space.environmentMode==='docker') {
+      const {managedLaunch}=await import('./managed-docker.mjs')
+      const result=await managedLaunch(store,job,space,input,signal,session,spec)
+      ;({launch,version,binding}=result)
+      if (s.binding && (s.binding!==binding || version!==s.version))
+        throw new SessionError('托管环境、程序或原生历史已改变，未恢复会话')
+    } else if (!store.demo) {
       const bin=check(which(spec.bin),'找不到 Agent')
-      launch={bin,cwd:space.root,cwdIdentity:directoryIdentity(space.root),runtime:spec.custom?'custom':s.agent,
+      launch={bin,args:resumeArgs(spec,session),cwd:space.root,cwdIdentity:directoryIdentity(space.root),runtime:spec.custom?'custom':s.agent,
         env:{SUPER_POKEMON_WORKER:'1',...spec.env},passEnv:spec.passEnv}
       const result=await runProcess({...launch,args:['--version'],probe:true,input:''},
         {agent:s.agent,timeoutMs:Math.max(1,Math.min(8000,deadline-now())),signal})
@@ -46,10 +52,11 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
       take:()=>store.one("SELECT 1 FROM session_commands WHERE run_id=? AND kind<>'prompt' AND delivery='queued' LIMIT 1",runId) ?
         takeControl(store,job,runId):undefined,
     }
-    const beforeSend=(_id,checkWindow)=>{
+    if (launch?.supervision) hooks.beforeCommand=()=>launch.supervision.checkDialog(signal)
+    const beforeSend=(containerId,checkWindow)=>{
       sent=store.tx(()=>{
         guard()
-        const allowed=beginDispatch(store,job,[],null,job.plan,{simulated:!!store.demo})
+        const allowed=beginDispatch(store,job,[],containerId,job.plan,{simulated:!!store.demo})
         checkWindow?.()
         return allowed
       })
@@ -61,7 +68,7 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
     } else {
       const timeoutMs=Math.max(1,deadline-now())
       const dialog=sessionDriver(session,target,input,hooks,timeoutMs)
-      answer=await runProcess({...launch,args:resumeArgs(spec,session),dialog},
+      answer=await runProcess({...launch,dialog},
         {agent:s.agent,signal,timeoutMs,onEvent:events.push,beforeSend})
     }
   } catch (error) {

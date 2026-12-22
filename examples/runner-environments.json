@@ -1,0 +1,85 @@
+{
+  "node": "build-01",
+  "instance": "00000000-0000-4000-8000-000000000000",
+  "limit": 2,
+  "agents": {
+    "audit": {
+      "bin": "busybox",
+      "versionFlag": "--help",
+      "args": [
+        "sh",
+        "-c",
+        "test \"$HOME\" = /home/agent && test \"$PWD\" = /workspace || exit 2; cat >/dev/null; if test -s README.md; then echo '{\"passed\":1,\"failed\":0}' > tests.json; echo 'README present'; else echo '{\"passed\":0,\"failed\":1}' > tests.json; exit 1; fi"
+      ]
+    }
+  },
+  "environments": {
+    "root": "/srv/spm-work",
+    "max": 8,
+    "days": 30,
+    "reports": [
+      "tests.json"
+    ],
+    "templates": [
+      {
+        "id": "offline",
+        "name": "Alpine · 离线检查",
+        "description": "用镜像中的 BusyBox 检查说明文件并输出计数",
+        "image": "alpine:latest",
+        "imageId": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "uid": 1000,
+        "gid": 1000,
+        "agents": {
+          "audit": "1.37.0"
+        },
+        "cpus": 0.5,
+        "memoryMiB": 128,
+        "pids": 48,
+        "network": "none",
+        "bindAccess": "owner",
+        "workdir": "/workspace",
+        "credentials": [],
+        "reports": [
+          "tests.json"
+        ],
+        "days": 7,
+        "autoCleanup": false
+      }
+    ]
+  },
+  "targets": [
+    {
+      "root": "/srv/api",
+      "agent": "codex",
+      "version": "0.179.0",
+      "mode": "work",
+      "output": "auto",
+      "copies": [
+        "worktree",
+        "copy"
+      ],
+      "direct": false,
+      "transfer": true,
+      "cleanup": true,
+      "discard": false,
+      "sessions": true
+    },
+    {
+      "root": "/srv/api",
+      "agent": "audit",
+      "version": "1.37.0",
+      "mode": "work",
+      "output": "auto",
+      "copies": [
+        "docker"
+      ],
+      "templates": [
+        "offline"
+      ],
+      "direct": false,
+      "transfer": true,
+      "cleanup": true,
+      "discard": false
+    }
+  ]
+}

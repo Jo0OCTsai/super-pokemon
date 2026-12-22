@@ -13,6 +13,9 @@ const usage = [
   'spm-runner bridge                供 SSH 强制命令调用，只转接私有服务',
   'spm-runner status [ID]           查看节点占用，或按执行 UUID 查看进程及停止依据',
   'spm-runner verify ID --stopped   节点管理员核实未知执行的进程已停止',
+  'spm-runner environments | orphans    节点本机登记与孤立资源检查',
+  'spm-runner env show|inspect|recover|collect ID    核实原环境或收集成果',
+  'spm-runner env cleanup ID copy|container|profile --controller-idle OWNER --dry-run | --confirm STAMP',
   '独立目录由 SUPER_POKEMON_RUNNER_HOME 指定，默认 ~/.super-pokemon-runner',
 ].join('\n')
 const [action,...args] = process.argv.slice(2)
@@ -21,6 +24,10 @@ async function main() {
   check(process.platform!=='win32' && process.env.SUPER_POKEMON_WORKER!=='1','请在节点的独立 POSIX 账号运行')
   if (!action || action==='--help') return console.log(usage)
   if (action==='init' && args.length===1) return initRunner(home,args[0])
+  if (['environments','env','orphans'].includes(action)) {
+    const {adminEnvironments}=await import('../src/runner-environment-admin.mjs')
+    return adminEnvironments(home,action,args)
+  }
   if (action==='upgrade' && !args.length) return upgradeRunner(home)
   if (action==='bridge' && !args.length) return bridge(home)
   if (action==='serve' && !args.length) {

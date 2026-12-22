@@ -195,6 +195,7 @@ const Chats=(()=>{
       ${agentTag(s)}<div class="grow"><div class="group"><h2 class="ell" title="${esc(s.title)}">${esc(s.title)}</h2>${status(s)}</div>
       <div class="ell sub" title="${esc(showPath(s.target))}">${esc(info)}</div></div>
       ${s.lifecycle!=='open'?action('chat/resume','恢复','small-btn','retry',s.canResume?'':'disabled'):''}
+      ${s.environment?square('env/open/'+s.environment,'layers','执行环境与成果'):''}
       ${square('chat/manage','dots','会话详情与管理')}</div>`
   }
   function banner(s) {
@@ -450,7 +451,7 @@ const Chats=(()=>{
         ${a.simulated?chip('演示'):''}</div>${chip(label+delivery,valid?'warm':a.deliveryStatus==='unknown'?'bad':'')}</div>
       ${inCenter?`<button class="link ell open-session" data-action="chat/open/${a.sessionId}">${esc(a.title)} ${icon('go',14)}</button>`:''}
       <div class="request-place">${esc(title(a))} · ${esc(environment(target))} · ${a.mode==='work'?'工作区可写':'分析模式'}
-        <div class="path">${esc(showRoot(target))}</div></div>
+        <div class="path">${esc(showRoot(target))}</div>${a.environment?Env.tag(a.environment):''}</div>
       ${input && valid?answerFields(a):`<div class="request-op selectable">${esc(a.operation)}</div>`}
       <div class="between wrap"><span class="request-scope">${esc(a.scope)}</span>
       <small>${activityTime(a.createdAt)}${open?' 发起 · '+activityTime(a.expiresAt)+' 到期':''}</small></div>
@@ -503,15 +504,18 @@ const Chats=(()=>{
     } catch(e) {centerKey=null;report(e)}
   }
   let choiceVersion=0
-  async function newSheet() {
+  async function newSheet(envId) {
     if(!state.spaces.length) return showSpace()
-    const initial=space(filters.workspace) || space(focusSpace) || (state.demo && space('stream')) || state.spaces[0]
+    const chosen=envId && state.environments.find(e=>e.id===envId)
+    if (envId && !chosen) throw new Error('执行环境状态已变化，请刷新列表')
+    const initial=space(chosen?.space) || space(filters.workspace) || space(focusSpace) || (state.demo && space('stream')) || state.spaces[0]
     sheet('chatNew','新建会话',`<div class="cols">${select('工作区','chatSpace',spaceOptions(),initial.id)}
-      ${select('Agent','chatAgent',[],initial.agent)}</div><div id="chatLimit"></div>
+      ${select('Agent','chatAgent',[],initial.agent)}</div><div id="envPicker"></div><div id="chatLimit"></div>
       ${field('会话名称','chatTitle','','例如，登录与授权','maxlength="80"')}
       ${area('第一条消息（可稍后发送）','chatFirst','',state.demo?'试试「帮我实现登录功能」':'描述目标和约束，避免输入凭据',12000)}
       ${hint(state.demo?'演示使用临时数据，不连接模型或远端。':'仅发送本轮消息。涉及的原生历史与工具权限由目标环境管理。')}`,
-      action('dismiss','取消')+action('chat/create','创建会话','btn','chat','id="createChat" disabled'),{key:crypto.randomUUID()})
+      action('dismiss','取消')+action('chat/create','创建会话','btn','chat','id="createChat" disabled'),{key:crypto.randomUUID(),chosen})
+    if (chosen) $('#chatSpace').disabled=true
     await chooseAgent()
   }
   async function chooseAgent() {
@@ -521,13 +525,28 @@ const Chats=(()=>{
     const choices=await rpc('sessionOptions',{space:s.id})
     if (request!==choiceVersion || currentSheet?.kind!=='chatNew') return
     currentSheet.choices=choices
-    const list=choices.filter(a=>a.available)
-    const best=list.find(a=>a.agent===s.agent)
-    $('#chatAgent').disabled=!list.length
-    $('#chatAgent').innerHTML=(!best && list.length?'<option value="" selected disabled>请选择其他 Agent</option>':'')+choices.map(a=>`<option value="${esc(a.agent)}" ${a.available?'':'disabled'}
-      ${(best?.agent ?? (!list.length?s.agent:''))===a.agent?'selected':''}>${esc(agentLabel(a.agent)+(a.available?'':' · 单次任务'))}</option>`).join('')
-    $('#createChat').disabled=!best
-    const primary=choices.find(a=>a.agent===s.agent)
+    const chosen=currentSheet.chosen
+    const list=choices.filter(a=>a.available || a.containerAvailable || a.copyAvailable)
+    const best=list.find(a=>a.agent===(chosen?.agent || s.agent))
+    $('#chatAgent').disabled=!list.length || !!chosen
+    $('#chatAgent').innerHTML=(!best && list.length?'<option value="" selected disabled>请选择其他 Agent</option>':'')+choices.map(a=>`<option value="${esc(a.agent)}" ${a.available || a.containerAvailable || a.copyAvailable?'':'disabled'}
+      ${(best?.agent ?? (!list.length?s.agent:''))===a.agent?'selected':''}>${esc(agentLabel(a.agent)+(a.available?'':a.copyAvailable?' · 独立环境 '+s.environmentAgents[a.agent]:a.containerAvailable?' · 需托管容器':' · 单次任务'))}</option>`).join('')
+    syncEnvironment()
+  }
+  function syncEnvironment() {
+    const s=space(val('chatSpace'))
+    const agent=val('chatAgent')
+    CopyChoice.mount(s,agent,currentSheet.chosen?.id)
+    const c=CopyChoice.current()
+    const primary=currentSheet.choices?.find(a=>a.agent===(agent || s.agent))
+    const viaDocker=c?.selected?.mode==='docker'
+    const available=!!(agent && (primary?.available || (viaDocker && primary?.containerAvailable) || (c?.selected && primary?.copyAvailable)))
+    $('#createChat').disabled=!available || !CopyChoice.ready()
+    if (c?.selected) {
+      $('#chatLimit').innerHTML=hint('每一轮复用同一环境及基线，关闭后仍保留成果。归档会话后才可回收。')
+      return
+    }
+    if (!CopyChoice.ready()) { $('#chatLimit').innerHTML='';return }
     const unavailable=primary && !primary.available && primary
     const observed=primary?.probe
     const nodeInfo=observed?.available?'上次检查支持会话 v'+observed.version+'，发送前会重新核对。':
@@ -559,7 +578,7 @@ const Chats=(()=>{
   async function create() {
     if ($('#createChat').disabled) return
     const data={space:val('chatSpace'),agent:val('chatAgent'),title:val('chatTitle'),text:val('chatFirst').trim(),
-      clientKey:currentSheet.key}
+      clientKey:currentSheet.key,environment:CopyChoice.value()}
     const result=await rpc('newSession',data)
     provisional=result
     dismiss()
@@ -580,6 +599,7 @@ const Chats=(()=>{
         <b>Agent</b><span>${esc(agentLabel(s.agent))} ${esc(s.simulated?'演示':s.version)}</span>
         <b>工作区</b><span class="path">${esc(labelOf(s.space))} · ${esc(modes[s.mode])}</span>
         ${destinationInfo(s.target,s.target.containerId)}
+        ${s.environment?'<b>独立环境</b>'+Env.tag(s.environment):''}
         <b>原生会话</b><span class="path">${esc(s.nativeId || '尚未建立')}</span>
         <b>本地会话</b><span class="path">${esc(s.id)}</span>
         <b>已协商</b><span>${esc(features)}</span></div>
@@ -619,7 +639,7 @@ const Chats=(()=>{
   async function handle(cmd) {
     const [,actionName,id]=cmd.split('/')
     switch(actionName) {
-      case 'new': return newSheet()
+      case 'new': return newSheet(id)
       case 'probe': return probeSession()
       case 'create': return create()
       case 'open': return open(id)
@@ -680,7 +700,7 @@ const Chats=(()=>{
   document.addEventListener('change',e=>{
     const el=e.target
     if(el.id==='chatSpace') chooseAgent().catch(report)
-    if(el.id==='chatAgent') $('#createChat').disabled=!currentSheet?.choices?.some(a=>a.available && a.agent===el.value)
+    if(el.id==='chatAgent') syncEnvironment()
     if(el.id==='chatMode') {sendMode=el.value;composer()}
     if(el.dataset.filter) {filters[el.dataset.filter]=el.value;render()}
   })
@@ -689,5 +709,5 @@ const Chats=(()=>{
     e.preventDefault()
     if(!e.repeat) send().catch(report)
   })
-  return {render,leave,open,update,handle}
+  return {render,leave,open,update,handle,syncEnvironment}
 })()

@@ -50,7 +50,7 @@ test('v3 升级持有 daemon.lock，保留历史、旧审批、任务占用和�
   } finally { unlock() }
   const upgraded=new Store(home)
   try {
-    assert.equal(upgraded.one('PRAGMA user_version').user_version,6)
+    assert.equal(upgraded.one('PRAGMA user_version').user_version,7)
     assert.deepEqual(upgraded.many('PRAGMA foreign_key_check'),[])
     assert.equal(upgraded.space('api').output,'auto')
     const job=detail(upgraded,old.id)

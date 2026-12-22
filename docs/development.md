@@ -123,11 +123,13 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 4. `cancel` 记录意图。直连的 `settle` 仅处理仍在运行的任务。Runner 还可用原执行的可靠停止证据结算待核实任务。确认未发出或有可靠终态时可释放。SSH 和容器缺少退出证据、本机进程组未确认停止、派发后后台崩溃均进入 `unverified`。`recover` 保留该状态，禁止重放。只有本机 `verify` 显式确认目标已停止才可手动解除。待核实不计入并发，不可重试。批处理文本和本机分析仍限制 stdout 为 2,000,000 字节，结构化流按下文的独立上限处理。最终结果过长时只保留首尾约 4.8 万字符。
 5. `SUPER_POKEMON_NOTE {"kind":"knowledge","body":"结论和依据"}` 仅在回答末行解析一条。`kind` 还可以是 `memory`。凭据检测和格式校验通过后成为候选，最多 1600 字。用户审核后才写入 Markdown。
 
-### SQLite v2–v5 升至 v6
+### SQLite v2–v6 升至 v7
 
 `store.mjs` 使用 SQLite WAL 和 `synchronous=FULL`。迁移在写事务内重新读取 `user_version`，与后台争用同一个锁。旧版后台在线时中止升级。从 v2 升级时先按原 `kind` 将 `target` 拆到 `ssh` 或 `container`，保留工作区 ID 和外键。重建 `single_writer` 使其覆盖 `running` 和 `unverified`，创建 `job_dispatch`。随后与 v3 一样创建 `execution_runs`、`execution_events` 和索引，为 `spaces` 增加默认为 `auto` 的 `output`。在 v4 基础上添加 `spaces.runner/runnerId/agentVersion`、`runner_keys`、`runner_runs`、`runner_checks` 及 `execution_events.remote_seq` 唯一索引。既有工作区保持直连，快照继续用 `version: 3`，仅显式文本模式添加 `output`。Runner 授权额外绑定实例、版本、适配器摘要、已知的物理身份和执行超时。提交前执行 `foreign_key_check`。异常回滚，退出迁移时恢复外键约束。旧版查询不得将新占用当成空闲，禁止手动降低结构版本。
 
 从 v5 升级时执行 `sessionSchema`。原有 `sessions` 仅保存外部 dsh 状态，新增 `managed_sessions`、`session_turns`、`session_messages`、`session_requests`、`session_commands`，并扩展 `runner_runs` 的交互游标。原连接若尝试将会话变为普通提议会被触发器拒绝。测试检查全新库、版本链、旧库写锁、外键、旧版执行现场和模拟记录隔离。节点系统独立离线升级，见[操作顺序](runner.md#升级与启用交互会话)。
+
+v6 到 v7 追加 `environment_controller`、`environments`、`environment_operations` 和 `artifacts`，在任务和受管会话上增加可空的环境引用，`spaces.environmentAgents` 保存 Runner 宿主可选的独立环境 Agent 及精确版本，旧记录默认为空表。先保留直接任务的 `single_writer`，再增加 `copy_writer`、副本唯一身份和会话绑定索引，领取触发器校验环境意图。旧任务没有环境，旧工作区不自动迁入新模式。节点服务另行从双库 v1/v2 离线升到 v3，新增相同的环境表和登记簿摘要。检查正式环境前先停用旧写入进程并整体备份，不能修改 `user_version` 绕过迁移。
 
 迁移前检查活动任务的工作区、目标类型、权限和引用格式。缺少派发记录的旧版运行中任务视为未知，后台恢复时进入待核实。旧快照必须精确匹配原授权字段且未增加跨环境组合、固定 ID 或资源映射。旧授权没有摘录指纹，沿用当时的资料范围，但预检期间实际摘录发生变化仍要重新确认。旧历史不补造执行时间或目标端终态。
 
@@ -219,6 +221,35 @@ npm run test:ui -- --runner
 
 协议修改要同时更新客户端、服务、监督进程与负面测试。禁止从 Agent 字段推断进程状态。SSH 客户端收到的每一帧都要校验大小、字段和身份。滚动升级前核实未决执行，v1 单次命令保持兼容，交互按扩展 v2 单独协商，不协商降级。`status`、`verify` 仅供节点本地管理员使用，桥只支持受限探测、登记与放行、只读找回登记、查询、请求取消、会话协商及本执行的控制消息。
 
+## 0.9.0 专项验证
+
+[本次验证记录](verification-0.9.0.md)列出实际版本、执行结果和未验证范围。
+
+本版本继续使用 Node.js 24、ES Modules、内置 SQLite 和 worker_threads。新增生产代码不需要 npm SDK。工作副本测试只操作本次临时创建的 Git 仓库。模板示例见[本机配置](../examples/environment-config.json)与[节点策略](../examples/runner-environments.json)。运行前核对 `git --version`、可信的本机 Docker Unix 端点、已有 Linux `alpine:latest` 镜像和测试工具。无需正式项目、外部节点或模型密钥。
+
+| 命令 | 真实部分与替身 |
+| --- | --- |
+| `npm run test:environments` | 临时工作区与 SQLite、真实 Git、并发 Node 子进程、审批、断点恢复、环境 CLI、模拟演示、私有 Runner 进程和策略交集 |
+| `npm run test:worktrees` | Git 物理路径、特殊状态、原始编辑和未跟踪内容、别名、链接、配置与并行副本 |
+| `npm run test:artifacts` | Git 对象、快照、二进制补丁、索引与提交视图、SHA-256 仓库、报告、超限与损坏档案 |
+| `npm run test:managed-docker` | 模板负例和 CLI 故障替身，再用本机已有 Alpine 走本机与私有 Runner 生命周期。真实引擎上注入创建、启动、停止与删除回执丢失，验证同名替换、只读挂载和到期回收 |
+| `npm run test:environment-scale` | 在临时演示库生成 10、100、500、1,000 条已回收记录，对照完整列表与实时页的查询、校验及序列化时间和字节数，翻完全部页后逐条比较 |
+| `npm run test:environments-mixed` | 从两份示例配置开始，替换临时路径、实例、镜像和本机 UID。在同一 Git 基线上并行运行本机编辑、私有 OpenSSH 节点的模拟 Codex 审批会话和同节点真实断网容器，核对三份成果与回收 |
+| `npm run test:docker-references` | 本机及 Runner 模板显式使用 bridge，只注入虚拟的已授权引用，固定检查程序不访问网络。核对普通日志、SQLite、WAL 和归档均无引用值 |
+| `npm run test:docker-sessions` | 从本机 Alpine 和测试脚本离线派生本次专用匿名镜像，只清理精确测试 ID。本机和 Runner 均使用真实容器与模拟 Codex 协议，检查两轮历史、授权范围与增量成果 |
+| `npm run test:ssh-environments` | OpenSSH、临时密钥、管道内私有测试端与独立 Runner，含真实 Git 和 Docker。要求参照下文安装 SSH 测试端依赖 |
+| `npm run test:runner-worktree-agents` | 真实 Codex 和 Claude Code、固定回环模型、私有 OpenSSH 与 Runner、两轮独立工作树、授权导出和回收 |
+| `npm run test:parallel-worktrees` | 同时启动真实 Codex 和 Claude Code，要求两边都在等待原生审批后再逐个批准。在同仓库的两个副本分别写入同名文件，核对独立内容、第二轮上下文、成果与清理 |
+| `npm run test:runner-copy-agents` | 真实 Pi 和 DSH、固定回环模型、私有 OpenSSH 与 Runner、两轮无 `.git` 的独立源码副本、工作区内写入、原端归档与回收 |
+| `npm run test:ui-environments` | macOS 原生 WKWebView，分别运行演示和真实 Git + 固定 Node 程序。检查 780 × 580 布局、侧栏、历史分页、大型内容、异常文件名、二进制、验收与回收 |
+| `npm run test:ui-managed-docker` | 同一工作台与本机真实 Docker，运行断网 BusyBox 检查，保留档案后分项回收 |
+| `npm run test:ui-runner-environments` | 工作台通过私有 OpenSSH 操作真实 Git 与 Runner，模拟执行程序。节点仅授权副本，首次与重新进入成果页均需单独授权 |
+| `npm run test:codex-worktree` | 临时隔离的真实 Codex CLI 和回环模型。单次 exec 不能代答交互审批时验证未写入，App Server 通过真实工作台同意后写入并复用第二轮 |
+
+工作台测试可设置 `SPM_UI_SCREEN_DIR` 指向本次私有目录。各原生 UI 测试顺序运行，避免互相遮挡。不要将故障注入指向正式服务。测试镜像不从外网拉取。托管 Docker 测试只挂载本次专用的目录，不得使用宿主 HOME、Docker Socket、真实登录数据或其他容器。测试中的 Runner 在本机独立目录运行，不代表已验证异地 Linux、网络分区中的真实生产节点、Rootless 或公共模型认证。
+
+开发时先读[设计依据](environment-design.md)和[生命周期不变量](architecture.md#操作恢复和并发不变量)。新增 Provider 要复用同一确认、证据、停止、收集和回收机制，不能让协议输入直接指定 Docker 参数或管理路径。
+
 ## 复现测试
 
 ```sh
@@ -245,9 +276,10 @@ npm run test:release
   - `node scripts/smoke-agents.mjs --tools` 检查读取。Claude Code、Pi、DSH 均能读回随机标记。Codex 的命令在外层网络隔离下遇到嵌套沙箱错误 71，验证了真实失败关联。单次执行的成功命令与补丁使用协议夹具验证。会话测试另用真实 App Server 验证了 `pwd` 和补丁。
   - `node scripts/smoke-agents.mjs --mcp` 在临时配置中登记本机 [Codex MCP](https://developers.openai.com/codex/mcp/) 测试服务。该服务只提供一个[只读工具](https://modelcontextprotocol.io/specification/latest/server/tools)，不能指定路径。Codex 成功读回标记，开始与结束正确配对。活动不含原始工具名及文件正文。
   - `node scripts/smoke-agents.mjs --write` 使用工作模式，让 Claude Code、Pi、DSH 分别在临时目录写入新文件。对照文件实际内容与 `file_changed` 的相对路径和工具编号，检查标记未进入活动。
-- `test:release` 检查校验和与可执行入口，从解包后的插件和应用分别离线验证会话与审批 CLI、节点升级入口、智能气泡生成与保存、语义推荐、防重复提交，以及 SSH + Docker 任务的容器身份记录、中断恢复和手动核实。用空白的临时 desktop 配置验证安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
+- `test:release` 需要 Git 2.40+。两种解包目录分别使用独立的临时数据、真实 Git 工作树和固定 Node 程序，从 CLI 派发任务给后台，验证原暂存区和草稿不变、报告计数、补丁摘要、干净基线上的 `git apply --check`、验收和回收后的读取。
+- `test:release` 还检查校验和与可执行入口，从解包后的插件和应用分别离线验证会话与审批 CLI、环境创建与成果回收闭环、节点升级入口、智能气泡生成与保存、语义推荐、防重复提交，以及 SSH + Docker 任务的容器身份记录、中断恢复和手动核实。用空白的临时 desktop 配置验证安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
 
-以下集成测试可按需运行。SSH 测试单独的开发依赖不会进入生产包。Docker 测试使用本机已经存在的 `alpine:latest`，不拉取镜像，不挂载目录，完成后关闭临时容器。
+以下集成测试可按需运行。SSH 测试单独的开发依赖不会进入生产包。已有容器直连测试使用本机已经存在的 `alpine:latest`，不拉取镜像，不挂载目录，完成后关闭临时容器。
 
 ```sh
 npm --prefix test/ssh ci --ignore-scripts
@@ -258,6 +290,6 @@ npm run test:docker -- --ssh
 
 SSH 测试使用真实 OpenSSH 客户端与通过私有管道连接的临时 ssh2 服务端，密钥在临时目录生成。目标端使用模拟 CLI 和模拟 Docker，检查 JSONL、目标替换、目录错误、远程引擎和丢失主机密钥。
 
-Docker 测试固定本机 Unix 端点和已有镜像 ID，显式设置 `--pull=never`、只读、禁网与非特权用户。加上 `--ssh` 时，私有 SSH 服务端会调用真实的 Docker CLI，在同一个隔离容器中验证身份、目录和多行输入。结构化部分让容器内的 shell 发出固定 JSONL，容器内没有安装模型 CLI。测试还会在容器里运行 `sleep`，用 `docker top` 观察取消客户端后的进程状态，确认相关任务仍在等待、无关任务可以领取。仅在停止该测试容器并验证后才核实解除。无需真实远程主机、模型账号或真实工作区。
+已有容器直连测试固定本机 Unix 端点和已有镜像 ID，显式设置 `--pull=never`、只读、禁网与非特权用户。加上 `--ssh` 时，私有 SSH 服务端会调用真实的 Docker CLI，在同一个隔离容器中验证身份、目录和多行输入。结构化部分让容器内的 shell 发出固定 JSONL，容器内没有安装模型 CLI。测试还会在容器里运行 `sleep`，用 `docker top` 观察取消客户端后的进程状态，确认相关任务仍在等待、无关任务可以领取。仅在停止该测试容器并验证后才核实解除。无需真实远程主机、模型账号或真实工作区。
 
 飞书按官方字段映射模拟事件、就绪、断开和重连，没有接入你的租户。登录项只在临时目录测试写入、语法和移除，不在真实用户环境注册。

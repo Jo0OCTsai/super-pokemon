@@ -85,6 +85,7 @@ export async function demoRunner(spec, { agent, signal, onEvent }) {
     await delay(ms, undefined, { signal })
     onEvent({...row,timestamp:now()})
   }
+  if (spec.simulatedCopy) return '演示 · '+agent+' 已在独立副本完成登录案例。请在执行环境中查看模拟差异和测试报告。未调用真实模型。'
   return '演示任务已走完分发流程。\n\n本次选择 ' + agent + '，可在下方核对所用资料。演示模式未连接外部服务，也没有执行实际任务。' +
     '\n\n你可以点击「有帮助」记录反馈，或去记忆库审核下面这条演示笔记。' +
     '\nSUPER_POKEMON_NOTE {"kind":"memory","body":"排查问题先保留最小复现步骤，再对照工作区规范列出验证项。"}'

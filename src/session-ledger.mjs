@@ -1,4 +1,5 @@
 import { check, now, configAt } from './common.mjs'
+import { executionSpace, bindingOf } from './environment-ledger.mjs'
 import { destination, uuid, cliVersion } from './targets.mjs'
 import { sessionVersion, sessionSpec, sessionScope, sessionCapabilities, nativeId, hashOf } from './session-spec.mjs'
 import { cleanAnswer } from './protocol.mjs'
@@ -17,7 +18,7 @@ export const jobTurn = (store,job) => store.one('SELECT * FROM session_turns WHE
 export function checkScope(store,s,refresh=false) {
   if (refresh && !store.demo) store.config=configAt(store.home)
   check(store.config.parallel!=null,'配置无效，请先检查 config.json。仍可查看或停止会话')
-  const space=store.requireSpace(s.space)
+  const space=executionSpace(store,s.space,s.environment,s.agent)
   let valid=false
   try {
     const known=space.runner && lastBinding(store,space)
@@ -36,13 +37,13 @@ export function turnPlan(store,job,space) {
   const t=check(jobTurn(store,job.id),'会话轮次已清理')
   const s=sessionRow(store,t.session)
   checkScope(store,s)
-  check(s.lifecycle==='open' && s.space===job.space && s.agent===job.agent && s.space===space.id,
+  check(s.lifecycle==='open' && s.space===job.space && s.agent===job.agent && s.space===space.id && s.environment===job.environment,
     '会话已关闭或授权改变')
   // A first queued message can predate a successful probe. New evidence
   // must never silently rebind a target the user had already checked.
   const targetBinding=space.runner && (!job.plan || JSON.parse(job.plan).targetBinding) ?
     s.binding || lastBinding(store,space) : undefined
-  return JSON.stringify({version:6,space:s.space,...destination(space),mode:s.mode,agent:s.agent,
+  return JSON.stringify({version:6,space:s.space,...destination(space),...bindingOf(space),mode:s.mode,agent:s.agent,
     session:s.id,turn:t.id,position:t.position,scope:s.scope,targetBinding,input:hashOf(turnInput(store,job)),
     timeoutSeconds:store.config.timeoutSeconds})
 }

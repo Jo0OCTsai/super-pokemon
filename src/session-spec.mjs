@@ -3,7 +3,7 @@ import { statSync, realpathSync } from 'node:fs'
 import { check, redact, which } from './common.mjs'
 import { cliVersion, destination } from './targets.mjs'
 
-export const sessionClientVersion = '0.8.0'
+export const sessionClientVersion = '0.9.0'
 export const sessionVersion = 2
 export const builtinSessions = ['codex','dsh','pi','claude']
 export const hashOf = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -17,7 +17,7 @@ export function sessionSpec(config,space,agent) {
   const custom=Object.hasOwn(config.agents,agent) && config.agents[agent]
   if (custom) {
     const args=custom.acp?.[space.mode]
-    check(!space.runner && Array.isArray(args) && cliVersion(custom.acp.version),
+    check(!space.runner && !space.container && Array.isArray(args) && cliVersion(custom.acp.version),
       '自定义程序需显式配置当前模式的 ACP 参数和版本，否则只能运行单次任务')
     return {bin:custom.bin,args,protocol:'acp',custom:true,passEnv:custom.passEnv,version:custom.acp.version}
   }
@@ -67,10 +67,10 @@ export function sessionEligibility(config,space,agent,demo=false) {
   try {
     check(space,'请先登记工作区')
     check(space.output!=='text','此工作区选择了仅文本输出，可使用单次任务')
-    check(demo || space.kind==='local' || space.runner,'直连 SSH 和 Docker 仅支持单次任务，远端会话需显式登记 Runner')
+    check(demo || space.kind==='local' || space.runner || space.environmentMode==='docker','直连 SSH 和 Docker 仅支持单次任务，远端会话需显式登记 Runner')
     check(!space.runner || (!demo && agent===space.agent),'Runner 仅可使用已登记的 Agent，演示不连接节点')
     const spec=sessionSpec(config,space,agent)
-    if (!demo && !space.runner) check(which(spec.bin),'本机找不到 '+agent+'，请检查 PATH')
+    if (!demo && !space.runner && !space.container) check(which(spec.bin),'本机找不到 '+agent+'，请检查 PATH')
     if (space.runner) check(compatibleVersion(spec,space.agentVersion),'已登记的 Agent 版本不在交互适配范围内')
     return {protocol:spec.protocol,available:true}
   } catch (e) { return {available:false,reason:e.message} }
@@ -80,8 +80,8 @@ export function sessionScope(config,space,agent,demo=false) {
   const choice=sessionEligibility(config,space,agent,demo)
   check(choice.available,choice.reason)
   const spec=sessionSpec(config,space,agent)
-  const physical=demo || space.runner ? null : hostBinding(space.root,which(spec.bin),spec,null)
-  return hashOf([sessionVersion,space.id,destination(space),agent,space.mode,space.output,spec,demo,physical])
+  const physical=demo || space.runner || space.container ? null : hostBinding(space.root,which(spec.bin),spec,null)
+  return hashOf([sessionVersion,space.id,destination(space),agent,space.mode,space.output,spec,demo,physical,...(space.environment?[space.environment,space.intent,space.physical]:[])])
 }
 
 export function hostBinding(root,bin,spec,version) {

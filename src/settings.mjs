@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, lstatSync, mkdirSync, writeFileS
 import { join, basename, extname, isAbsolute } from 'node:path'
 import { atomicWrite, check, folder, contains, line, configAt, routingOptions } from './common.mjs'
 import { vault, syncVault } from './memory.mjs'
+import { protectVault } from './environment-paths.mjs'
 
 export const skinStates = ['idle', 'busy', 'waiting', 'success', 'error', 'sleep', 'happy']
 export const defaultSkin = '皮卡丘'
@@ -28,6 +29,7 @@ export function setSemanticRouting(store, input) {
 export function switchVault(store, path) {
   check(path, '请选择 Obsidian 库的根目录')
   const destination = folder(path)
+  protectVault(store,destination)
   const old = vault(store)
   const target = join(destination, 'SuperPokemon')
   if (old === target) return

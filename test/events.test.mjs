@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
+import { mkdirSync } from 'node:fs'
 import { fixture, until } from './fixture.mjs'
 import { receive, feishuMessage, listenFeishu, parseDispatch, sessionEvent } from '../src/events.mjs'
 import { perform, snapshot } from '../src/app.mjs'
@@ -134,7 +135,9 @@ test('dsh 工作区命令优先最内层目录，无法取其他工作区结果�
 })
 
 test('/spm open 提供当前目录作为短期建议，常规会话事件不会扫描或登记目录',t=>{
-  const {store,root}=fixture(t)
+  const {store,root:base}=fixture(t)
+  const root=join(base,'cwd')
+  mkdirSync(root)
   store.service('daemon','值守中','stub')
   const session={id:'here',header:{cwd:root}}
   sessionEvent(store,session,{seq:1,type:'turn/start'})
@@ -143,6 +146,7 @@ test('/spm open 提供当前目录作为短期建议，常规会话事件不会�
   assert.equal(result.kind,'success')
   assert.equal(snapshot(store).directoryHint.path,root)
   assert.equal(store.spaces().length,0)
+  assert.throws(()=>perform(store,'space',{space:{id:'unsafe',root:base}}),/数据目录/)
   perform(store,'space',{space:{id:'here',root}})
   assert.equal(snapshot(store).directoryHint,null)
   store.set('directoryHint',{path:'/tmp/unrelated',until:Date.now()-1})

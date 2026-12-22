@@ -26,9 +26,22 @@ export function clean(text, max = 4000) {
 export function line(text, max = 120) {
   return clean(text, max * 2).replace(/\s+/gu, ' ').slice(0, max)
 }
+// Register names, never values, of explicitly granted model credentials.
+// Also catch a raw value when an Agent echoes it without a key prefix.
+const protectedRefs=new Set()
+export function protectReferences(names=[]) {
+  for (const name of names) protectedRefs.add(name)
+}
+export function redactReferences(text) {
+  for (const name of protectedRefs) {
+    const value=process.env[name]
+    if (value?.length>=8 && text.includes(value)) text=text.replaceAll(value,'[凭据已隐藏]')
+  }
+  return text
+}
 export function redact(input) {
   // Redact the same spelling that will remain after cleaning for display.
-  return stripControls(String(input ?? ''))
+  return redactReferences(stripControls(String(input ?? '')))
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, '[私钥已隐藏]')
     .replace(/(?:密码|口令|密钥|访问令牌|认证令牌|刷新令牌|会话令牌|授权码|认证凭据)["'”]?[ \t]*[:=：][^\n]*/g, '[认证信息已隐藏]')
     .replace(/\b(?:(?:set-)?cookie|(?:proxy-)?authorization)["']?[ \t]*[:=：][^\n]*/gi, '[认证信息已隐藏]')

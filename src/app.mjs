@@ -1,5 +1,8 @@
 import { sessionList, sessionOptions, sessionDetail, newSession, sendMessage, changeSession,
   requestList, requestInfo, answerRequest } from './sessions.mjs'
+import { environmentBoard, environmentHistory, environmentList, environmentTemplates, capabilitiesFor, environmentAction, artifactAction,
+  artifactList, orphans, previewEnvironment, createEnvironment } from './environments.mjs'
+import { executionSpace } from './environment-ledger.mjs'
 import { jobTurn } from './session-ledger.mjs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -19,7 +22,7 @@ import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
 import { skins, addSkin, setFeishu, setSemanticRouting, switchVault, getSkin, currentSkin } from './settings.mjs'
 
-const jobFields = 'id,space,agent,substr(prompt,1,160) AS prompt,origin,status,reason,created,updated,started,stop,feedback,parent'
+const jobFields = 'id,space,environment,agent,substr(prompt,1,160) AS prompt,origin,status,reason,created,updated,started,stop,feedback,parent'
 export function snapshot(store) {
   return store.read(() => boardState(store))
 }
@@ -31,6 +34,7 @@ function boardState(store) {
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
   const sessions = store.many("SELECT * FROM sessions WHERE phase<>'idle' AND touched>? ORDER BY touched DESC", now() - 3600_000)
   const managedSessions=sessionList(store)
+  const {environments,environmentHistory}=environmentBoard(store)
   const requests=requestList(store)
   const unread = store.one('SELECT count(*) AS count FROM events WHERE seen=0').count
   const plans = store.many("SELECT p.id,p.goal,p.planner,p.status,p.updated,p.error,count(i.job) AS total," +
@@ -44,6 +48,8 @@ function boardState(store) {
   const paused = store.get('paused', false)
   const monitor = executionMonitor(store)
   counts.requests=requests.filter(a=>a.valid).length
+  counts.review=environments.reduce((n,e)=>n+e.pending,0)
+  counts.environmentIssues=environments.filter(e=>['unknown','failed','collection_failed','cleanup_failed'].includes(e.phase)).length
   counts.questions=requests.filter(a=>a.valid && a.requestType==='input').length
   counts.tools = monitor.running.reduce((n,row)=>n+(row.activity?.activeCount||0),0)
   counts.issues = monitor.running.filter(row=>['failed','warning'].includes(row.activity?.latest?.status)).length
@@ -56,7 +62,7 @@ function boardState(store) {
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
-    spaces, jobs, plans, notes, events, sessions, managedSessions, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
+    spaces, jobs, plans, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
     agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
@@ -88,13 +94,13 @@ function commitDraft(store, data, write) {
   return jobView(job)
 }
 function preview(store,data) {
-  const space=store.requireSpace(data.space)
   const job=data.id && store.job(data.id)
+  const space=executionSpace(store,data.space,data.environment || job?.environment,data.agent || job?.agent)
   const prompt=clean(data.prompt ?? job?.prompt,6001)
   check(prompt.length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
   const route=draftRoute(store,data,prompt)
   const prior=job && (!job.space || job.space===space.id) && job.agent
-  const agent=data.agent || prior || (route?.space===space.id && route.agent) || space.agent
+  const agent=data.agent || (space.environment?space.agent:prior || (route?.space===space.id && route.agent) || space.agent)
   check(store.agents.includes(agent),'请选择可用的 Agent')
   const payload=contextFor(store,space,prompt).payload
   const plan=planOf(store,space,agent,prompt,payload.items)
@@ -128,6 +134,23 @@ export function perform(store, action, data = {}) {
       semanticRouter(store).invalidate()
       return options
     }
+    case 'environmentDemo': {
+      check(store.demo && process.env.SUPER_POKEMON_WORKER!=='1','仅可在本机临时演示库启动示例')
+      return import('./environment-demo.mjs').then(m=>m.demoScenario(store))
+    }
+    case 'environmentTemplates': return environmentTemplates(store)
+    case 'environmentCapabilities': return capabilitiesFor(store,data)
+    case 'environmentPreview': return previewEnvironment(store,data)
+    case 'environmentCreate': return createEnvironment(store,data)
+    case 'environments': return environmentList(store)
+    case 'environmentHistory': return environmentHistory(store,data.before)
+    case 'environmentOrphans': return orphans(store)
+    case 'environmentDetail': case 'environmentInspect': case 'environmentRetain': case 'environmentRecover':
+    case 'environmentCollect': case 'environmentStop': case 'environmentCleanup': case 'environmentFault':
+      return environmentAction(store,action,data)
+    case 'artifacts': return artifactList(store,data.environment)
+    case 'artifactSummary': case 'artifactShow': case 'artifactDiff': case 'artifactExport': case 'artifactAccept':
+      return artifactAction(store,action,data)
     case 'sessions': return sessionList(store,data)
     case 'sessionOptions': return sessionOptions(store,data.space)
     case 'session': return sessionDetail(store,data)
@@ -146,7 +169,7 @@ export function perform(store, action, data = {}) {
     })
     case 'requestPlan': return requestPlan(store,data)
     case 'cancelPlan': return cancelPlan(store,id)
-    case 'propose': return commitDraft(store,data,()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt },
+    case 'propose': return commitDraft(store,data,()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt, environment:data.environment },
       draftRoute(store,{...data,id:null},clean(data.prompt,6000))))
     case 'dispatch': {
       return commitDraft(store,data,()=>{

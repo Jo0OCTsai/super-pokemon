@@ -15,7 +15,11 @@ import { plannerSpec,parseSteps } from '../src/plans.mjs'
 import { routingPrompt,parseRoute } from '../src/semantic.mjs'
 import { bubblePrompt,parseBubbleLines,previewBubbles } from '../src/bubbles.mjs'
 import { setupNode, startListener } from '../test/runner-fixture.mjs'
-import { runnerSessionSmoke } from './session-runner-smoke.mjs'
+import { git } from '../test/environment-fixture.mjs'
+import { privateSSH } from '../test/ssh/fixture.mjs'
+import { perform } from '../src/app.mjs'
+import { changeSession } from '../src/sessions.mjs'
+import { runnerSessionSmoke, parallelSessionSmoke } from './session-runner-smoke.mjs'
 import { agentSessions } from './agent-sessions.mjs'
 import { until } from '../test/fixture.mjs'
 
@@ -23,6 +27,10 @@ assert.equal(process.platform,'darwin','本机命令测试使用 macOS 的进程
 const temp=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-model-')))
 const bubbles=process.argv.includes('--bubbles')
 const workbench=process.argv.includes('--workbench')
+const sourceCopy=process.argv.includes('--source-copy')
+const parallel=process.argv.includes('--parallel-worktrees')
+const isolated=process.argv.includes('--worktree') || sourceCopy
+const inspectFixture=isolated && !!process.env.SUPER_POKEMON_TEST_TRACE
 const input=workbench?'请给登录模块新增一份异常处理说明。':bubbles?bubblePrompt('warm').split('\n')[0]:'SuperPokemon回环测试 '+randomUUID()
 const sessions=process.argv.includes('--sessions')
 const control=process.argv.slice(2).find(a=>['--steer','--follow_up','--interrupt','--missing'].includes(a))?.slice(2)
@@ -44,21 +52,23 @@ const catalog=[{id:'sample',label:'示例工作区',summary:'用于回环验证'
 if (planning) catalog[0].agent='pi'
 const token='SUPER_POKEMON_OK_'+randomUUID().slice(0,8)
 const lines=Object.fromEntries(previewBubbles({tone:'warm'}).map(({key,text})=>[key,text.split('\n')[1]]))
-const answer=workbench?'已新增 `codex-write.md`，请检查登录回调超时的处理。':bubbles?JSON.stringify(lines):routing?JSON.stringify({space:'sample',confidence:0.91,reason:token}):
+const answer=isolated && !sessions?'本次单次执行需要交互审批，文件未写入。':workbench?'已新增 `codex-write.md`，请检查登录回调超时的处理。':bubbles?JSON.stringify(lines):routing?JSON.stringify({space:'sample',confidence:0.91,reason:token}):
   planning?JSON.stringify({steps:[{space:'sample',prompt:token,why:'示例',acceptance:'提供结果'}]}):token
 const message={id:'msg_super-pokemon',role:'assistant',type:'message',model:'deepseek-v4-pro',content:[],stop_reason:null,
   stop_sequence:null,usage:{input_tokens:11,output_tokens:1,cache_creation_input_tokens:0,cache_read_input_tokens:0}}
 const seen=new Set()
 const calls=new Set(), returned=new Set()
-let nestedSandboxDenied=false
+let nestedSandboxDenied=false,approvalBlocked=false
 const example='sample-read.md', sentinel='fixture-content-'+randomUUID()
-const writeFile=agent=>agent+'-write.md'
+const writeFile=agent=>parallel?'login.md':agent+'-write.md'
+const contentFor=agent=>parallel?agent+' '+sentinel:sentinel
 
 function fixtureCall(agent,tools) {
-  if (sessions && writing && agent==='codex') {
+  if ((sessions || isolated) && writing && agent==='codex') {
+    if (inspectFixture) console.log('工作树测试工具',tools.map(t=>t.name || t.type))
     // This CLI's loopback provider offers exec_command. Its patch handler
     // recognizes the patch form and emits a real fileChange approval.
-    const input='*** Begin Patch\n*** Add File: '+writeFile(agent)+'\n+'+sentinel+'\n*** End Patch\n'
+    const input='*** Begin Patch\n*** Add File: '+writeFile(agent)+'\n+'+contentFor(agent)+'\n*** End Patch\n'
     if (tools.some(t=>t.name==='exec_command')) return {name:'exec_command',
       arguments:JSON.stringify({cmd:"apply_patch <<'PATCH'\n"+input+"PATCH",login:false})}
     return
@@ -86,7 +96,7 @@ function fixtureCall(agent,tools) {
   if (!name || !tools.some(t=>(t.function || t).name===name)) return
   const path=(writing || permission)?writeFile(agent):example
   const args=agent==='codex'?{cmd:'cat '+path,login:false}:agent==='pi'?{path}:{file_path:join(operationRoot,path)}
-  if (writing || permission) args.content=sentinel
+  if (writing || permission) args.content=contentFor(agent)
   if (agent==='dsh' && deny) Object.assign(args,{sandbox_permissions:'danger-full-access',
     justification:'Fixture tests refusing an expanded scope'})
   return {name,arguments:JSON.stringify(args)}
@@ -110,6 +120,8 @@ const server=createServer(async (req,res)=>{
     // macOS can refuse Codex's nested sandbox inside this network sandbox.
     // Keep both protections. A verified failure is a useful tool-result case.
     const result=JSON.parse(body).input?.find?.(item=>item.type==='function_call_output' && item.call_id==='call_fixture')
+    if (isolated && !sessions && result) approvalBlocked ||= result.output.includes('approval request failed')
+    if (inspectFixture && result) console.log('工具回执',result.output.replaceAll(temp,'<tmp>').slice(0,400))
     if (question && result && process.env.SUPER_POKEMON_TEST_TRACE) console.log('fixture question reply',result.output.slice(0,160))
     if (permission && result && !writing) {
       inspected ||= result.output.includes(operationRoot) && /(?:code|status)[: ]+0\b/i.test(result.output)
@@ -169,8 +181,9 @@ const port=server.address().port
 const url='http://127.0.0.1:'+port
 const policy='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:'+port+'"))'
 const write=(path,obj)=>writeFileSync(path,typeof obj==='string'?obj:JSON.stringify(obj),{mode:0o600})
-const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles','--tools','--mcp','--write','--sessions','--permission','--runner-permission','--question','--workbench','--deny','--'+control].includes(a))
-const selected=workbench?['codex']:question?['claude','codex']:control==='steer'?['codex','pi']:control==='follow_up'?['pi']:deny?['codex','claude','dsh']:permission?['codex','claude']:sessions?['codex','claude','pi','dsh']:mcp?['codex']:writing?['claude','pi','dsh']:toolProbe?['codex','claude','pi','dsh']:['codex','claude','pi','dsh','zcode']
+const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles','--tools','--mcp','--write','--sessions','--permission','--runner-permission','--question','--workbench','--worktree','--source-copy','--parallel-worktrees','--deny','--'+control].includes(a))
+if (sourceCopy) assert.ok(sessions && writing && !permission && !workbench,'源码副本测试需要两轮工作区内写入')
+const selected=sourceCopy?['pi','dsh']:workbench?['codex']:question?['claude','codex']:control==='steer'?['codex','pi']:control==='follow_up'?['pi']:deny?['codex','claude','dsh']:permission?['codex','claude']:sessions?['codex','claude','pi','dsh']:mcp?['codex']:writing?['claude','pi','dsh']:toolProbe?['codex','claude','pi','dsh']:['codex','claude','pi','dsh','zcode']
 
 // Exercise the actual version/help probes, fixed argv and detached agent
 // under the same loopback-only sandbox as the direct path. No SSH config.
@@ -179,14 +192,76 @@ async function throughRunner(agent,env) {
   let listener
   try {
     const prefix=['/usr/bin/sandbox-exec','-p',policy]
-    const info=execFileSync(prefix[0],[...prefix.slice(1),which(agent),'--version'],
+    const probe=bin=>execFileSync(prefix[0],[...prefix.slice(1),which(bin),'--version'],
       {cwd:f.base,env,encoding:'utf8',timeout:8000,stdio:['ignore','pipe','pipe']})
-    const [version]=info.match(/\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?/)
+      .match(/\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?/)[0]
+    const version=probe(agent)
     Object.assign(f.rule,{agent,version,...(sessions?{sessions:true}:{})})
     Object.assign(f.space,{agent,agentVersion:version})
-    if (runnerPermission) {
+    if (runnerPermission || sourceCopy) {
       f.rule.mode=f.space.mode='work'
       operationRoot=f.space.root
+    }
+    let prepare,checkAfter
+    if (isolated) {
+      assert.ok((runnerPermission || sourceCopy) && writing)
+      const mode=sourceCopy?'copy':'worktree'
+      const peer=privateSSH(f.base)
+      f.space.ssh=peer.target
+      f.spawnChild=peer.spawnChild
+      f.policy.environments={root:join(f.base,'copies'),max:1,days:7}
+      Object.assign(f.rule,{copies:[mode],direct:false,transfer:true,cleanup:true})
+      if (parallel) {
+        const claude=probe('claude')
+        f.space.environmentAgents={claude}
+        f.policy.targets.push({...f.rule,agent:'claude',version:claude})
+        f.policy.environments.max=2
+      }
+      const root=f.space.root
+      const name=writeFile(agent)
+      writeFileSync(join(root,'README.md'),'committed')
+      git(root,'init','--quiet','-b','main')
+      git(root,'add','.')
+      git(root,'commit','-qm','test base')
+      writeFileSync(join(root,'README.md'),'draft')
+      writeFileSync(join(root,name),'not tracked')
+      prepare=async (store,owner=agent)=>{
+        const data={agent:owner,space:f.space.id,mode}
+        const {stamp}=await perform(store,'environmentPreview',data)
+        const e=await perform(store,'environmentCreate',{...data,stamp})
+        const work=e.resources.work
+        if (!parallel || owner==='claude') operationRoot=work
+        assert.equal(readFileSync(join(work,'README.md'),'utf8'),'committed')
+        assert.equal(existsSync(join(work,'.git')),!sourceCopy)
+        assert.ok(!existsSync(join(work,name)))
+        return e.id
+      }
+      checkAfter=async({store,id,environment,owner=agent,remaining=1})=>{
+        const api=(action,data={})=>perform(store,action,data)
+        const work=(await api('environmentDetail',{id:environment})).resources.work
+        const rows=await until(()=>{
+          const results=api('artifacts',{environment})
+          return results.length===2 && results
+        },18000)
+        assert.ok(rows.every(a=>a.remote && a.environment===environment && a.session===id && a.agent===owner && a.summary.complete))
+        assert.ok(calls.has(owner),'实际 CLI 未发起写入工具调用')
+        assert.equal(rows[0].summary.previous,rows[1].id)
+        assert.equal(rows[0].summary.views.turn.files,0)
+        const data={id:rows[0].id,transfer:true}
+        assert.equal(existsSync(join(store.home,'artifacts',environment)),false)
+        assert.ok((await api('artifactDiff',data)).text.includes(contentFor(owner)))
+        assert.ok(readFileSync((await api('artifactExport',data)).path,'utf8').includes(contentFor(owner)))
+        assert.equal(readFileSync(join(root,'README.md'),'utf8'),'draft')
+        assert.equal(readFileSync(join(root,name),'utf8'),'not tracked')
+        assert.equal(readFileSync(join(work,name),'utf8').trim(),contentFor(owner))
+        for (const a of rows) await api('artifactAccept',{id:a.id})
+        changeSession(store,{id,action:'archive'})
+        const preview=await api('environmentCleanup',{id:environment,dryRun:true})
+        await api('environmentCleanup',{id:environment,confirm:preview.stamp})
+        assert.equal(git(root,'worktree','list').split('\n').length,remaining)
+        assert.ok(!existsSync(work))
+        console.log('✓ 私有 OpenSSH + Runner v3 + '+owner+' · '+(sourceCopy?'独立源码副本':'独立工作树')+'两轮交互、原地归档、授权导出与核实回收')
+      }
     }
     f.write()
     const nodeEnv={...env}
@@ -195,12 +270,17 @@ async function throughRunner(agent,env) {
     seen.delete(agent)
     if (sessions) {
       continued.delete(agent)
-      await runnerSessionSmoke(f,f.space,f.spawnChild,{permission:runnerPermission,input,answer,follow:'回环后续问题',final:answer})
+      if (parallel) {
+        await parallelSessionSmoke(f,{prepare,checkAfter,input,answer,contentFor,name:writeFile(agent)})
+        for (const owner of ['codex','claude']) assert.ok(seen.has(owner) && continued.has(owner))
+        return
+      }
+      await runnerSessionSmoke(f,f.space,f.spawnChild,{permission:runnerPermission,prepare,checkAfter,input,answer,follow:'回环后续问题',final:answer})
       assert.ok(seen.has(agent) && continued.has(agent),'Runner 第二轮未复用原生历史')
       if (runnerPermission) {
         assert.ok(calls.has(agent))
         if (agent==='codex' && !writing) assert.ok(inspected,'Runner 未执行批准的 pwd')
-        if (agent==='claude' || writing) assert.equal(readFileSync(join(operationRoot,writeFile(agent)),'utf8').trim(),sentinel)
+        if (!isolated && (agent==='claude' || writing)) assert.equal(readFileSync(join(operationRoot,writeFile(agent)),'utf8').trim(),sentinel)
         console.log('✓ '+agent+' '+version+' · Runner 原生审批回传、实际操作与第二轮上下文')
       } else console.log('✓ '+agent+' '+version+' · Runner 双向协议与两轮原生历史，监督进程已正常退出')
       return
@@ -223,9 +303,15 @@ async function throughRunner(agent,env) {
 }
 
 try {
+  if (parallel) {
+    assert.ok(isolated && runnerPermission && writing && !sourceCopy && !workbench && which('codex') && which('claude'),
+      '并行工作树验证需要已安装的 Codex 与 Claude Code')
+    assert.deepEqual(agents,['codex','claude'])
+  }
   if (toolProbe && !writing) writeFileSync(join(temp,example),sentinel,{mode:0o600})
   if (mcp) copyFileSync(new URL('../test/mcp-fixture.mjs',import.meta.url),join(temp,'read-tool.mjs'))
-  for(const agent of agents.length?agents:selected) {
+  // The paired test uses one listener, one controller and two native profiles.
+  for(const agent of parallel?[agents[0]]:agents.length?agents:selected) {
     if (toolProbe) assert.ok(selected.includes(agent),'当前工具夹具未适配 '+agent)
     const spec=bubbles?advisorySpec(defaults(),agent,temp,bubblePrompt('warm')):
       routing?advisorySpec(defaults(),agent,temp,routingPrompt(input,catalog)):
@@ -245,6 +331,10 @@ try {
       CODEX_HOME:config,PI_CODING_AGENT_DIR:config,PI_OFFLINE:'1',
       CLAUDE_CONFIG_DIR:config,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1',
       ANTHROPIC_API_KEY:'fixture-secret',ANTHROPIC_BASE_URL:url+'/claude',DISABLE_AUTOUPDATER:'1',DISABLE_TELEMETRY:'1'}
+    if (parallel) {
+      env.CLAUDE_CONFIG_DIR=join(temp,'claude-config')
+      mkdirSync(env.CLAUDE_CONFIG_DIR,{mode:0o700})
+    }
     if(agent==='codex') write(join(config,'config.toml'),[
       'model = "gpt-5"','model_provider = "super-pokemon_test"','check_for_update_on_startup = false',
       // Exercise this experimental mode in an isolated profile only. The
@@ -273,6 +363,14 @@ try {
     const events=[]
     let diag=''
     try {
+      if (isolated && workbench) {
+        const {sessionWorkbench}=await import('./session-workbench.mjs')
+        await sessionWorkbench({temp,env,policy,answer,sentinel,isolated,once:!sessions,input})
+        assert.ok(calls.has(agent) && (sessions?continued.has(agent):approvalBlocked),'工作树文件工具与实际权限回执')
+        console.log(sessions?'✓ 实际 Codex App Server · Worktree 两轮会话、审批后写入、成果校验、导出与回收':
+          '✓ 实际 Codex exec · 单次任务无法响应交互审批，核实未发生写入、空成果验收与回收')
+        continue
+      }
       if (sessions) {
         if (workbench) {
           const {sessionWorkbench}=await import('./session-workbench.mjs')
@@ -281,7 +379,7 @@ try {
           console.log('✓ 工作台 → 本机 daemon → Codex App Server 真实文件审批、实际写入、活动与上下文复用')
           continue
         }
-        if (runnerPermission) {
+        if (runnerPermission || sourceCopy) {
           await throughRunner(agent,env)
           continue
         }

@@ -17,6 +17,7 @@ import { semanticRouter } from '../src/semantic.mjs'
 import { proposeNote, reviewNote, recentNotes, recall, syncVault, vault, workspaceIndex, auditMemory } from '../src/memory.mjs'
 import { receive, feishuMessage } from '../src/events.mjs'
 import { submit, approve, cancel, feedback, retry, jobView } from '../src/jobs.mjs'
+import { environmentCommands, environmentCommand, selectionFlags, selectEnvironment, validateEnvironmentFlags } from '../src/environment-cli.mjs'
 import { perform } from '../src/app.mjs'
 import { daemonOnline } from '../src/monitor.mjs'
 import { startDaemon } from '../src/daemon.mjs'
@@ -42,6 +43,7 @@ const usage = [
   '  spm space add ID PATH [--ssh HOST] [--docker NAME] [--agent codex]',
   '      [--container-id 完整ID] [--resource 共享资源标识]  SSH 与 Docker 可组合',
   '      [--runner 节点名 --runner-id 实例UUID --agent-version 版本]  仅经 SSH，容器需固定 ID',
+  '      [--env-agent pi@0.87.0 ...]  Runner 宿主额外固定的独立环境 Agent，--no-env-agents 清空',
   '      [--label 名称] [--summary 用途] [--keywords 关键词] [--ref FILE ...]',
   '      [--policy hybrid|vault] [--mode plan|work] [--output auto|text] [--personal]',
   '  spm space edit ID [同上] [--no-personal] [--no-resource]',
@@ -53,6 +55,17 @@ const usage = [
   '  spm plans | plan-show N | plan-cancel N',
   '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only]',
   '  spm preview ID "任务" [--agent ID]  核对目标、权限和资料，不调用模型',
+  '  spm environments [--space ID] | env capabilities --space ID [--agent ID] | env orphans',
+  '  spm env preview|create --space ID --copy worktree|copy|docker [--agent ID] [--base HEAD|分支|SHA]',
+  '      [--template ID] [--report-path 相对路径 ...] [--days 天数] [--auto-cleanup]',
+  '      创建需加 --confirm 预览指纹 [--env-key 幂等标识]。ask、approve、session new 也可用同组参数。',
+  '  spm env show|inspect|collect|retain|release|recover ID | env stop ID --confirm ID',
+  '  spm env cleanup ID [--scope copy|container|profile] [--discard] --dry-run | --confirm 回收指纹',
+  '  spm templates [--space ID --agent ID] | template show ID [--space ID --agent ID] | artifacts [--environment ID]',
+  '  spm artifact summary|accept ID | artifact show ID [--offset 0] | artifact diff ID [--file 0 | --report 0]',
+  '  spm artifact export ID [--directory DIR] [--report 0]    默认导出到私有 exports 目录',
+  '      show、diff、export 可选 --view cumulative|turn|committed|index。远端需 --transfer。',
+  '  ask、preview、approve、session new 可用 --environment ID 复用已核实的副本。',
   '  spm sessions [--space ID] [--agent ID] [--status 状态]',
   '  spm session new --space ID [--agent ID] [--title 名称] [--key 唯一标识] [首条消息]',
   '  spm session show ID [--before 轮次] [--limit 1..50]',
@@ -84,16 +97,17 @@ const usage = [
 
 const opts = {
   string: ['home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
+    'environment','env-key','copy','base','template','days','confirm','scope','file','report','view','directory','offset',
     'title','key','send-mode','status','output','run-id','after','before','limit','runner','runner-id','agent-version'],
-  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','stopped','follow','stdin','local-only','history'],
+  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','no-env-agents','stopped','follow','stdin','local-only','history','auto-cleanup','discard','dry-run','transfer'],
 }
 function parse(argv) {
-  const options = { ref: { type: 'string', multiple: true } }
+  const options = { ref: { type: 'string', multiple: true }, 'report-path':{type:'string',multiple:true}, 'env-agent':{type:'string',multiple:true} }
   for(const [type,names] of Object.entries(opts)) for(const name of names) options[name]={type}
   const parsed=parseArgs({ args:argv, options, allowPositionals:true, strict:true, tokens:true })
   const seen=new Set()
   for (const {kind,name} of parsed.tokens) {
-    if (kind!=='option' || name==='ref') continue
+    if (kind!=='option' || name==='ref' || name==='report-path' || name==='env-agent') continue
     check(!seen.has(name),'请勿重复指定 --'+name)
     seen.add(name)
   }
@@ -116,6 +130,7 @@ function status(store) {
 function spaceCommand(store,[operation,id,path],args) {
   if (operation==='list' || !operation) return store.spaces().map(s=>s.runner?{...s,runnerCheck:runnerCheck(store,s.id)}:s)
   check(['add','edit'].includes(operation),'space add|list|edit')
+  check(!args['no-env-agents'] || !args['env-agent'],'独立环境 Agent 选项冲突')
   check(!args['no-resource'] || args.resource == null,'共享资源选项冲突')
   for (const field of ['ssh','docker','container-id','resource','runner','runner-id','agent-version'])
     check(args[field] == null || args[field].trim(), '--'+field+' 不能为空')
@@ -127,6 +142,7 @@ function spaceCommand(store,[operation,id,path],args) {
   const result=saveSpace(store,{
     id,root:path?(local?resolve(path):path):old.root,ssh:args.ssh,container:args.docker,
     runner:args.runner,runnerId:args['runner-id'],agentVersion:args['agent-version'],
+    environmentAgents:args['no-env-agents']?[]:args['env-agent'],
     containerId:args['container-id'],resource:args['no-resource']?'':args.resource,
     mode:args.mode,output:args.output,agent:args.agent,label:args.label,policy:args.policy,refs:args.ref,
     summary:args.summary,keywords:args.keywords,personal:args['no-personal']?false:args.personal,
@@ -143,11 +159,12 @@ function routingCommand(store, operation, args) {
     enabled:true, agent:args.agent ?? current.agent, spaces:args.space.split(',').map(id=>id.trim()),
   })
 }
-function preview(store, space, prompt, agent) {
-  const result=perform(store,'context',{space,prompt,agent:agent||store.requireSpace(space).agent,direct:true})
+function preview(store, space, prompt, agent,environment) {
+  const result=perform(store,'context',{space,prompt,agent:agent || (!environment?store.requireSpace(space).agent:undefined),environment,direct:true})
   const s=result.space
   const {workspace,overview,references,items,stamp}=result
   return {workspace,overview,references,items,stamp,agent:result.agent,destination:location(s),
+    ...(s.environment?{environment:s.environment,environmentMode:s.environmentMode,authorization:s.intent}:{}),
     ...(s.runner?{runnerCheck:runnerCheck(store,s.id),capabilities:result.agentInfo.capabilities}:{}),
     personal:s.personal,mode:s.mode,policy:s.policy,custom:result.agentInfo.custom,protocol:result.agentInfo.protocol,
     warning:[s.kind!=='local' && '任务和引用资料将发送至目标环境。断线或取消后可能需核实现场。',
@@ -162,14 +179,18 @@ function approveCommand(store, id, args) {
       const job=store.job(id)
       const space=args.space||job.space
       const agent=args.agent||((!job.space||job.space===space)&&job.agent)||undefined
-      current=preview(store,space,job.prompt,agent)
+      current=preview(store,space,job.prompt,agent,args.environment || job.environment)
       check(current.stamp===args.stamp,'预览已变化，请重新核对目标、权限和资料')
     }
-    return jobView(approve(store,id,{space:args.space,agent:args.agent},null,current?.items))
+    return jobView(approve(store,id,{space:args.space,agent:args.agent,environment:args.environment},null,current?.items))
   })
 }
 async function routeCommand(store, action, prompt, args) {
-  const input = {space:args.space,agent:args.agent,prompt,cwd:process.cwd()}
+  if (action==='ask') {
+    check(prompt.trim() && prompt.trim().length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
+    await selectEnvironment(store,args)
+  }
+  const input = {space:args.space,agent:args.agent,prompt,environment:args.environment,cwd:process.cwd()}
   check(!args.run || (action === 'ask' && args.space), '直接入队需要明确指定 --space')
   if (args.agent) check(store.agents.includes(args.agent),'Agent 未注册')
   let advice
@@ -265,9 +286,11 @@ async function sessionCommand(store,action,rest,args) {
   }
   check(action==='session','请使用 sessions、session、approvals 或 approval')
   if (op==='new') {
-    options('agent','space','title','stdin','key')
+    options('agent','space','title','stdin','key',...selectionFlags)
     check(args.space,'创建会话需要指定 --space')
-    return perform(store,'newSession',{space:args.space,agent:args.agent,title:args.title,clientKey:args.key,text:await input(rest.slice(1))})
+    const text=await input(rest.slice(1))
+    await selectEnvironment(store,args)
+    return perform(store,'newSession',{space:args.space,agent:args.agent,title:args.title,environment:args.environment,clientKey:args.key,text})
   }
   check(id,'请指定会话 ID')
   if (op==='send') {
@@ -291,6 +314,7 @@ async function sessionCommand(store,action,rest,args) {
 async function command(store,action,rest,args) {
   const [a,b,...tail]=rest
   const id=Number(a)
+  if (environmentCommands.includes(action)) return environmentCommand(store,action,rest,args)
   switch(action) {
     case 'session': case 'sessions': case 'approvals': case 'approval':return sessionCommand(store,action,rest,args)
     case 'init':
@@ -325,8 +349,13 @@ async function command(store,action,rest,args) {
     case 'plans':return store.many('SELECT id,goal,planner,status,error,updated FROM plans ORDER BY id DESC LIMIT 50')
     case 'plan-show':return perform(store,'plan',{id})
     case 'plan-cancel':return cancelPlan(store,id)
-    case 'preview':return store.read(()=>preview(store,a,rest.slice(1).join(' '),args.agent))
-    case 'approve':return approveCommand(store,id,args)
+    case 'preview':return store.read(()=>preview(store,a,rest.slice(1).join(' '),args.agent,args.environment))
+    case 'approve': {
+      const job=store.job(id)
+      check(job.status==='proposed','任务已处理，不能重复分发')
+      await selectEnvironment(store,args,args.space || job.space)
+      return approveCommand(store,id,args)
+    }
     case 'cancel': {
       const job=jobView(cancel(store,id))
       return ['running','unverified'].includes(job.status)?{...job,warning:'已请求取消。请查看任务状态，目标未确认停止时仍会保留资源占用。'}:job
@@ -340,7 +369,7 @@ async function command(store,action,rest,args) {
     }
     case 'retry':return retry(store,id,rest.slice(1).join(' '))
     case 'feedback':return jobView(feedback(store,id,b))
-    case 'jobs':return store.many('SELECT id,prompt,origin,space,agent,status,feedback,updated FROM jobs ORDER BY id DESC LIMIT 100')
+    case 'jobs':return store.many('SELECT id,prompt,origin,space,agent,environment,status,feedback,updated FROM jobs ORDER BY id DESC LIMIT 100')
     // Keep the original local CLI field. The workbench never needs raw adapter arguments.
     case 'job':return store.read(()=>({...perform(store,'job',{id}),plan:store.job(id).plan}))
     case 'events':return a == null ? store.many('SELECT * FROM events ORDER BY id DESC LIMIT 100') : activityCommand(store,id,args)
@@ -381,9 +410,10 @@ async function main() {
   const {values:args,positionals:[action,...rest]}=parse(process.argv.slice(2))
   if(!action||args.help||action==='help') return print(usage)
   check(process.env.SUPER_POKEMON_WORKER!=='1','执行进程无权使用控制机 CLI，请在本机工作台或终端操作')
+  validateEnvironmentFlags(action,rest,args)
   const editing=action==='space' && ['add','edit'].includes(rest[0])
   if (editing) check(rest.length<=3,'每次只能指定一个工作目录，含空格的路径请加引号')
-  for (const flag of ['ssh','docker','runner','runner-id','agent-version','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
+  for (const flag of ['ssh','docker','runner','runner-id','agent-version','env-agent','no-env-agents','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
     if (args[flag] != null) check(editing,'--'+flag+' 只能用于登记或编辑工作区')
   }
   for (const flag of ['agent','space','home']) if (args[flag]!=null) check(args[flag].trim(),'--'+flag+' 不能为空')
@@ -391,7 +421,7 @@ async function main() {
   for (const option of ['key','send-mode','title','status','stdin','local-only','history']) {
     if (args[option]!=null) check(interactive,'--'+option+' 只用于会话管理')
   }
-  const choosing=interactive || ['ask','suggest','approve','plan'].includes(action) || (action==='routing' && rest[0]==='enable')
+  const choosing=interactive || environmentCommands.includes(action) || ['ask','suggest','approve','plan'].includes(action) || (action==='routing' && rest[0]==='enable')
   if (args.space!=null) check(choosing,'此命令不支持 --space')
   if (args.agent!=null) check(choosing || editing || action==='preview','此命令不支持 --agent')
   if (args.vault!=null) check(action==='init','--vault 只能用于 init')
@@ -407,7 +437,8 @@ async function main() {
   const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
   // The daemon validates config before each dispatch. Let it start blocked
   // so an invalid config cannot strand an existing Runner or its cancellation.
-  const recovery=['start','open','monitor','job','events','cancel','verify','stop','sessions','approvals'].includes(action) ||
+  const recovery=(['environments','artifacts'].includes(action) || (action==='env' && ['show','inspect','stop','recover'].includes(rest[0])) ||
+    (action==='artifact' && ['summary','show','diff'].includes(rest[0]))) || ['start','open','monitor','job','events','cancel','verify','stop','sessions','approvals'].includes(action) ||
     (action==='session' && ['show','interrupt','archive','close'].includes(rest[0])) ||
     (action==='approval' && rest[0]==='show')
   const store=new Store(home,recovery?defaults():undefined)

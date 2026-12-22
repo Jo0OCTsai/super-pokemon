@@ -1,7 +1,9 @@
+import { EnvironmentMonitor, prepareExecution } from './environments.mjs'
+import { forJob } from './environment-ledger.mjs'
 import { runSessionJob } from './session-worker.mjs'
 import { managed } from './session-ledger.mjs'
 import { check, configAt } from './common.mjs'
-import { launchSpec } from './harness.mjs'
+import { launchSpec, protocolFor } from './harness.mjs'
 import { runProcess, ExecutionTimeout } from './process.mjs'
 import { activityBuffer, currentRun } from './activity.mjs'
 import { recordResult } from './store.mjs'
@@ -21,6 +23,7 @@ export class Workers {
     this.store = store
     this.runner = runner
     this.remote = new RunnerSync(store,runnerRpc)
+    this.environments = new EnvironmentMonitor(store)
   }
   tick(blocked = false) {
     const store = this.store
@@ -28,6 +31,7 @@ export class Workers {
       if (store.job(id).stop && !store.one('SELECT 1 FROM runner_runs WHERE job=?',id)) worker.abort.abort(new Error('用户已取消'))
     }
     this.remote.tick(this.active)
+    if (!this.closing) this.environments.tick(blocked)
     if (this.closing || blocked || !store.one("SELECT 1 FROM jobs WHERE status='queued' LIMIT 1")) return
     while (this.active.size < store.config.parallel) {
       const job = claim(store)
@@ -45,19 +49,30 @@ export class Workers {
     const store = this.store
     const events = activityBuffer(store,job.runId)
     const save = write => recordResult(write, () => this.closing)
+    if (job.environment) {
+      try { await prepareExecution(store,job,signal) }
+      catch (error) {
+        events.close()
+        return save(()=>settle(store,job.id,'failed','',error.message,null,'not_sent'))
+      }
+    }
     if (managed(job)) return runSessionJob(store,job,signal,events,save,this.remote)
     let result, failure, issue, evidence, sent = false, reviewed = false
     try {
       signal.throwIfAborted()
       const {space, sources, payload} = store.read(() => {
-        const space = store.requireSpace(job.space)
+        const space = forJob(store,job)
         return { space, ...contextFor(store, space, job.prompt) }
       })
       const prepared = authorizedPlan(store, job, space, payload.items)
       if (!prepared) return save(() => reviewTarget(store, job))
       const input = buildPrompt(job,space,payload)
       if (space.runner) return this.remote.start(job,space,prepared,sources,input,signal)
-      const spec = launchSpec(store.config, space, job.agent, input)
+      check(!store.demo || this.runner!==runProcess,'演示禁止启动真实程序')
+      const spec = store.demo && job.environment ? {protocol:protocolFor(store.config,job.agent,space),simulatedCopy:true} :
+        space.environmentMode==='docker' && !store.demo ?
+        (await (await import('./managed-docker.mjs')).managedLaunch(store,job,space,input,signal)).launch :
+        launchSpec(store.config, space, job.agent, input)
       const simulated = this.runner !== runProcess
       const beforeSend = (containerId, checkWindow) => {
         sent = store.tx(() => {
@@ -98,6 +113,6 @@ export class Workers {
   async close() {
     this.closing = true
     for (const worker of this.active.values()) worker.abort.abort(new Error('后台退出，请检查任务现场'))
-    await Promise.allSettled([this.remote.close(),...[...this.active.values()].map(w => w.task)])
+    await Promise.allSettled([this.environments.close(),this.remote.close(),...[...this.active.values()].map(w => w.task)])
   }
 }

@@ -161,7 +161,7 @@ async function runnerContainer() {
 }
 async function cancellation(target) {
   const home = mkdtempSync(join(tmpdir(),'super-pokemon-docker-'))
-  const store = new Store(home)
+  const store = new Store(join(home,'private'))
   const workers = new Workers(store)
   try {
     saveConfig(store,{parallel:1,agents:{probe:{bin:'/bin/sh',args:['-c','cat >/dev/null; exec sleep 20']}}})

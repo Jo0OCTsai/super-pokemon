@@ -15,14 +15,14 @@ const runnerSpaces = store => new Set(store.many("SELECT id FROM spaces WHERE ru
 function liveLoad(store,remote=runnerSpaces(store)) {
   const daemon = store.services().daemon
   const rows = store.many(`
-    SELECT 'job' AS kind, j.id, j.space, j.agent, j.status, j.stop, substr(j.prompt,1,160) AS title,
+    SELECT 'job' AS kind, j.id, j.space, j.environment, j.agent, j.status, j.stop, substr(j.prompt,1,160) AS title,
       CASE WHEN j.status='queued' THEN j.updated ELSE r.queued END AS queued,
       j.started, r.timeout_seconds AS timeoutSeconds, d.disconnected, d.connection, r.issue
     FROM jobs j LEFT JOIN execution_records r ON r.kind='job' AND r.ref=j.id
     LEFT JOIN job_dispatch d ON d.job=j.id
     WHERE j.status IN ('running','queued','unverified')
     UNION ALL
-    SELECT 'plan', p.id, NULL, p.planner, p.status, p.stop, substr(p.goal,1,160),
+    SELECT 'plan', p.id, NULL, NULL, p.planner, p.status, p.stop, substr(p.goal,1,160),
       p.created, r.started, r.timeout_seconds, NULL, NULL, r.issue
     FROM plans p LEFT JOIN execution_records r ON r.kind='plan' AND r.ref=p.id
     WHERE p.status IN ('running','queued')
@@ -59,7 +59,7 @@ export function executionMonitor(store) {
     const remote = runnerSpaces(store)
     const load = liveLoad(store,remote)
     const recent = store.many(`
-      SELECT r.kind, r.ref AS id, j.space, coalesce(j.agent,p.planner) AS agent,
+      SELECT r.kind, r.ref AS id, j.space, j.environment, coalesce(j.agent,p.planner) AS agent,
         coalesce(j.status,p.status) AS status, substr(coalesce(j.prompt,p.goal),1,160) AS title,
         substr(coalesce(j.error,p.error),1,160) AS error, r.queued, coalesce(j.started,r.started) AS started,
         r.finished, r.timeout_seconds AS timeoutSeconds, r.issue,
@@ -79,6 +79,7 @@ export function executionMonitor(store) {
       FROM session_turns t WHERE t.job=?`)
     for (const row of [...load.running,...load.queued,...load.unverified,...recent]) {
       if (row.kind==='job') Object.assign(row,sessionJobs.get(now(),row.id))
+      if (row.environment) row.environmentPhase=store.one('SELECT phase FROM environments WHERE id=?',row.environment)?.phase
     }
     return { ...load, recent }
   })

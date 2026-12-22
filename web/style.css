@@ -212,14 +212,40 @@ details .reading{font-size:12.5px}
 .steps .row{align-items:center;gap:15px}
 .steps .round{font-size:15px;font-weight:650}
 @media(max-width:940px){.brand{gap:6px;padding-inline:2px}.brand img{width:29px;height:29px}.brand h2{font-size:16px}}
-@media(max-height:690px){#rail{padding-top:21px;padding-bottom:10px}.brand{padding-bottom:15px}.nav{gap:2px}.nav-row{min-height:35px}.space-heading{margin:12px 0 4px}.space-nav .nav-row{min-height:30px}.rail-foot{padding-top:6px}.live{margin-top:6px;padding-top:6px}}
+/* Keep the nine primary destinations and three common workspaces visible
+   at the supported window heights. Longer workspace lists scroll separately. */
+@media(max-height:800px){
+  #rail{padding-top:34px;overflow-y:auto}
+  .brand{padding-bottom:17px}
+  .nav{gap:3px}
+  .nav-row{min-height:38px}
+  .space-heading{margin:16px 0 5px}
+  .space-nav{min-height:38px}
+  .space-nav:empty{min-height:0}
+  .rail-foot{padding-top:10px}
+  .live{margin-top:8px;padding-top:8px}
+}
+@media(max-height:745px){
+  #rail{padding-top:23px;padding-bottom:10px}
+  .brand{padding-bottom:15px}
+  .nav{gap:2px}
+  .nav-row{min-height:35px}
+  .space-heading{margin:10px 0 4px}
+  .space-nav .nav-row{min-height:30px}
+  .rail-foot{padding-top:6px}
+  .live{margin-top:6px;padding-top:6px}
+}
 :focus-visible{outline-color:#64a77f}
 [hidden]{display:none!important}
-@media(max-height:608px){
-  .brand{padding-bottom:10px}
-  .nav .nav-row{min-height:32px}
-  .space-heading{margin-top:8px}
-  .space-nav{padding-bottom:4px}
+@media(max-height:650px){
+  #rail{padding-top:21px}
+  .brand{padding-bottom:8px}
+  .nav{gap:1px}
+  .nav-row{min-height:31px}
+  .space-heading{margin:6px 0 2px}
+  .space-nav{padding-bottom:2px}
+  .rail-foot{padding-top:4px}
+  .live{margin-top:4px;padding-top:4px}
 }
 @media(min-width:1300px){:root{--rail:208px}#main{padding:0 max(40px,calc((100vw - 1330px)/2)) 32px}.hero{min-height:200px}.hero-copy{padding:38px}.hero-pet{width:170px;right:20%}}
 @media(max-width:940px){:root{--rail:158px}#rail{padding-inline:9px}#main{padding-inline:20px}.hero-pet{width:132px;right:13%}.hero-copy{padding-left:20px}.row{padding-inline:13px;gap:10px}.tab{font-size:12px;padding:6px 8px}.query{width:145px}.hero-copy h1{font-size:22px}.inline-stats{gap:12px}.grid{gap:11px}.workspace,.note{padding:15px}}

@@ -1,5 +1,5 @@
 // Shared by the controller, the private socket service and its supervisor.
-// The wire has no command, arguments, environment, shell, or file-read method.
+// The wire never accepts free-form commands, shell arguments, env values or file paths to read.
 import { createHash } from 'node:crypto'
 import { constants } from 'node:os'
 import { nativeId, sessionVersion } from './session-spec.mjs'
@@ -7,6 +7,7 @@ import { adapter, capabilities } from './harness.mjs'
 import { cliVersion, destination, runnerName, uuid } from './targets.mjs'
 
 export const wire = 1
+export const environmentVersion = 3
 export const limits = Object.freeze({
   request:256*1024, input:128*1024, response:512*1024, page:64, retained:1024,
   connections:24, parallel:8, timeout:20000, closed:200, days:30, runs:100000,
@@ -19,6 +20,10 @@ export const record = obj => obj && typeof obj === 'object' && !Array.isArray(ob
 export const fields = (obj, keys) => record(obj) && Object.keys(obj).length === keys.length && keys.every(k=>Object.hasOwn(obj,k))
 
 const reasons = {
+  environments:'此节点未启用兼容的环境协议，请升级 Runner 并检查环境授权',
+  environment:'节点环境未通过身份、策略或状态核验，请在原节点检查登记和实际资源',
+  preserve:'原节点有未归档、保留或待验收的成果，请先检查并验收',
+  archive:'节点成果不可用、未获传输授权或完整性检查失败，请核对原节点',
   sessions:'此节点未启用兼容的会话协议，请升级 Runner 并检查目标的 sessions 授权',
   session:'远端原生会话绑定或轮次变化，未发送消息，请核实原节点历史',
   withdrawn:'远端操作请求已撤回、过期或不再属于此轮',
@@ -63,11 +68,14 @@ export function contract(config, space, agent) {
   const spec = adapter(config,agent,{...space,kind:'ssh'})
   const command = digest([spec.bin,spec.args,spec.env ?? {},!!spec.argv,!!spec.custom,spec.protocol])
   return {root:space.root,container:space.container || '',containerId:space.containerId || '',
-    agent,version:space.agentVersion,mode:space.mode,output:space.output,protocol:spec.protocol,command}
+    agent,version:space.agentVersion,mode:space.mode,output:space.output,protocol:spec.protocol,command,
+    ...(space.environment?{environment:space.environment,intent:space.intent}:{})}
 }
 
 export function validateTarget(t) {
-  requireRunner(fields(t,['root','container','containerId','agent','version','mode','output','protocol','command']))
+  const managed=!!t?.environment
+  requireRunner(fields(t,['root','container','containerId','agent','version','mode','output','protocol','command',
+    ...(managed?['environment','intent']:[])]) && (!managed || (uuid(t.environment) && hash(t.intent))))
   requireRunner(typeof t.agent === 'string' && /^[a-z][a-z0-9_-]{0,24}$/.test(t.agent) &&
     !Object.hasOwn(Object.prototype,t.agent) && cliVersion(t.version) && ['plan','work'].includes(t.mode) &&
     ['auto','text'].includes(t.output) && ['text','codex','claude','pi','dsh'].includes(t.protocol) && hash(t.command))
@@ -81,7 +89,8 @@ export function requestFor(job, target, input, timeoutSeconds, session) {
   requireRunner(typeof input === 'string' && input && !input.includes('\0') && Buffer.byteLength(input)<=limits.input &&
     Buffer.byteLength(JSON.stringify(input))<=limits.request-128,'input')
   requireRunner(job.origin!=='session.turn' || session,'sessions')
-  return {runId:job.runId,approval:digest(job.plan),inputHash:digest(input),timeoutSeconds,target,...(session?{session}:{})}
+  return {runId:job.runId,approval:digest(job.plan),inputHash:digest(input),timeoutSeconds,target,
+    ...(target.environment?{job:job.id}:{}),...(session?{session}:{})}
 }
 
 // The last observed phase matters even for text-only jobs with no events.
@@ -101,6 +110,10 @@ export function fingerprint(identity, request) {
   validateTarget(t)
   const content=[wire,identity.node,identity.instance,runId,approval,inputHash,timeoutSeconds,t.root,t.container,
     t.containerId,t.agent,t.version,t.mode,t.output,t.protocol,t.command]
+  if (t.environment) {
+    requireRunner(count(request.job) && request.job>0,'environments')
+    content.push(environmentVersion,t.environment,t.intent,request.job)
+  } else requireRunner(!Object.hasOwn(request,'job'))
   if (Object.hasOwn(request,'session')) {
     const s=request.session
     requireRunner(fields(s,['version','sessionId','turnId','position','nativeId','priorRun','binding','adapter']) &&

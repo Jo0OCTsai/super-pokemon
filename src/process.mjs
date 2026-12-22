@@ -24,6 +24,10 @@ export function childEnvironment(spec, source = process.env) {
     if (base.test(key) || allow?.test(key) || (!client && spec.passEnv?.includes(key))) env[key] = value
   }
   env.PATH = (source.PATH || '').split(delimiter).filter(isAbsolute).join(delimiter) || '/usr/bin:/bin'
+  if (spec.runtime==='docker') for (const name of spec.credentialRefs ?? []) {
+    if (!source[name]) throw new Error('节点缺少授权的模型凭据，未发送任务')
+    env[name]=source[name]
+  }
   return { ...env, ...spec.env, NO_COLOR:'1' }
 }
 function diagnostic(err, agent, code, signal) {
@@ -217,6 +221,11 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
       if (supervision) {
         if (local && group && proc.pid && stopped) supervision.exit = {exitCode:code,signal:sig ?? null}
         if (report) supervision.exit = {exitCode:exitStatus,signal:null}
+      }
+      if (supervision?.verifyGroup && sent) {
+        let confirmed=false
+        try { confirmed=report && await supervision.containerStopped() } catch { /* keep the reservation */ }
+        if (!confirmed) return reject(Object.assign(new Error('未能核实托管容器内进程组已退出'),{evidence:'unknown'}))
       }
       let result, streamError
       if (stream && sent && !outputError) {

@@ -46,7 +46,27 @@ export async function until(test,timeout=4500) {
   throw new Error('条件等待超时 '+String(test).slice(0,140))
 }
 
+export function asV6(store) {
+  store.db.exec(`
+    DROP TRIGGER guard_environment_claim;
+    DROP INDEX copy_writer;
+    DROP INDEX single_writer;
+    DROP INDEX session_copy;
+    DROP INDEX jobs_copy;
+    ALTER TABLE spaces DROP COLUMN environmentAgents;
+    ALTER TABLE jobs DROP COLUMN environment;
+    ALTER TABLE managed_sessions DROP COLUMN environment;
+    DROP TABLE environment_operations;
+    DROP TABLE artifacts;
+    DROP TABLE environments;
+    DROP TABLE environment_controller;
+    CREATE UNIQUE INDEX single_writer ON jobs(space) WHERE status IN ('running','unverified');
+    PRAGMA user_version=6;
+  `)
+}
+
 export function asV5(store) {
+  asV6(store)
   store.db.exec(`
     DROP TRIGGER guard_session_job;
     DROP TABLE session_commands;

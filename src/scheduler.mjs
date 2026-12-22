@@ -1,5 +1,6 @@
-import { foldedPath, registeredRoot, now } from './common.mjs'
+import { check, foldedPath, registeredRoot, now } from './common.mjs'
 import { approvedDestination, destination } from './targets.mjs'
+import { environmentRow, copyLocation, usablePhases, lifecycleHolds } from './environment-ledger.mjs'
 import { publicReport } from './runner-contract.mjs'
 
 const nested = (a,b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
@@ -62,7 +63,7 @@ export function mappedResources(mapped,sameTree=sameDirectoryTree) {
 // Without subpath translation across mounts lock the whole resource.
 export function resourceIndex(store, candidate) {
   const spaces = store.many('SELECT id,ssh,container,containerId,root,resource,runner,runnerId,agentVersion,mode FROM spaces')
-  const busy = store.many(`SELECT j.id,j.space,j.status,j.plan,d.container_id AS actual
+  const busy = store.many(`SELECT j.id,j.space,j.status,j.plan,j.environment,d.container_id AS actual
     FROM jobs j LEFT JOIN job_dispatch d ON d.job=j.id
     WHERE j.status IN ('running','unverified') ORDER BY j.id`)
   const original = new Map()
@@ -94,9 +95,51 @@ export function resourceIndex(store, candidate) {
   for (const s of spaces) entries.set(s.id, describe(s))
   const reservations = new Map()
   for (const [id,place] of original) reservations.set(id, describe(place))
-  // Retain the original reservation even if the registration has changed.
-  const occupied = (space, job) => conflict(space, entries.get(job.space)) ||
-    (reservations.has(job.id) && conflict(space,reservations.get(job.id)))
+  // Keep the source reservation against direct access. Only two proven,
+  // separate copies can skip that comparison. Explicit resource mappings
+  // and the actual physical paths still participate in the check.
+  const copies=new Map()
+  function forItem(item) {
+    const source=entries.get(item.space)
+    if (!item.environment) return source
+    if (!copies.has(item.environment)) {
+      try {
+        const e=environmentRow(store,item.environment)
+        if (e.space===source.id && e.physical && e.cleanup==='none') {
+          const place=describe({...source,...copyLocation(e),agentVersion:e.plan.version})
+          copies.set(item.environment,{...place,source,environment:e.id,physical:e.physical,instance:e.instance,phase:e.phase})
+        }
+      } catch { /* retain the entire source when a receipt cannot be verified */ }
+    }
+    return copies.get(item.environment) || source
+  }
+  const occupied = (space, job) => {
+    const held=forItem(job)
+    if (space.environment && held.environment) {
+      if (space.environment===held.environment || (space.instance===held.instance && space.physical===held.physical))
+        return {code:'directory'}
+      for (const name of space.source.resources) if (held.source.resources.has(name)) return {code:'resource',resource:name}
+      return conflict(space,held) || (reservations.has(job.id) && conflict(space,reservations.get(job.id)))
+    }
+    return conflict(space.source || space,held.source || held) || conflict(space,held) ||
+      (reservations.has(job.id) && conflict(space,reservations.get(job.id)))
+  }
+  const heldJobs=new Set(busy.map(j=>j.environment))
+  const holds=lifecycleHolds(store).filter(e=>!heldJobs.has(e.id))
+  function copyWait(entry) {
+    if (entry.environment && !usablePhases.includes(entry.phase) && !heldJobs.has(entry.environment))
+      return {code:'environment',environment:entry.environment,text:entry.phase==='collecting'?
+        '正在收集上一轮成果':'执行环境暂不可用，请核实原副本'}
+    for (const hold of holds) {
+      const source=entries.get(hold.space)
+      if (!source) continue
+      const current=entry.source || entry
+      const shared=current.resources.intersection(source.resources).size>0
+      if (!shared && ((entry.environment && hold.physical) || !conflict(current,source))) continue
+      return {code:'environment',environment:hold.id,text:'环境 '+hold.id.slice(0,8)+
+        (['unknown','cleanup_failed'].includes(hold.phase)?' 待核实':' 正在管理资源')+'，暂时占用'+(shared?'共享资源':'原目录')}
+    }
+  }
   // Until the first handshake only prepare one admission on this node.
   // The service enforces its limit independently across controllers.
   const limits = new Map(), waits = new Map(), running = new Map()
@@ -112,7 +155,19 @@ export function resourceIndex(store, candidate) {
     }
     for (const job of busy) {
       const id = (reservations.get(job.id) ?? entries.get(job.space))?.runnerId
-      if (id && job.status==='running') running.set(id,(running.get(id) || 0)+1)
+      if (!id || job.status!=='running') continue
+      running.set(id,(running.get(id) || 0)+1)
+      // An independent copy may be the only permitted target on this
+      // node. Its live handshake can prove capacity, never a binding for
+      // another copy or for the source. The Runner checks its own quota.
+      if (!job.environment) continue
+      try {
+        const place=forItem(job)
+        if (place?.environment && place.runnerId===id) {
+          const row=store.one("SELECT report FROM runner_runs WHERE job=? AND link='online'",job.id)
+          if (row?.report) limits.set(id,publicReport(row.report,place).limit)
+        }
+      } catch { /* do not trust incomplete observations */ }
     }
   }
   function runnerWait(space) {
@@ -120,7 +175,7 @@ export function resourceIndex(store, candidate) {
     if (id && (waits.has(space.id) || (running.get(id) || 0)>=(limits.get(id) ?? 1)))
       return {code:'runner_capacity',text:'等待 Runner '+space.runner+' 的并发名额或工作目录'}
   }
-  return { entries, describe, busy, occupied, reservations, runnerWait }
+  return { entries, describe, busy, occupied, reservations, runnerWait, forItem, copyWait }
 }
 
 function conflict(a, b) {
@@ -134,17 +189,31 @@ export function overlaps(a, b) {
 }
 
 export function blockingJob(store, space, { unverifiedOnly = false, except } = {}) {
-  const { busy, describe, occupied } = resourceIndex(store, space)
-  const next = describe(space)
+  const { busy, describe, occupied, forItem } = resourceIndex(store, space)
+  const next = space.environment ? forItem({space:space.id,environment:space.environment}) : describe(space)
   return busy.find(job => job.id !== except && (!unverifiedOnly || job.status === 'unverified') &&
-    (job.space === space.id || occupied(next, job)))
+    ((job.space === space.id && (!space.environment || !job.environment)) || occupied(next, job)))
+}
+
+// This check and the transition to requested/cleaning share a writer
+// transaction. Direct jobs cannot slip between the check and reservation.
+export function requireFreeSource(db,plan) {
+  if (plan.simulated) return
+  if (db.policy) return db.requireFreeSource(plan)
+  const {entries,busy,occupied}=resourceIndex(db)
+  const source=entries.get(plan.space)
+  check(source && !busy.some(job=>!job.environment && occupied(source,job)),
+    '原目录或共享资源有正在执行或待核实的任务，请先等待停止依据')
 }
 
 // Queue order is established inside the claim transaction.
 export function nextAvailable(store) {
-  const { entries, busy, occupied, runnerWait } = resourceIndex(store)
-  const queued = store.many("SELECT id,space FROM jobs WHERE status='queued' ORDER BY updated,id")
-  return queued.find(job => !runnerWait(entries.get(job.space)) && !busy.some(b => occupied(entries.get(job.space), b)))
+  const { busy, occupied, runnerWait, forItem, copyWait } = resourceIndex(store)
+  const queued = store.many("SELECT id,space,environment FROM jobs WHERE status='queued' ORDER BY updated,id")
+  return queued.find(job => {
+    const place=forItem(job)
+    return !copyWait(place) && !runnerWait(place) && !busy.some(b=>occupied(place,b))
+  })
 }
 
 // A directory may be blocked by several sibling jobs. Report every real
@@ -154,14 +223,17 @@ export function waitingReasons(item, load, index) {
   if (!load.online) reasons.push({ code:'offline', text:'后台离线，等待重新启动' })
   if (load.blocked) reasons.push({ code:'config', text:'配置异常，已停止分发' })
   if (load.paused) reasons.push({ code:'paused', text:'分发已暂停' })
-  const runner = item.kind==='job' && index.runnerWait(index.entries.get(item.space))
+  const place=item.kind==='job' && index.forItem(item)
+  const copy=place && index.copyWait(place)
+  if (copy) reasons.push(copy)
+  const runner = place && index.runnerWait(place)
   if (runner) reasons.push(runner)
   for (const active of [...load.running, ...load.unverified]) {
     if (active.kind !== item.kind) continue
     if (item.kind === 'plan') {
       reasons.push({ code:'planner', text:'等待分工 #' + active.id + ' 结束', plan:active.id })
     } else {
-      const match = index.occupied(index.entries.get(item.space), active)
+      const match = index.occupied(place, active)
       if (!match) continue
       const where = match.resource ? '共享资源 ' + match.resource : active.space === item.space ? '同一目录' : '重叠目录'
       const pending = active.status === 'unverified'

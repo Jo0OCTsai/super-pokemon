@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { check, line, now, redact, configAt } from './common.mjs'
+import { environmentRow, executionSpace, operation } from './environment-ledger.mjs'
 import { destination, uuid } from './targets.mjs'
 import { cancel, reserveRunner } from './jobs.mjs'
 import { enqueueRecord } from './records.mjs'
 import { executionEvents } from './activity.mjs'
 import { allowDecision } from './session-permissions.mjs'
 import { sessionText } from './session-interaction.mjs'
-import { sessionScope, hashOf, sessionEligibility } from './session-spec.mjs'
+import { templates, agentSource } from './environment-policy.mjs'
+import { sessionScope, hashOf, sessionEligibility, compatibleVersion } from './session-spec.mjs'
 import { daemonOnline } from './monitor.mjs'
 import { lastBinding, runnerCheck } from './runner-checks.mjs'
 import { sessionRow, checkScope, activeScope, turnPlan } from './session-ledger.mjs'
@@ -64,7 +66,7 @@ function publicSession(store,s,context) {
   const caps=s.capabilities && JSON.parse(s.capabilities)
   const connected=job?.status==='running' && job.stage==='running' && !job.stop && !s.offline && !reason
   const canSend=s.lifecycle==='open' && !reason && !['disconnected','interrupting'].includes(status)
-  return {id:s.id,space:s.space,title:s.title,agent:s.agent,mode:s.mode,target,
+  return {id:s.id,space:s.space,environment:s.environment,title:s.title,agent:s.agent,mode:s.mode,target,
     lifecycle:s.lifecycle,status,queued,jobId:job?.id,runId:job?.runId,turnId:job?.turnId,requestId:waiting?.id,
     createdAt:s.created,updatedAt:s.updated,version:s.version,bound:!!s.native_id,
     simulated:!!s.simulated,offline:!!s.offline,error:s.error,reason,capabilities:caps,
@@ -84,15 +86,30 @@ export function sessionList(store,filter={}) {
 export function sessionOptions(store,spaceId) {
   const space=store.requireSpace(spaceId)
   const probe=space.runner && runnerCheck(store,spaceId)?.interaction
+  let images=[]
+  if (space.transport==='local' && !space.container && !store.demo) {
+    // A malformed optional template must not disable existing direct sessions.
+    try { images=templates(store.config.environmentTemplates) } catch {}
+  }
   return store.agents.map(agent=>{
+    if (space.runner && Object.hasOwn(space.environmentAgents ?? {},agent)) {
+      const source=agentSource(space,agent)
+      const options=sessionEligibility(store.config,source,agent,!!store.demo)
+      return {agent,...options,available:false,copyAvailable:options.available,
+        reason:options.reason || '此版本仅授权用于独立环境'}
+    }
     const eligibility=sessionEligibility(store.config,space,agent,!!store.demo)
+    if (!eligibility.available && !Object.hasOwn(store.config.agents,agent) &&
+      images.some(t=>compatibleVersion({bin:agent},t.agents[agent])) &&
+      sessionEligibility(store.config,{...space,container:'managed',environmentMode:'docker'},agent,!!store.demo).available)
+      return {agent,...eligibility,containerAvailable:true}
     if (!eligibility.available || !probe) return {agent,...eligibility}
     if (['sessions','command','version','policy'].includes(probe.status))
       return {agent,available:false,reason:probe.detail,probe}
     return {agent,...eligibility,probe}
   })
 }
-const requestQuery=`SELECT a.*,t.session,t.job,j.status AS job_status,j.stop,s.agent,s.space,s.mode,s.title,s.target,
+const requestQuery=`SELECT a.*,t.session,t.job,s.environment,j.status AS job_status,j.stop,s.agent,s.space,s.mode,s.title,s.target,
   s.lifecycle,s.offline,s.simulated,s.scope,s.binding,t.stage,r.confirmed FROM session_requests a JOIN session_turns t ON a.turn=t.id
   JOIN managed_sessions s ON s.id=t.session JOIN jobs j ON j.id=t.job LEFT JOIN runner_runs r ON j.id=r.job`
 function requestView(store,row) {
@@ -103,7 +120,7 @@ function requestView(store,row) {
   const valid=!!(!issue && status==='pending' && row.job_status==='running' && !row.stop && !row.offline &&
     row.lifecycle==='open' && row.stage==='running' && liveConnection(store,target,row.confirmed))
   return {id,turnId:turn,jobId:job,runId:run_id,sessionId:session,nativeRequestId:native_request,
-    agent,workspace:space,mode,title,target,requestType:kind,simulated:!!row.simulated,issue:issue || '',
+    agent,workspace:space,environment:row.environment,mode,title,target,requestType:kind,simulated:!!row.simulated,issue:issue || '',
     ...JSON.parse(row.detail),createdAt:created,expiresAt:expires,status,valid,decision,decidedAt:decided,deliveryStatus:delivery}
 }
 export function requestList(store,{history=false,turn}={}) {
@@ -167,26 +184,34 @@ function clientId(key) {
   check(typeof key==='string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(key) && key===redact(key),'无效的发送标识')
   return key
 }
-export function newSession(store,{space:spaceId,agent,title,text,clientKey}) {
+export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null}) {
   trusted()
   return store.tx(()=>{
     if (text) text=sessionText(text)
     const key=clientKey==null ? null : clientId(clientKey)
-    const signature=key && hashOf([spaceId,agent || null,title || null,text || null])
+    const signature=key && hashOf([spaceId,agent || null,title || null,text || null,...(environment?[environment]:[])])
     const previous=key && store.one('SELECT * FROM managed_sessions WHERE creation_key=?',key)
     if (previous) {
       check(previous.creation_hash===signature,'创建标识已用于另一会话')
       return {...publicSession(store,previous),duplicate:true}
     }
     if (!store.demo) store.config=configAt(store.home)
-    const space=store.requireSpace(spaceId)
+    const space=executionSpace(store,spaceId,environment,agent)
+    if (environment) check(!store.one("SELECT 1 FROM jobs WHERE environment=? AND status IN ('queued','running','unverified')",environment) &&
+      !store.one('SELECT 1 FROM managed_sessions WHERE environment=?',environment),'该副本仍有任务或绑定的会话，请检查原环境')
+    if (environment) {
+      const {plan}=environmentRow(store,environment)
+      check(plan.grants?.sessions!==false && (!plan.template ||
+        !Object.hasOwn(store.config.agents,space.agent) && compatibleVersion({bin:space.agent},plan.template.agents[space.agent])),
+      '该环境未获准使用此交互会话或 Agent 版本不兼容')
+    }
     const chosen=agent || space.agent
     const scope=sessionScope(store.config,space,chosen,!!store.demo)
     const id=randomUUID()
     const time=now()
     const name=titleOf(title || (text?line(text,42):space.label+' · 新会话'))
-    store.run(`INSERT INTO managed_sessions(id,space,agent,title,scope,target,mode,lifecycle,created,updated,simulated,creation_key,creation_hash)
-      VALUES(?,?,?,?,?,?,?,'open',?,?,?,?,?)`,id,spaceId,chosen,name,scope,JSON.stringify(destination(space)),space.mode,time,time,Number(!!store.demo),key,signature)
+    store.run(`INSERT INTO managed_sessions(id,space,agent,title,scope,target,mode,lifecycle,created,updated,simulated,creation_key,creation_hash,environment)
+      VALUES(?,?,?,?,?,?,?,'open',?,?,?,?,?,?)`,id,spaceId,chosen,name,scope,JSON.stringify(destination(space)),space.mode,time,time,Number(!!store.demo),key,signature,environment)
     if (space.runner) {
       const binding=lastBinding(store,space)
       if (binding) store.run('UPDATE managed_sessions SET binding=? WHERE id=?',binding,id)
@@ -234,9 +259,9 @@ export function sendMessage(store,{id,text,clientKey=randomUUID(),mode='auto',ex
     const time=now()
     const pos=store.one('SELECT coalesce(max(position),0)+1 AS pos FROM session_turns WHERE session=?',id).pos
     // Keep conversation text out of the general jobs, plugin and vault paths.
-    const jobId=store.run(`INSERT INTO jobs(space,agent,prompt,origin,status,reason,created,updated)
-      VALUES(?,?,?,'session.turn','queued','用户在交互会话中发送',?,?)`,
-      s.space,s.agent,'交互会话 · 第 '+pos+' 轮',time,time).lastInsertRowid
+    const jobId=store.run(`INSERT INTO jobs(space,agent,prompt,origin,status,reason,created,updated,environment)
+      VALUES(?,?,?,'session.turn','queued','用户在交互会话中发送',?,?,?)`,
+      s.space,s.agent,'交互会话 · 第 '+pos+' 轮',time,time,s.environment).lastInsertRowid
     const t={id:randomUUID(),job:jobId}
     store.run('INSERT INTO session_turns(id,session,position,job,created) VALUES(?,?,?,?,?)',t.id,id,pos,jobId,time)
     message(store,t,'prompt',body,'prompt')
@@ -289,6 +314,7 @@ export function changeSession(store,{id,action,title,expectedRun,expectedTurn}) 
       store.run('UPDATE managed_sessions SET lifecycle=?,updated=? WHERE id=?',action==='close'?'closed':'archived',now(),id)
     } else if (action==='clear') {
       check(!job && s.lifecycle==='archived','仅可清理已归档的本地会话记录')
+      if (s.environment) operation(store,s.environment,'session_clear',s.id,'done','已归档并清理本机会话记录')
       store.run('DELETE FROM managed_sessions WHERE id=?',id)
       return {id,cleared:true}
     } else if (['disconnect','reconnect'].includes(action)) {

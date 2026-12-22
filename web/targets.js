@@ -25,7 +25,10 @@ function locationFields(s,edit) {
       <div class="cols">${field('Runner 节点名','runner',s.runner,'例如 build-01',s.runner?fixed:'')}
         ${field('固定 Agent 版本','agentVersion',s.agentVersion,'例如 0.179.0')}</div>
       ${field('Runner 实例 UUID','runnerId',s.runnerId,'来自节点的 spm-runner init 或 status',s.runnerId?fixed:'')}
-      ${hint('需预先部署受限服务。仅使用下方选定的 Agent，保存后可检查连接。实例绑定后不能切换或退回直连。')}</div>
+      ${hint('直接运行仅使用下方默认 Agent，保存后可检查连接。实例绑定后不能切换或退回直连。')}
+      <details id="runnerCopies" ${s.environmentAgents?'open':''}><summary>独立环境的其他 Agent（可选）</summary>
+        ${area('每行一个 Agent 和精确版本','envAgents',Object.entries(s.environmentAgents || {}).map(([a,v])=>a+'@'+v).join('\n'),'pi@0.87.0',2200)}
+        ${hint('仅可在独立副本中使用。须与节点策略一致，原工作区的直接执行权限保持不变。')}</details></div>
     <div class="col" id="identity">
       ${field('固定容器 ID（可选）','containerId',s.containerId,'64 位完整 ID，留空时首次派发前按名称绑定',s.containerId?fixed:'')}
       ${hint('使用执行节点上的本地 Docker 引擎。绑定后，同名容器被替换会停止分发。')}</div>
@@ -44,7 +47,7 @@ function locationFields(s,edit) {
 // container identity. Carry the SSH node over only for a new SSH draft.
 function locationDraft() {
   const fields=['root','container','containerId','resource','spaceId','label','summary','keywords','agent','mode','outputMode','policy','refs',
-    'runner','runnerId','agentVersion']
+    'runner','runnerId','agentVersion','envAgents']
   return {values:Object.fromEntries(fields.map(k=>[k,val(k)])),personal:checked('personal'),ssh:val('ssh')}
 }
 function updateLocation() {
@@ -71,6 +74,7 @@ function updateLocation() {
   $('#container').parentElement.hidden=!docker
   $('#identity').hidden=!docker
   $('#runnerFields').hidden=!runner
+  $('#runnerCopies').hidden=!runner || docker
   $('#containerId').parentElement.firstChild.textContent=runner?'固定容器 ID（必填）':'固定容器 ID（可选）'
   $('#containerId').placeholder=runner?'请在目标节点核对 64 位完整 ID':'64 位完整 ID，留空时首次派发前按名称绑定'
   $('#localScan').hidden=!local || !!id

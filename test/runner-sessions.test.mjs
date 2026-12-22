@@ -173,14 +173,14 @@ test('会话 v2 · 旧节点只能在停服且无未决执行时升级，身份�
   const first=await until(async()=>{const {frame}=await f.rpc(f.space,query);return frame.proof && frame})
   try { assert.throws(()=>upgradeRunner(f.home),/先停止/) } finally { await service.close() }
   const db=new RunnerStore(f.home)
-  db.db.exec('DROP INDEX session_order;'+['session_id','turn_position','session_binding','native_id','snapshot','inbox']
+  db.db.exec('DROP TABLE artifacts;DROP TABLE environment_operations;DROP TABLE environments;DROP TABLE registry.environments;DROP TABLE environment_withdrawals;DROP TABLE registry.environment_withdrawals;DROP INDEX session_order;'+['session_id','turn_position','session_binding','native_id','snapshot','inbox']
     .map(name=>'ALTER TABLE runs DROP COLUMN '+name+';').join('')+'PRAGMA user_version=1; PRAGMA registry.user_version=1;')
   db.close()
   assert.throws(()=>new RunnerStore(f.home),/upgrade/)
   const report=upgradeRunner(f.home)
   assert.equal(report.from,1)
   assert.equal(report.instance,f.space.runnerId)
-  assert.equal(upgradeRunner(f.home).from,2)
+  assert.equal(upgradeRunner(f.home).from,3)
   const upgraded=new RunnerStore(f.home)
   try {
     const {op,...args}=query

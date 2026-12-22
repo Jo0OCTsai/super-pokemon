@@ -5,6 +5,7 @@ import { count, publicReport, requireRunner, RunnerError, time } from './runner-
 // Only validated observations may pin a later dispatch. The optional v2
 // capability result is informational and never grants an invocation.
 export function lastBinding(store,space) {
+  if (space.environment) return
   const cached = store.one('SELECT instance,report FROM runner_checks WHERE space=?',space.id)
   if (!cached?.report) return
   try {
@@ -14,6 +15,7 @@ export function lastBinding(store,space) {
 }
 
 export function recordCheck(store,space,report,error) {
+  if (space.environment && !error) return
   const stamp = now()
   store.run(`INSERT INTO runner_checks(space,instance,checked,status,detail,report,retry,confirmed) VALUES(?,?,?,?,?,?,?,?)
     ON CONFLICT(space) DO UPDATE SET instance=excluded.instance,checked=excluded.checked,status=excluded.status,
@@ -23,6 +25,7 @@ export function recordCheck(store,space,report,error) {
     error?.code==='capacity'?stamp+5000:null,report?stamp:null)
 }
 export function rememberInteraction(store,space,report,status) {
+  if (space.environment) return
   const interaction={status,checked:now(),binding:report.binding}
   store.run('UPDATE runner_checks SET interaction=? WHERE space=?',JSON.stringify(interaction),space.id)
 }

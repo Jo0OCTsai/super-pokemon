@@ -1,0 +1,39 @@
+{
+  "environmentTemplates": [
+    {
+      "id": "offline",
+      "name": "Alpine · 离线检查",
+      "description": "用镜像中的 BusyBox 检查说明文件并输出计数",
+      "image": "alpine:latest",
+      "imageId": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "uid": 1000,
+      "gid": 1000,
+      "agents": {
+        "audit": "1.37.0"
+      },
+      "cpus": 0.5,
+      "memoryMiB": 128,
+      "pids": 48,
+      "network": "none",
+      "bindAccess": "owner",
+      "workdir": "/workspace",
+      "credentials": [],
+      "reports": [
+        "tests.json"
+      ],
+      "days": 7,
+      "autoCleanup": false
+    }
+  ],
+  "agents": {
+    "audit": {
+      "bin": "busybox",
+      "versionFlag": "--help",
+      "args": [
+        "sh",
+        "-c",
+        "test \"$HOME\" = /home/agent && test \"$PWD\" = /workspace || exit 2; cat >/dev/null; if test -s README.md; then echo '{\"passed\":1,\"failed\":0}' > tests.json; echo 'README present'; else echo '{\"passed\":0,\"failed\":1}' > tests.json; exit 1; fi"
+      ]
+    }
+  }
+}

@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import { runnerEnvironmentSchema } from './environment-schema.mjs'
+import { validateNodePolicy } from './runner-environment-policy.mjs'
+import { environmentRow, operation, updateEnvironment, lifecycleHolds } from './environment-ledger.mjs'
 import { agentIds, privateDir, check, now, validBin } from './common.mjs'
 import { agentActivity } from './agent-events.mjs'
 import { acquire } from './store.mjs'
@@ -70,7 +73,7 @@ export function readPolicy(home) {
   // An explicit null must not silently turn a container rule into a host
   // grant or remove its shared resource through the UI's default values.
   const keys = (item,allowed)=>record(item) && Object.keys(item).every(k=>allowed.includes(k) && item[k]!==null)
-  requireRunner(keys(policy,['node','instance','limit','targets','agents']) && runnerName(policy.node) &&
+  requireRunner(keys(policy,['node','instance','limit','targets','agents','environments']) && runnerName(policy.node) &&
     uuid(policy.instance) && Number.isInteger(policy.limit) && policy.limit>=1 && policy.limit<=limits.parallel &&
     Array.isArray(policy.targets) && policy.targets.length<=256,'policy')
   const {agents={}} = policy
@@ -83,7 +86,7 @@ export function readPolicy(home) {
   }
   const grants = new Set()
   for (const r of policy.targets) {
-    requireRunner(keys(r,['root','container','containerId','agent','version','mode','output','resource','uid','sessions']) &&
+    requireRunner(keys(r,['root','container','containerId','agent','version','mode','output','resource','uid','sessions','copies','templates','transfer','cleanup','discard','direct']) &&
       (r.sessions===undefined || typeof r.sessions==='boolean') &&
       (!r.sessions || (builtinSessions.includes(r.agent) && r.output==='auto' && !Object.hasOwn(agents,r.agent))) &&
       (agentIds.includes(r.agent) || Object.hasOwn(agents,r.agent)) && cliVersion(r.version) &&
@@ -94,6 +97,7 @@ export function readPolicy(home) {
     requireRunner(r.root===root && !grants.has(grant),'policy')
     grants.add(grant)
   }
+  validateNodePolicy(home,policy)
   return policy
 }
 
@@ -124,7 +128,7 @@ export function initRunner(directory,node) {
   const policy = {node,instance:randomUUID(),limit:1,targets:[]}
   const db = open(home,true)
   try {
-    db.exec('BEGIN IMMEDIATE;'+schema+sessionUpgrade)
+    db.exec('BEGIN IMMEDIATE;'+schema+sessionUpgrade+runnerEnvironmentSchema)
     for (const name of ['meta','registry.meta']) db.prepare('INSERT INTO '+name+' VALUES(?,?)').run(node,policy.instance)
     db.exec('COMMIT')
     writeFileSync(path,JSON.stringify(policy,null,2)+'\n',{flag:'wx',mode:0o600})
@@ -132,8 +136,8 @@ export function initRunner(directory,node) {
   } finally { db.close() }
 }
 
-// A v1 listener must be stopped before installing the extension. A detached
-// v1 supervisor could still be writing checkpoints, so require a drained node.
+// A listener must be stopped before installing the extension. A detached
+// supervisor could still be writing checkpoints, so require a drained node.
 export function upgradeRunner(directory) {
   const home=runnerDirectory(directory)
   const release=check(acquire({home}),'请先停止原 Runner 服务再升级')
@@ -143,12 +147,12 @@ export function upgradeRunner(directory) {
     const policy=readPolicy(home)
     db.exec('BEGIN IMMEDIATE')
     const version=db.prepare('PRAGMA user_version').get().user_version
-    requireRunner([1,2].includes(version) && version===db.prepare('PRAGMA registry.user_version').get().user_version,'identity')
+    requireRunner([1,2,3].includes(version) && version===db.prepare('PRAGMA registry.user_version').get().user_version,'identity')
     for (const name of ['meta','registry.meta']) {
       const rows=db.prepare('SELECT * FROM '+name+' LIMIT 2').all()
       requireRunner(rows.length===1 && rows[0].instance===policy.instance && rows[0].node===policy.node,'identity')
     }
-    if (version===1) {
+    if (version<3) {
       check(!db.prepare('SELECT 1 FROM runs WHERE finished IS NULL').get() &&
         !db.prepare('SELECT 1 FROM registry.claims WHERE closed=0').get(),'仍有执行未核实停止，请用原版本处理后再升级')
       requireRunner(db.prepare('SELECT count(*) n FROM runs').get().n===
@@ -163,20 +167,26 @@ export function upgradeRunner(directory) {
         try {
           const request=JSON.parse(row.request)
           const report=validateReport(JSON.parse(row.report),request.target)
-          requireRunner(!request.session && request.runId===row.id && fingerprint(policy,request)===row.fingerprint &&
+          requireRunner(!request.target.environment && (version===1 ? !request.session :
+            (request.session?.sessionId ?? null)===row.session_id && (request.session?.position ?? null)===row.turn_position) &&
+            request.runId===row.id && fingerprint(policy,request)===row.fingerprint &&
             digest(report)===claim.binding)
         } catch { throw new RunnerError('inconsistent') }
       }
-      db.exec(sessionUpgrade)
+      if (version===1) db.exec(sessionUpgrade)
+      db.exec(runnerEnvironmentSchema)
     }
     db.exec('COMMIT')
-    return {node:policy.node,instance:policy.instance,from:version,version:2}
+    return {node:policy.node,instance:policy.instance,from:version,version:3}
   } finally { db?.close(); release() }
 }
 
 const nested = (a,b) => a===b || a.startsWith(b+'/') || b.startsWith(a+'/')
 const sameTree = (a,b) => (a.containerId || '')===(b.containerId || '') && nested(a.root,b.root)
 export function conflicts(a,b) {
+  if (a.copy && b.copy && a.copy.physical===b.copy.physical) return true
+  if (a.copy && !b.copy && sameTree(a.copy,b.target)) return true
+  if (b.copy && !a.copy && sameTree(a.target,b.copy)) return true
   return sameTree(a.target,b.target) || a.resources.intersection(b.resources).size>0
 }
 export function phaseOf(row) {
@@ -218,8 +228,8 @@ export class RunnerStore {
     for (const schema of ['main','registry']) {
       const rows = this.all('SELECT node,instance FROM '+schema+'.meta LIMIT 2')
       const version=this.one('PRAGMA '+schema+'.user_version').user_version
-      check(version!==1,'请用 spm-runner upgrade 离线升级原节点')
-      requireRunner(version===2 && rows.length===1 &&
+      check(version!==1 && version!==2,'请用 spm-runner upgrade 离线升级原节点')
+      requireRunner(version===3 && rows.length===1 &&
         rows[0].node===this.policy.node && rows[0].instance===this.policy.instance,'identity')
     }
   }
@@ -240,6 +250,19 @@ export class RunnerStore {
     }
   }
   used() { return this.one('SELECT count(*) n FROM runs WHERE finished IS NULL').n }
+  requireFreeSource(plan) {
+    const source={root:plan.source.root,containerId:''}
+    const resources=this.resources(source,[plan.resource])
+    for (const {id,fingerprint} of this.all('SELECT id,fingerprint FROM runs WHERE finished IS NULL')) {
+      const row=this.lookup(id,fingerprint)
+      const target=JSON.parse(row.request).target
+      if (target.environment) continue
+      const saved=JSON.parse(row.resources)
+      const {names,mounts}=Array.isArray(saved)?{names:saved,mounts:[]}:saved
+      for (const prior of [target,...mounts])
+        requireRunner(!conflicts({target:source,resources},{target:prior,resources:this.resources(prior,names)}),'capacity')
+    }
+  }
   available(target,resource) {
     const total = this.one('SELECT count(*) n FROM registry.claims').n
     requireRunner(total<limits.runs,'storage')
@@ -249,7 +272,21 @@ export class RunnerStore {
     requireRunner(total===this.one('SELECT count(*) n FROM runs').n &&
       used===this.one('SELECT count(*) n FROM registry.claims WHERE closed=0').n,'inconsistent')
     requireRunner(used<this.policy.limit,'capacity')
-    const candidate = {target,resources:this.resources(target,[resource])}
+    const origin=t=>{
+      if (!t.environment) return
+      const e=environmentRow(this,t.environment)
+      requireRunner(t.intent===e.intent && !!e.physical,'inconsistent')
+      return {root:e.plan.source.root,containerId:'',physical:e.physical}
+    }
+    const copy=origin(target)
+    const candidate = {target,copy,resources:this.resources(copy || target,[resource])}
+    for (const hold of lifecycleHolds(this)) {
+      if (hold.id===target.environment) continue
+      const e=environmentRow(this,hold.id)
+      const source={root:e.plan.source.root,containerId:''}
+      requireRunner(!candidate.resources.intersection(this.resources(source,[e.plan.resource])).size &&
+        ((copy && e.physical) || !sameTree(copy || target,source)),'capacity')
+    }
     for (const {id,fingerprint} of this.all('SELECT id,fingerprint FROM runs WHERE finished IS NULL')) {
       const row = this.lookup(id,fingerprint)
       const actual = JSON.parse(row.request).target
@@ -259,7 +296,7 @@ export class RunnerStore {
       const {names,mounts} = Array.isArray(saved) ? {names:saved,mounts:[]} : saved
       for (const prior of [actual,...mounts]) {
         const resources = this.resources(prior,names)
-        requireRunner(!conflicts(candidate,{target:prior,resources}),'capacity')
+        requireRunner(!conflicts(candidate,{target:prior,copy:prior===actual?origin(actual):undefined,resources}),'capacity')
       }
     }
     return candidate
@@ -298,6 +335,16 @@ export class RunnerStore {
       const mounts = this.policy.targets.filter(t=>resources.has(t.resource))
         .map(({root,containerId=''})=>({root,containerId}))
       if (request.session) checkPrevious(this,request,report,sessionBinding)
+      const target=request.target
+      if (target.environment) {
+        const e=environmentRow(this,target.environment)
+        const sessionId=request.session?.sessionId
+        requireRunner(e.phase==='checking_agent' && !e.current_run && e.cleanup==='none' && e.intent===target.intent &&
+          (!e.resources.sessionId || sessionId===e.resources.sessionId),'capacity')
+        updateEnvironment(this,e.id,{phase:'running',current_run:id,used:now(),
+          ...(sessionId?{resources:{...e.resources,sessionId}}:{})})
+        operation(this,e.id,'execute',id)
+      }
       const stamp = now()
       this.run('INSERT INTO registry.claims(id,fingerprint,ticket,binding) VALUES(?,?,?,?)',id,fp,ticket,digest(report))
       this.run(`INSERT INTO runs(id,fingerprint,ticket,request,report,resources,phase,registered,heartbeat,cancel)
@@ -376,12 +423,22 @@ export class RunnerStore {
       this.checkpoint(id)
     }
   }
+  finishEnvironment(row,stopped) {
+    const {target}=JSON.parse(row.request)
+    if (!target.environment) return
+    const e=environmentRow(this,target.environment)
+    requireRunner(e.current_run===row.id && e.intent===target.intent,'inconsistent')
+    operation(this,e.id,'execute',row.id,stopped?'done':'unknown')
+    if (stopped) operation(this,e.id,'collect',row.id)
+    updateEnvironment(this,e.id,{phase:stopped?'collecting':'unknown',used:now()})
+  }
   verify(id) {
     return this.tx(()=>{
       const row = this.one('SELECT * FROM runs WHERE id=?',id)
       requireRunner(row && ['unknown','stale'].includes(phaseOf(row)),'conflict')
       this.lookup(id,row.fingerprint,row.ticket)
       this.run("UPDATE runs SET phase='verified',finished=? WHERE id=?",now(),id)
+      this.finishEnvironment(row,true)
       this.checkpoint(id)
       this.prune()
     })

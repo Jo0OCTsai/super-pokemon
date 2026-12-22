@@ -102,7 +102,7 @@ export function verifyRun(store,jobId,status,timestamp) {
 // Enforce the count bound even if jobs finish faster than the periodic TTL
 // sweep. Each transition adds at most one eligible attempt.
 function trimClosed(store) {
-  store.run("DELETE FROM execution_runs WHERE id=(SELECT id FROM execution_runs WHERE finished IS NOT NULL AND status<>'unverified' ORDER BY finished DESC,id DESC LIMIT 1 OFFSET ?)",activityLimits.closed)
+  store.run("DELETE FROM execution_runs WHERE id=(SELECT id FROM execution_runs WHERE finished IS NOT NULL AND status<>'unverified' AND NOT EXISTS (SELECT 1 FROM environments WHERE current_run=execution_runs.run_id) ORDER BY finished DESC,id DESC LIMIT 1 OFFSET ?)",activityLimits.closed)
 }
 
 // Never wait on another writer on a stdout callback or a progress timer.
@@ -163,7 +163,7 @@ export function activityBuffer(store,runId) {
 export function pruneActivities(store,time = now()) {
   const cutoff = time-activityLimits.days*86400000
   // Keep open/unverified attempts independently of age. Bound work per tick.
-  const victims = store.many("SELECT id FROM execution_runs WHERE finished IS NOT NULL AND status<>'unverified' AND finished<? ORDER BY finished,id LIMIT 8",cutoff)
+  const victims = store.many("SELECT id FROM execution_runs WHERE finished IS NOT NULL AND status<>'unverified' AND NOT EXISTS (SELECT 1 FROM environments WHERE current_run=execution_runs.run_id) AND finished<? ORDER BY finished,id LIMIT 8",cutoff)
   if (victims.length) tryWrite(store,()=>{
     for (const {id} of victims) store.run("DELETE FROM execution_runs WHERE id=? AND finished IS NOT NULL AND status<>'unverified'",id)
   })

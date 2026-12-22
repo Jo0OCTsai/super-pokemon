@@ -1,6 +1,6 @@
 import { existsSync, realpathSync, lstatSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs'
 import { basename, join, isAbsolute } from 'node:path'
-import { destination } from './targets.mjs'
+import { destination, cliVersion } from './targets.mjs'
 import { blockingJob } from './scheduler.mjs'
 import { bound, folder, check, line, clean, redact, contains, now, foldedPath, registeredRoot } from './common.mjs'
 
@@ -50,12 +50,54 @@ export function inspectLocal(path) {
     policy: refs.length || found.length ? 'hybrid' : 'vault', markers: found }
 }
 
+// A direct registration must never turn a managed mount, a profile or the
+// database directory into a second path around its lifecycle and policies.
+function separateSpace(store,place) {
+  if (store.demo) return
+  const roots=new Set()
+  if (place.kind==='local') {
+    roots.add(store.home)
+    roots.add(store.config.workingCopyRoot || store.home+'-work')
+  }
+  const rows=store.many(`SELECT e.id,e.plan,e.resources,s.ssh FROM environments e JOIN spaces s ON s.id=e.space`)
+  for (const row of rows) {
+    const plan=JSON.parse(row.plan)
+    if (place.ssh!==row.ssh && (!place.runnerId || place.runnerId!==plan.instance)) continue
+    if (place.container) {
+      const id=JSON.parse(row.resources).containerId
+      check(place.container!=='spm-'+row.id && (!id || (place.containerId!==id && !id.startsWith(place.container))),
+        '托管容器不能再次登记为直接执行目标')
+    } else roots.add(plan.storage.root)
+  }
+  const root=foldedPath(place.root)
+  for (const path of roots) check(typeof path==='string' && !contains(foldedPath(path),root) && !contains(root,foldedPath(path)),
+    '工作区不可与工作台数据目录或受管副本目录重叠')
+}
+
+// The direct target keeps its single verified Agent. Additional pins are
+// consulted only by the explicitly selected environment code path.
+function agentPins(store,place,primary,value={}) {
+  check(value && typeof value==='object','请为副本填写 Agent 与精确版本')
+  const pairs=Array.isArray(value)?value.map(s=>typeof s==='string'?s.split('@'):[]):Object.entries(value)
+  check(pairs.length<=24 && (!pairs.length || (place.runner && !place.container)),
+    '仅 Runner 来源宿主可指定至多 24 个独立环境 Agent')
+  const pins={}
+  for (const pair of pairs) {
+    const [name,v]=pair
+    check(pair.length===2 && store.agents.includes(name) && name!==primary && !(name in pins) &&
+      cliVersion(v) && redact(v)===v,'每行请填写一个不同于默认 Agent 的名称和精确版本，例如 pi@0.87.0')
+    pins[name]=v
+  }
+  return JSON.stringify(pins)
+}
+
 export function saveSpace(store, input, edit = false) {
   const id = bound('工作区 ID', input.id)
   const before = store.space(id)
   check(edit ? before : !before, edit ? '未找到工作区' : '工作区 ID 已存在')
   const place = destination(input, before)
   const { kind, ssh, container, containerId, resource, root:path, runner = '', runnerId = '', agentVersion = '' } = place
+  if (!before) separateSpace(store,kind==='local'?{...place,root:realpathSync.native(folder(path))}:place)
   const scan = kind === 'local' ? (before || input.policy === 'vault' ?
     { root:folder(path), label:line(basename(path),60), refs:[] } : inspectLocal(path)) : null
   const root = scan && !before ? realpathSync.native(scan.root) : scan?.root ?? path
@@ -73,6 +115,7 @@ export function saveSpace(store, input, edit = false) {
   check(['auto','text'].includes(output), '输出方式应为 auto 或 text')
   const agent = input.agent ?? before?.agent ?? 'codex'
   check(store.agents.includes(agent), '未知的 Agent')
+  const pins=agentPins(store,place,agent,input.environmentAgents ?? before?.environmentAgents)
   const personal = input.personal ?? before?.personal ?? false
   check(typeof personal === 'boolean', '个人上下文开关无效')
   const summary = clean(redact(input.summary ?? before?.summary ?? scan?.summary ?? ''), 800)
@@ -85,6 +128,7 @@ export function saveSpace(store, input, edit = false) {
 
   return store.tx(() => {
     if (!edit) {
+      separateSpace(store,{...place,root})
       const registered = store.one('SELECT id FROM spaces WHERE ssh=? AND container=? AND root=?',ssh,container,root)
       const alias = !registered && kind === 'local' && store.many("SELECT root FROM spaces WHERE ssh='' AND container=''")
         .some(s => foldedPath(s.root) === foldedPath(root) && registeredRoot(s.root) === root)
@@ -107,6 +151,7 @@ export function saveSpace(store, input, edit = false) {
       'summary=excluded.summary,refs=excluded.refs,keywords=excluded.keywords,touched=excluded.touched' : ''),
       id, label, root, ssh, container, containerId, resource, agent, policy, mode, Number(personal), summary,
       JSON.stringify(refs), keywords, now(), output, runner, runnerId, agentVersion)
+    store.run('UPDATE spaces SET environmentAgents=? WHERE id=?',pins,id)
     // Renaming a workspace or editing its notes must not silently forget
     // which physical directory and executable the user last checked.
     if (edit && (before.agent!==agent || before.agentVersion!==agentVersion || before.mode!==mode ||

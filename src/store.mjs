@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { environmentSchema } from './environment-schema.mjs'
 import { sessionSchema } from './session-schema.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -238,18 +240,18 @@ function initialize(store, path) {
   const { db } = store
   const version = () => store.one('PRAGMA user_version').user_version
   const initial = version()
-  check(initial >= 0 && initial <= 6, '数据由更高版本的超级精灵创建，请先升级插件')
+  check(initial >= 0 && initial <= 7, '数据由更高版本的超级精灵创建，请先升级插件')
   mode600(path)
   enableWal(store)
-  if (initial === 6) return db.exec(trackingSchema + dispatchGuard)
+  if (initial === 7) return db.exec(trackingSchema + dispatchGuard)
   let release
   // Rebuild the referenced table in one transaction, including the FK check.
   db.exec('PRAGMA foreign_keys=OFF')
   try {
     store.tx(() => {
       const current = version()
-      if (current === 6) return
-      check(current >= 0 && current < 6, '请先升级超级精灵')
+      if (current === 7) return
+      check(current >= 0 && current < 7, '请先升级超级精灵')
       release = check(acquire(store), '请先停止旧版超级精灵后台，再升级数据库')
       if (current < 2) db.exec(schema)
       db.exec(trackingSchema)
@@ -259,7 +261,12 @@ function initialize(store, path) {
       }
       if (current < 4) db.exec(activitySchema)
       if (current < 5) db.exec(runnerSchema)
-      db.exec(dispatchGuard + sessionSchema)
+      db.exec(dispatchGuard)
+      if (current < 6) db.exec(sessionSchema)
+      if (current < 7) {
+        db.exec(environmentSchema)
+        store.run('INSERT INTO environment_controller VALUES(1,?)',randomUUID())
+      }
       check(!store.one('PRAGMA foreign_key_check'), '数据库关联异常，升级已取消')
     })
   } finally {
@@ -310,6 +317,10 @@ export class Store {
     }
   }
   version() { return this.one('PRAGMA data_version').data_version + ':' + this.one('SELECT total_changes() AS n').n }
+  get environmentInstance() {
+    return check(this.one('SELECT instance FROM environment_controller WHERE singleton=1')?.instance,
+      '控制端环境身份丢失，请核对数据库备份')
+  }
   get(key, fallback = null) {
     const found = this.one('SELECT value FROM settings WHERE key=?', key)
     return found ? JSON.parse(found.value) : fallback
@@ -319,7 +330,10 @@ export class Store {
   }
   space(id) {
     const row = this.one('SELECT * FROM spaces WHERE id=?', id)
-    return row && { ...row, ...location(row), personal: Boolean(row.personal), refs: JSON.parse(row.refs) }
+    if (!row) return
+    const {environmentAgents,...fields}=row
+    const extra=environmentAgents && environmentAgents!=='{}'?{environmentAgents:JSON.parse(environmentAgents)}:{}
+    return { ...fields, ...location(row), ...extra, personal: Boolean(row.personal), refs: JSON.parse(row.refs) }
   }
   requireSpace(id) { return check(this.space(id), '未登记的工作区 ' + String(id || '')) }
   spaces() { return this.many('SELECT id FROM spaces ORDER BY touched DESC,id').map(r => this.space(r.id)) }

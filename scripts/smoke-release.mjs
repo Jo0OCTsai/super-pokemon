@@ -1,4 +1,6 @@
-import { spawnSync, execFileSync } from 'node:child_process'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, realpathSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +9,7 @@ import assert from 'node:assert/strict'
 import { root, cli } from '../src/common.mjs'
 import { Store } from '../src/store.mjs'
 import { until } from '../test/fixture.mjs'
+import { git } from '../test/environment-fixture.mjs'
 
 const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-release 中文 ')))
 const home=join(dir,'private')
@@ -17,12 +20,85 @@ const env={HOME:dir,PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh
 const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
+
+// Exercise the extracted CLI and its own daemon in a fresh, non-demo store.
+// An offline stdin editor fails immediately if the copy contains local edits.
+async function verifyDeliveredTask(folder) {
+  const base=mkdtempSync(join(dir,'delivery-'))
+  const state=join(base,'state'),source=join(base,'后端 API')
+  for (const path of [state,source]) mkdirSync(path,{mode:0o700})
+  const editor=[
+    "const fs=require('node:fs')",
+    "if(!fs.readFileSync(0,'utf8').includes('add-login') || fs.readFileSync('login.txt','utf8')!=='base' || fs.existsSync('notes.txt')) process.exit(23)",
+    "fs.writeFileSync('login.txt','enabled\\n')",
+    "fs.writeFileSync('tests.json',JSON.stringify({passed:2,failed:0}))",
+    "console.log('done')",
+  ].join('\n')
+  writeFileSync(join(state,'config.json'),JSON.stringify({agents:{editor:{bin:process.execPath,args:['-e',editor]}}}),{mode:0o600})
+  const write=(name,data)=>writeFileSync(join(source,name),data)
+  git(source,'init','-q','-b','main')
+  write('login.txt','base')
+  git(source,'add','login.txt')
+  git(source,'commit','-qm','fixture')
+  write('login.txt','staged')
+  git(source,'add','login.txt')
+  write('login.txt','draft')
+  write('notes.txt','private notes')
+  const index=()=>readFileSync(join(source,'.git/index'))
+  const before=index()
+  const entry=join(folder,'bin/super-pokemon.mjs')
+  const options={cwd:base,env:{...env,SUPER_POKEMON_HOME:state}}
+  const call=(...args)=>JSON.parse(execFileSync(process.execPath,[entry,...args],{...options,encoding:'utf8',timeout:20000}))
+  call('space','add','api',source,'--agent','editor','--mode','work')
+  const flags=['--space','api','--copy','worktree','--base','main','--report-path','tests.json']
+  const p=call('env','preview',...flags)
+  const {staged,unstaged,untracked}=p.plan.source.state
+  assert.deepEqual([staged,unstaged,untracked],[1,1,1])
+  const e=call('env','create',...flags,'--confirm',p.stamp,'--env-key','release-task')
+  const job=call('ask','--space','api','--environment',e.id,'--run','add-login')
+  assert.equal(job.status,'queued')
+  const daemon=spawn(process.execPath,[entry,'start','--headless'],{...options,stdio:['ignore','ignore','inherit']})
+  const exit=once(daemon,'exit')
+  try {
+    const a=await until(()=>call('artifacts','--environment',e.id)[0],20000)
+    assert.equal(a.job,job.id)
+    assert.ok(a.summary.complete)
+    assert.equal(a.summary.reports[0].tests.passed,2)
+    assert.equal(a.summary.views.cumulative.files,2)
+    const patch=call('artifact','export',a.id)
+    assert.equal(createHash('sha256').update(readFileSync(patch.path)).digest('hex'),a.summary.views.cumulative.sha256)
+    const review=join(base,'review')
+    git(source,'worktree','add','-q','--detach',review,p.plan.source.revision)
+    git(review,'apply','--check','--binary','--',patch.path)
+    git(source,'worktree','remove','--',review)
+    call('artifact','accept',a.id)
+    const preview=call('env','cleanup',e.id,'--dry-run')
+    call('env','cleanup',e.id,'--confirm',preview.stamp)
+    assert.ok(!existsSync(e.resources.work))
+    assert.match(call('artifact','diff',a.id).text,/\+enabled/)
+    assert.equal(readFileSync(join(source,'login.txt'),'utf8'),'draft')
+    assert.equal(readFileSync(join(source,'notes.txt'),'utf8'),'private notes')
+    assert.deepEqual(index(),before)
+    assert.equal(git(source,'worktree','list').split('\n').length,1)
+    assert.deepEqual(call('env','orphans'),[])
+    console.log('✓ 解包后的 CLI 与后台执行离线任务，保护原暂存区与草稿，核对报告、补丁适用性、验收、回收与归档')
+  } finally {
+    daemon.kill('SIGTERM')
+    const timer=setTimeout(()=>daemon.kill('SIGKILL'),10000)
+    try { assert.deepEqual(await exit,[0,null]) } finally { clearTimeout(timer) }
+  }
+}
 async function verifyWorkbench(folder) {
   for(const file of ['src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
     'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
     'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs','src/runner-sync.mjs',
     'src/sessions.mjs','src/runner-sessions.mjs','src/runner-checks.mjs','web/sessions.js','web/sessions.css',
     ...readdirSync(join(root,'src')).filter(p=>/^session-.*\.mjs$/.test(p)).map(p=>'src/'+p),
+    'src/environments.mjs','src/environment-schema.mjs','src/environment-cli.mjs','src/environment-demo.mjs',
+    'src/environment-fs.mjs','src/environment-paths.mjs','src/environment-ledger.mjs','src/environment-worker.mjs','src/environment-policy.mjs',
+    'src/environment-provider.mjs','src/worktrees.mjs','src/artifact-store.mjs','src/managed-docker.mjs',
+    'src/runner-environment-admin.mjs','src/runner-environment-service.mjs','src/runner-environment-client.mjs',
+    'src/runner-environment-policy.mjs','web/environments.js','web/environments.css','web/environment-choice.js','web/artifacts.js',
     'src/harness.mjs','src/protocol.mjs','src/agent-events.mjs','src/activity.mjs','web/timeline.js',
     'src/monitor.mjs','src/records.mjs','src/semantic.mjs','src/bubbles.mjs','web/bubbles.js','web/pet.js','web/pet.html',
     'web/routing.js','web/monitor.js','web/monitor.css','web/pikachu/idle.png',
@@ -38,7 +114,8 @@ async function verifyWorkbench(folder) {
     {cwd:dir,env:{...env,SUPER_POKEMON_RUNNER_HOME:runnerHome},encoding:'utf8',timeout:8000}))
   const {instance,targets}=runner('init','test-node')
   assert.deepEqual(targets,[])
-  assert.deepEqual(runner('upgrade'),{node:'test-node',instance,from:2,version:2})
+  assert.deepEqual(runner('upgrade'),{node:'test-node',instance,from:3,version:3})
+  assert.deepEqual(runner('environments'),{node:'test-node',instance,environments:[]})
   assert.deepEqual(runner('status'),{node:'test-node',instance,limit:1,active:[]})
 
   // Exercise the extracted code in a fresh offline store for each package.
@@ -92,6 +169,18 @@ async function verifyWorkbench(folder) {
     assert.equal((await bundled('session-spec')).sessionClientVersion,meta.version)
     assert.deepEqual(chat('sessions'),[])
     assert.deepEqual(chat('approvals'),[])
+    assert.deepEqual(chat('environments'),[])
+    assert.deepEqual(chat('artifacts'),[])
+    const args=['--space','stream','--agent','codex','--copy','worktree']
+    const authorization=chat('env','preview',...args)
+    const env=chat('env','create',...args,'--confirm',authorization.stamp,'--env-key','release')
+    assert.ok(env.simulated && env.available)
+    const result=chat('env','collect',env.id)
+    assert.equal(chat('artifact','show',result.id).environment,env.id)
+    assert.ok(chat('artifact','accept',result.id).accepted)
+    const remove=chat('env','cleanup',env.id,'--dry-run')
+    assert.equal(chat('env','cleanup',env.id,'--confirm',remove.stamp).cleanup,'cleaned')
+    assert.equal(chat('artifact','summary',result.id).id,result.id)
     const session=chat('session','new','--space','stream','--title','离线测试')
     assert.equal(session.simulated,true)
     const start=()=>chat('session','send',session.id,'--key','smoke-one','测试离线发送')
@@ -105,6 +194,7 @@ async function verifyWorkbench(folder) {
     assert.equal(chat('session','clear',session.id,'--local-only').cleared,true)
     assert.deepEqual(chat('sessions'),[])
   } finally { store.close() }
+  await verifyDeliveredTask(folder)
 }
 try {
   quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
@@ -140,7 +230,10 @@ try {
     }
     const bundle=join(dir,'super-pokemon.app')
     await verifyWorkbench(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/sessions.md','docs/approvals.md','docs/screens/session-approval.png','docs/screens/approvals.png',
+    for(const file of ['docs/environments.md','docs/artifacts.md','docs/environment-design.md','docs/verification-0.9.0.md',
+      'examples/environment-config.json','examples/runner-environments.json',
+      ...readdirSync(join(root,'docs','screens')).filter(p=>p.startsWith('env-')).map(p=>'docs/screens/'+p),
+      'docs/sessions.md','docs/approvals.md','docs/screens/session-approval.png','docs/screens/approvals.png',
       'docs/screens/session-native-approval.png','docs/screens/session-native-file.png','docs/screens/session-native-follow-up.png',
       'docs/screens/session-node-check.png','docs/screens/session-queued.png',
       'docs/guide.md','docs/runner.md','examples/runner-policy.json','docs/screens/runner-fields.png','docs/screens/runner-stopped.png',

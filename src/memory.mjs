@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, writeFileSync, readFileSync, renameSy
 import { createHash, randomUUID } from 'node:crypto'
 import { folder, atomicWrite, check, line, clean, redact, now } from './common.mjs'
 import { excerpt, terms, overlap } from './spaces.mjs'
+import { protectVault } from './environment-paths.mjs'
 
 const names = { memory: '记忆', knowledge: '知识' }
 const marker = '<!-- super-pokemon:generated:v1 -->'
@@ -16,6 +17,7 @@ function ensure(parent, name) {
 }
 export function vault(store) {
   const base = store.config.vault ? folder(store.config.vault) : ensure(store.home, 'vault')
+  if (store.config.vault) protectVault(store,base)
   return ensure(base, 'SuperPokemon')
 }
 export function noteDir(store, scope) {
@@ -191,7 +193,7 @@ export function recall(store, spaceId, query = '', options = {}) {
     const dirs = new Map([[scope,dir]])
     for (const n of notes) add(scope, n.kind, noteName(n), readNote(store, n, dirs).body, n)
   }
-  if (space?.policy === 'hybrid' && space.kind === 'local') {
+  if (!options.skipLocalRefs && space?.policy === 'hybrid' && space.kind === 'local') {
     for (const ref of space.refs) {
       add(spaceId, 'reference', ref, excerpt(space.root, ref), { base: ref === 'AGENTS.md' ? 2 : 0 })
     }
@@ -199,7 +201,7 @@ export function recall(store, spaceId, query = '', options = {}) {
   return results.sort((a, b) => b.score - a.score).slice(0, 7)
 }
 export function contextFor(store, space, prompt, options = {}) {
-  const sources = recall(store, space.id, prompt, options)
+  const sources = recall(store, space.id, prompt, { ...options, skipLocalRefs:!!space.environment })
   const references = space.policy === 'hybrid' ? space.refs : []
   const payload = { workspace: space.id, overview: space.summary, references,
     items: sources.map(({ scope, kind, ref, text }) => ({ scope, kind, ref, text })) }
