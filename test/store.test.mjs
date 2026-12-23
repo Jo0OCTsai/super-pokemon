@@ -27,7 +27,7 @@ test('全新目录多客户端同时初始化，配置、WAL、外键和升级�
       const store=new Store(root+'/client-'+i)
       try {
         assert.equal(store.config.parallel,2)
-        assert.equal(store.one('PRAGMA user_version').user_version,7)
+        assert.equal(store.one('PRAGMA user_version').user_version,8)
         assert.equal(store.one('PRAGMA journal_mode').journal_mode,'wal')
         assert.equal(store.one('PRAGMA synchronous').synchronous,2)
         assert.equal(store.one('PRAGMA foreign_keys').foreign_keys,1)
@@ -53,12 +53,12 @@ test('拒绝更高版本时保留原日志模式和结构，不创建升级锁',
   mkdirSync(home,{mode:0o700})
   const path=join(home,'state.sqlite')
   const future=new DatabaseSync(path)
-  future.exec('PRAGMA journal_mode=DELETE; PRAGMA user_version=8; CREATE TABLE future (id INTEGER)')
+  future.exec('PRAGMA journal_mode=DELETE; PRAGMA user_version=9; CREATE TABLE future (id INTEGER)')
   future.close()
   assert.throws(()=>new Store(home),/更高版本/)
   const db=new DatabaseSync(path)
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,8)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,9)
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'delete')
     assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all().map(r=>r.name),['future'])
     assert.equal(existsSync(join(home,'daemon.lock')),false)

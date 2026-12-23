@@ -1,7 +1,7 @@
 // This process owns one admission and its OS child. It has no SSH pipes.
 // Restarting the socket listener never relaunches or adopts a PID.
 import { readFileSync } from 'node:fs'
-import { now } from './common.mjs'
+import { clean, now, redact } from './common.mjs'
 import { agentActivity } from './agent-events.mjs'
 import { ExecutionTimeout, runProcess } from './process.mjs'
 import { readPolicy, RunnerStore } from './runner-store.mjs'
@@ -10,7 +10,9 @@ import { SessionDeclined } from './session-wire.mjs'
 import { sessionDriver } from './session-driver.mjs'
 import { supervisorHooks } from './runner-sessions.mjs'
 import { executionPolicy } from './runner-environment-policy.mjs'
-import { collectEnvironment } from './environment-provider.mjs'
+import { environmentRow } from './environment-ledger.mjs'
+import { disk } from './environment-worker.mjs'
+import { collectEnvironment, diskInput } from './environment-provider.mjs'
 import { probeTarget, supervisedSpec } from './runner-runtime.mjs'
 
 async function supervise(db,{id,fp,ticket,input}) {
@@ -71,7 +73,7 @@ async function supervise(db,{id,fp,ticket,input}) {
     }
   }
   const timer = setInterval(tick,150)
-  let answer, proof, failure
+  let answer, proof, failure, testOutput=null
   try {
     requireRunner(typeof input==='string' && Buffer.byteLength(input)<=limits.input && digest(input)===request.inputHash)
     live()
@@ -82,6 +84,14 @@ async function supervise(db,{id,fp,ticket,input}) {
     const prepared = await probeTarget(policy,target,abort.signal,db.home,request.session)
     requireRunner(digest(prepared.report)===digest(JSON.parse(row.report)),'inconsistent')
     const spec = supervisedSpec(target,prepared,input,supervision)
+    if (target.receipt) {
+      const e=db.tx(()=>environmentRow(db,target.environment))
+      await disk('verifyInput',diskInput(db,e))
+      if (target.verification) {
+        requireRunner(!request.session && target.protocol==='text' && input==='super-pokemon controlled verification','command')
+        spec.observeExit=(_,out)=>{ testOutput=clean(redact(out),4000) }
+      }
+    }
     if (request.session) {
       requireRunner(prepared.sessionBinding===row.session_binding,'session')
       const hooks=supervisorHooks(db,row,r=>{
@@ -146,6 +156,7 @@ async function supervise(db,{id,fp,ticket,input}) {
     db.run('UPDATE runs SET phase=?,finished=?,proof=?,answer=? WHERE id=?',
       proof?'stopped':'unknown',proof?.at ?? null,proof?JSON.stringify(proof):null,
       proof?.outcome==='succeeded'?answer:null,id)
+    if (proof && testOutput!=null) db.run('UPDATE runs SET test_output=? WHERE id=?',testOutput,id)
     if (request.session) db.run("UPDATE runs SET inbox='[]' WHERE id=?",id)
     db.checkpoint(id)
     db.finishEnvironment(row,!!proof)

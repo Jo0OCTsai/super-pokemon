@@ -18,6 +18,8 @@ import { proposeNote, reviewNote, recentNotes, recall, syncVault, vault, workspa
 import { receive, feishuMessage } from '../src/events.mjs'
 import { submit, approve, cancel, feedback, retry, jobView } from '../src/jobs.mjs'
 import { environmentCommands, environmentCommand, selectionFlags, selectEnvironment, validateEnvironmentFlags } from '../src/environment-cli.mjs'
+import { missionCommands, missionCommand, missionFlags, missionSwitches } from '../src/mission-cli.mjs'
+import { sessionClientVersion } from '../src/session-spec.mjs'
 import { perform } from '../src/app.mjs'
 import { daemonOnline } from '../src/monitor.mjs'
 import { startDaemon } from '../src/daemon.mjs'
@@ -51,6 +53,23 @@ const usage = [
   '  spm routing [status|disable]   查看或关闭智能语义路由（默认关闭）',
   '  spm routing enable --space a,b [--agent codex]  允许用本机 Agent 比较所选工作区摘要',
   '  spm suggest "任务" [--rules-only]  推荐工作区并解释依据，不创建任务',
+  '  spm missions [--archive] | mission show ID [--revision N] | mission attempt 尝试ID',
+  '  spm mission log ID [--view events|versions|attempts|grants|operations|handoffs] [--before N] [--limit N]',
+  '  spm mission new FILE [--key KEY]  导入 JSON 作为草稿，不连接执行节点',
+  '  spm mission new "目标" --space a,b --agent codex,claude --criteria "验收要求" [--nodes local,node]',
+  '  spm mission plan ID --agent codex    仅请求本机规划建议',
+  '  spm workflow templates | workflow template 名称 目标文件 [--artifact 成果ID]',
+  '  spm workflow validate FILE | workflow show ID [--revision N]',
+  '  spm workflow save ID [FILE] --generation N     核实实际目标，保存新版本',
+  '  spm mission approve ID --confirm 指纹 [--execute 步骤ID,步骤ID] [--auto-retry] [--auto-rework]',
+  '  spm mission start|pause|resume|revoke|cancel|archive|unshare ID',
+  '  spm mission execute|retry|rework|reconcile ID STEP --confirm 步骤指纹 [返工可选 --instruction 要求]',
+  '  spm mission decide ID STEP --choice 选项 --confirm 步骤指纹',
+  '  spm mission report ID [--markdown] | mission accept ID --confirm 报告摘要',
+  '  spm mission discard ID 操作ID --confirm 清理失败时间戳    仅重试清理原交接暂存',
+  '  spm handoffs [任务ID] | handoff show ID | handoff select ID 摘要 --confirm 指纹',
+  '  spm handoff read ID --confirm 指纹    单独授权并读取指定的文本报告到本机，等待核对',
+  '  spm handoff approve ID --grant read,transfer,input --confirm 指纹 | handoff revoke ID --confirm 指纹',
   '  spm plan "目标" --space a,b --agent codex  用本机 Agent 生成待确认的分工',
   '  spm plans | plan-show N | plan-cancel N',
   '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only]',
@@ -96,10 +115,10 @@ const usage = [
 ].join('\n')
 
 const opts = {
-  string: ['home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
+  string: [...missionFlags,'home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
     'environment','env-key','copy','base','template','days','confirm','scope','file','report','view','directory','offset',
     'title','key','send-mode','status','output','run-id','after','before','limit','runner','runner-id','agent-version'],
-  boolean: ['show','headless','personal','no-personal','run','save','help','rules-only','no-resource','no-env-agents','stopped','follow','stdin','local-only','history','auto-cleanup','discard','dry-run','transfer'],
+  boolean: [...missionSwitches,'version','show','headless','personal','no-personal','run','save','help','rules-only','no-resource','no-env-agents','stopped','follow','stdin','local-only','history','auto-cleanup','discard','dry-run','transfer'],
 }
 function parse(argv) {
   const options = { ref: { type: 'string', multiple: true }, 'report-path':{type:'string',multiple:true}, 'env-agent':{type:'string',multiple:true} }
@@ -314,6 +333,7 @@ async function sessionCommand(store,action,rest,args) {
 async function command(store,action,rest,args) {
   const [a,b,...tail]=rest
   const id=Number(a)
+  if (missionCommands.includes(action)) return missionCommand(store,action,rest,args)
   if (environmentCommands.includes(action)) return environmentCommand(store,action,rest,args)
   switch(action) {
     case 'session': case 'sessions': case 'approvals': case 'approval':return sessionCommand(store,action,rest,args)
@@ -346,7 +366,7 @@ async function command(store,action,rest,args) {
     case 'routing':return routingCommand(store,a,args)
     case 'suggest':case 'ask':return routeCommand(store,action,rest.join(' '),args)
     case 'plan':return requestPlan(store,{planner:args.agent||'codex',goal:rest.join(' '),spaces:args.space?.split(',')})
-    case 'plans':return store.many('SELECT id,goal,planner,status,error,updated FROM plans ORDER BY id DESC LIMIT 50')
+    case 'plans':return store.many('SELECT id,goal,planner,status,error,updated FROM plans WHERE id NOT IN (SELECT plan FROM mission_plans) ORDER BY id DESC LIMIT 50')
     case 'plan-show':return perform(store,'plan',{id})
     case 'plan-cancel':return cancelPlan(store,id)
     case 'preview':return store.read(()=>preview(store,a,rest.slice(1).join(' '),args.agent,args.environment))
@@ -391,7 +411,7 @@ async function command(store,action,rest,args) {
       if(a==='use') return perform(store,'skin',{name:b})
       return skins(store)
     case 'ingest': {
-      check(a && !['system','dsh','agent','manual','planner','session'].includes(a),'请输入独立事件来源')
+      check(a && !['system','dsh','agent','manual','planner','session','mission','environment'].includes(a),'请输入独立事件来源')
       const input=readFileSync(0,'utf8')
       check(input.length<=1000000,'事件过大')
       const event=JSON.parse(input)
@@ -399,7 +419,7 @@ async function command(store,action,rest,args) {
         const parsed=feishuMessage(event,store.config.feishu)
         return parsed?receive(store,a,parsed):null
       }
-      return receive(store,a,{key:event.key||randomUUID(),title:event.title,body:event.body,
+      return receive(store,a,{key:event.key||randomUUID(),title:event.title,body:event.body,goal:event.goal,
         task:event.task?{prompt:event.task.prompt,space:event.task.space,agent:event.task.agent}:undefined})
     }
     default:throw new Error('未知命令，请执行 spm --help')
@@ -408,16 +428,21 @@ async function command(store,action,rest,args) {
 async function main() {
   process.env.PATH = searchPath()
   const {values:args,positionals:[action,...rest]}=parse(process.argv.slice(2))
+  if (args.version || action==='version') return print(sessionClientVersion)
   if(!action||args.help||action==='help') return print(usage)
   check(process.env.SUPER_POKEMON_WORKER!=='1','执行进程无权使用控制机 CLI，请在本机工作台或终端操作')
-  validateEnvironmentFlags(action,rest,args)
+  const mission=missionCommands.includes(action)
+  if (!mission) {
+    validateEnvironmentFlags(action,rest,args)
+    for (const flag of [...missionFlags,...missionSwitches]) check(args[flag]==null,'此命令不接受 --'+flag)
+  }
   const editing=action==='space' && ['add','edit'].includes(rest[0])
   if (editing) check(rest.length<=3,'每次只能指定一个工作目录，含空格的路径请加引号')
   for (const flag of ['ssh','docker','runner','runner-id','agent-version','env-agent','no-env-agents','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
     if (args[flag] != null) check(editing,'--'+flag+' 只能用于登记或编辑工作区')
   }
   for (const flag of ['agent','space','home']) if (args[flag]!=null) check(args[flag].trim(),'--'+flag+' 不能为空')
-  const interactive=['session','sessions','approvals','approval'].includes(action)
+  const interactive=mission || ['session','sessions','approvals','approval'].includes(action)
   for (const option of ['key','send-mode','title','status','stdin','local-only','history']) {
     if (args[option]!=null) check(interactive,'--'+option+' 只用于会话管理')
   }
@@ -437,7 +462,7 @@ async function main() {
   const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
   // The daemon validates config before each dispatch. Let it start blocked
   // so an invalid config cannot strand an existing Runner or its cancellation.
-  const recovery=(['environments','artifacts'].includes(action) || (action==='env' && ['show','inspect','stop','recover'].includes(rest[0])) ||
+  const recovery=(mission && ['show','pause','revoke','cancel','report'].includes(rest[0])) || (['environments','artifacts'].includes(action) || (action==='env' && ['show','inspect','stop','recover'].includes(rest[0])) ||
     (action==='artifact' && ['summary','show','diff'].includes(rest[0]))) || ['start','open','monitor','job','events','cancel','verify','stop','sessions','approvals'].includes(action) ||
     (action==='session' && ['show','interrupt','archive','close'].includes(rest[0])) ||
     (action==='approval' && rest[0]==='show')

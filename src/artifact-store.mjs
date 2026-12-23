@@ -49,7 +49,7 @@ export function prepareSnapshot(input) {
   return {objectsId,baseline:tree(objects,files)}
 }
 
-function current(input,withContents) {
+export function current(input,withContents) {
   const {plan,resources}=input
   const {work}=validateCopy(input)
   const linked=plan.mode==='worktree'
@@ -88,7 +88,7 @@ export function inspectChanges(input) {
   }
   return result
 }
-function changes(root,base,next,files) {
+export function changes(root,base,next,files) {
   check(oid(base) && oid(next),'成果基线丢失')
   const diff=opts=>git(root,['diff-tree','-r','--no-commit-id','--no-color','--no-ext-diff','--no-textconv',
     '-M','-l500','--no-abbrev',...opts,base,next,'--'],{buffer:true,max:limits.patch})

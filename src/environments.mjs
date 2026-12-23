@@ -1,3 +1,4 @@
+import { missionCopy, protectCopy } from './mission-ledger.mjs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { realpathSync } from 'node:fs'
@@ -77,7 +78,7 @@ export async function nodePreview(db,space,data,{available,root,limits={},owner,
 export async function previewEnvironment(store,data) {
   trusted()
   if (!store.demo) store.config=configAt(store.home)
-  const space=agentSource(store.requireSpace(data.space),data.agent)
+  const space=agentSource(store.requireSpace(data.space),data.agent,data.access)
   const agent=data.agent || space.agent
   const options={...data,agent}
   const caps=capability(space)
@@ -87,7 +88,7 @@ export async function previewEnvironment(store,data) {
   if (space.runner) return (await import('./runner-environment-client.mjs')).remotePreview(store,space,options)
   return nodePreview(store,space,options,{available:environmentTemplates(store),root:store.config.workingCopyRoot})
 }
-export async function createEnvironment(store,data) {
+export async function createEnvironment(store,data,{id,beforeRegister}={}) {
   trusted()
   const key=data.key || randomUUID()
   check(typeof key==='string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(key) && redact(key)===key,'环境创建标识无效')
@@ -100,12 +101,13 @@ export async function createEnvironment(store,data) {
   check(expected===data.stamp && expected===stamp(plan),'请先预览并确认本次基线、来源和权限，环境配置已改变或缺少预览')
   const {existing,row}=store.tx(()=>{
     const prior=store.one('SELECT id FROM environments WHERE creation_key=?',key)
-    const space=agentSource(store.requireSpace(data.space),plan.agent)
+    beforeRegister?.()
+    const space=agentSource(store.requireSpace(data.space),plan.agent,plan.agentMode)
     check((space.agentVersion || '')===plan.version,'Runner 版本已变化，请重新预览')
     check(space.root===plan.source.root && space.mode===plan.agentMode && space.output===plan.output &&
       (space.runner ? space.runnerId===plan.instance && space.runner===plan.node : plan.transport==='local'),'工作区目标已变化，请重新核对')
     if (!prior) requireFreeSource(store,plan)
-    return registerEnvironment(store,{id:prior?.id || randomUUID(),key,plan})
+    return registerEnvironment(store,{id:prior?.id || id || randomUUID(),key,plan})
   })
   if (!existing) {
     if (plan.transport==='runner') await (await import('./runner-environment-client.mjs')).remoteCreate(store,row)
@@ -127,7 +129,8 @@ function environmentView(store,e) {
   const remote=plan.transport==='runner'
   const profileKept=!!r.profileId && !r.profileRemoved
   const copyPresent=!!r.copyId && !r.copyRemoved
-  let available=e.cleanup==='none' && usablePhases.includes(e.phase) && !r.incomplete && !r.removed && !ref && !cleared && !e.current_run && !usage
+  const mission=missionCopy(store,e.id)
+  let available=!mission && e.cleanup==='none' && usablePhases.includes(e.phase) && !r.incomplete && !r.removed && !ref && !cleared && !e.current_run && !usage
   if (available) {
     try { authorizedSource(store,store.requireSpace(e.space),e) }
     catch { available=false }
@@ -137,8 +140,8 @@ function environmentView(store,e) {
     template:plan.template?.name,neverCreated:!!r.neverCreated,externalRemoval:!!r.externalRemoval,retained:!!e.retained,error:e.error,created:e.created,updated:e.updated,
     used:e.used,bytes:e.bytes,days:plan.days,reviewAfter:when,autoCleanup:plan.autoCleanup,
     pending,sessionAllowed,discarded:!!r.discarded,sessionCleared:cleared,latest:latest?.id,session:ref?.id,lifecycle:ref?.lifecycle,busy:!!usage,simulated:!!plan.simulated,
-    available,copyPresent,profileKept,
-    candidate:plan.grants?.cleanup!==false && !e.retained && !pending && !usage && !e.current_run && !sessionOpen &&
+    available,mission:mission?.mission,copyPresent,profileKept,
+    candidate:!mission && plan.grants?.cleanup!==false && !e.retained && !pending && !usage && !e.current_run && !sessionOpen &&
       ((copyPresent && e.cleanup==='none' && usablePhases.includes(e.phase)) ||
         (profileKept && r.removed && e.cleanup==='cleaned' && e.phase==='cleaned'))}
 }
@@ -285,6 +288,7 @@ export async function environmentAction(store,action,data) {
   trusted()
   const {id}=data
   const e=environmentRow(store,id)
+  if (['environmentCleanup','environmentCollect'].includes(action) && !e.current_run) protectCopy(store,id)
   if (action==='environmentDetail') return environmentDetail(store,id)
   if (e.plan.simulated && action==='environmentFault') {
     check(store.demo && !e.current_run && e.cleanup==='none','仅演示可模拟异常')
@@ -391,7 +395,13 @@ export async function prepareExecution(store,job,signal) {
   if (!job.environment || store.demo) return
   const e=environmentRow(store,job.environment)
   if (e.plan.transport==='runner') return
-  await disk('validateCopy',{...diskInput(store,e),executing:true})
+  const a=store.one('SELECT * FROM step_attempts WHERE job=? AND continued=1',job.id)
+  if (a) {
+    const {continuationProof}=await import('./mission-recovery.mjs')
+    const proof=continuationProof(store,a)
+    const actual=await disk('inspectChanges',diskInput(store,e))
+    check(proof.state===actual.state && stamp(proof)===a.input_seal,'原生会话的已验收副本已变化，请重新核实')
+  } else await disk(e.resources.receipt?'verifyInput':'validateCopy',{...diskInput(store,e),executing:true})
   signal.throwIfAborted()
   if (e.plan.mode==='docker') await (await import('./managed-docker.mjs')).startManaged(store,e)
   signal.throwIfAborted()

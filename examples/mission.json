@@ -1,0 +1,35 @@
+{
+  "title": "验证示例项目中的登录开关",
+  "goal": "在临时示例项目中将 login.js 的 enabled 默认值改为 true，新增回归测试。",
+  "context": "仅用于已经登记为 api 的示例 Git 项目。保留未提交文件。",
+  "acceptance": [
+    "默认启用",
+    "受控测试退出码为 0",
+    "独立审查没有阻塞问题"
+  ],
+  "scope": {
+    "spaces": [
+      "api"
+    ],
+    "agents": [
+      "codex",
+      "verify",
+      "claude"
+    ],
+    "nodes": [
+      "local"
+    ],
+    "copies": [
+      "worktree"
+    ]
+  },
+  "mode": "plan",
+  "limits": {
+    "steps": 8,
+    "parallel": 2,
+    "attempts": 3,
+    "reworks": 1,
+    "timeout": 600,
+    "seconds": 7200
+  }
+}

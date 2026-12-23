@@ -20,7 +20,7 @@ export function previewDemo(db,space,data,templates) {
     state:{head:base,branch:'main',dirty:true,staged:0,unstaged:1,untracked:1,special:[]},base:opts.base,
     revision:base,snapshot:sha(base),bytes:18040,files:14,excluded:0,warnings:[],git:'演示'}
   const plan={space:space.id,agent:data.agent,agentMode:space.mode,version:'',output:space.output,mode,
-    instance,owner:instance,node:'local',transport:'local',resource:space.resource || '',source,
+    instance,owner:instance,node:data.demoNode==='demo-lab'?'demo-lab':'local',transport:'local',resource:space.resource || '',source,
     storage:{root:'/demo/environments'},template,engine:template?{id:'demo-engine'}:null,days,
     reports:opts.reports.length?opts.reports:['reports/tests.json'],autoCleanup:false,simulated:true}
   return {plan,stamp:stamp(plan),free:null}
@@ -31,17 +31,19 @@ export async function prepareDemo(db,e) {
   const docker=e.plan.mode==='docker'
   const work='/demo/environments/'+e.id+'/source'
   const resources={work,copyId:'demo-'+e.id,baseline:base,simulated:true}
-  await delay(450)
+  const mission=db.one('SELECT mission FROM step_attempts WHERE environment=?',e.id)?.mission
+  const wait=ms=>delay(mission?(db.get('demoMission:'+mission)?.fast?5:Math.round(ms/3)):ms)
+  await wait(450)
   if (docker) {
     updateEnvironment(db,e.id,{phase:'checking_image'})
-    await delay(360)
+    await wait(360)
     updateEnvironment(db,e.id,{phase:'creating_container'})
-    await delay(500)
+    await wait(500)
     Object.assign(resources,{containerId:sha(e.id),profileId:'demo-profile-'+e.id,running:false})
   }
   archiveRoot(db.home,e.id,true)
   updateEnvironment(db,e.id,{resources,physical:resources.copyId,bytes:e.plan.source.bytes,phase:'checking_agent'})
-  await delay(350)
+  await wait(350)
 }
 export function inspectDemo(db,e) {
   simulated(db)
@@ -104,7 +106,7 @@ function linePatch(old,lines) {
   }
   return {body,added:m-lengths[0][0],removed:n-lengths[0][0]}
 }
-function diff(before,after) {
+export function diff(before,after) {
   const files=[],chunks=[]
   let offset=0
   for (const [name,lines] of Object.entries(after)) {
@@ -126,6 +128,8 @@ function diff(before,after) {
 }
 export async function collectDemo(db,e,input,ref) {
   simulated(db)
+  if (ref.job && db.one('SELECT 1 FROM step_attempts WHERE job=?',ref.job))
+    return (await import('./mission-demo.mjs')).collectMissionDemo(db,e,input,ref)
   await delay(380)
   const directory=privateChild(archiveRoot(db.home,e.id),input.artifactId,true)
   const last=results(db,e.id)[0]

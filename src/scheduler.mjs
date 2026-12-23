@@ -1,3 +1,4 @@
+import { missionWait } from './mission-ledger.mjs'
 import { check, foldedPath, registeredRoot, now } from './common.mjs'
 import { approvedDestination, destination } from './targets.mjs'
 import { environmentRow, copyLocation, usablePhases, lifecycleHolds } from './environment-ledger.mjs'
@@ -175,7 +176,7 @@ export function resourceIndex(store, candidate) {
     if (id && (waits.has(space.id) || (running.get(id) || 0)>=(limits.get(id) ?? 1)))
       return {code:'runner_capacity',text:'等待 Runner '+space.runner+' 的并发名额或工作目录'}
   }
-  return { entries, describe, busy, occupied, reservations, runnerWait, forItem, copyWait }
+  return { entries, describe, busy, occupied, reservations, runnerWait, forItem, copyWait, mission:item=>missionWait(store,item) }
 }
 
 function conflict(a, b) {
@@ -211,6 +212,7 @@ export function nextAvailable(store) {
   const { busy, occupied, runnerWait, forItem, copyWait } = resourceIndex(store)
   const queued = store.many("SELECT id,space,environment FROM jobs WHERE status='queued' ORDER BY updated,id")
   return queued.find(job => {
+    if (missionWait(store,job)) return false
     const place=forItem(job)
     return !copyWait(place) && !runnerWait(place) && !busy.some(b=>occupied(place,b))
   })
@@ -224,6 +226,8 @@ export function waitingReasons(item, load, index) {
   if (load.blocked) reasons.push({ code:'config', text:'配置异常，已停止分发' })
   if (load.paused) reasons.push({ code:'paused', text:'分发已暂停' })
   const place=item.kind==='job' && index.forItem(item)
+  const blocked=place && index.mission?.(item)
+  if (blocked) reasons.push(blocked)
   const copy=place && index.copyWait(place)
   if (copy) reasons.push(copy)
   const runner = place && index.runnerWait(place)

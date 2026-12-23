@@ -5,7 +5,10 @@
   let state = { skin:'皮卡丘', mood:'idle', nickname:'皮卡丘' }, images, last, temporary, timer, showing
   const quiet = () => state.hidden || state.quiet > Date.now()
   const messages = { success:'任务已完成', error:'有一项工作未完成', message:'收到新消息', attention:'有件事需要你确认',
-    proposal:'有新任务待确认', note:'有笔记待审核', plan:'分工已就绪' }
+    goal:'新目标等待确认',proposal:'有新任务待确认', note:'有笔记待审核', plan:'分工已就绪',
+    mission_plan:'计划等待确认',mission_execute:'有步骤需要你批准',mission_handoff:'交接范围待确认',
+    mission_result:'有成果等待验收',mission_test:'测试发现问题',mission_attention:'超级任务需要处理',
+    mission_final:'等待最终验收',mission_done:'超级任务已完成' }
   const notice = event => event.text || (event.kind==='attention' && state.counts?.requests ?
     state.counts.questions?'会话等待补充信息':'会话等待审批':'') || messages[event.kind] || '工作台有新动态'
   function speak(text, duration = 3800, mood, eventId) {
@@ -34,7 +37,7 @@
       else if (old.touchText !== state.touchText || old.hoverText !== state.hoverText) speak('')
       if (e && e.id !== last && !quiet() && (!last || e.id > last) &&
         (e.created > Date.now()-30000 || !old.now && e.kind === 'proposal')) {
-        const mood = {success:'success',error:'error',message:'waiting',attention:'waiting',proposal:'waiting',note:'waiting',plan:'waiting'}[e.kind]
+        const mood = {mission_done:'success',mission_test:'error',success:'success',error:'error',message:'waiting',attention:'waiting',proposal:'waiting',note:'waiting',plan:'waiting'}[e.kind]
         speak(notice(e), 8500, mood, e.id)
       }
       if (e) last = Math.max(e.id, last || 0)
@@ -48,7 +51,7 @@
       host.dataset.look = msg.on ? 1 : 0
       if (msg.on && !speech.classList.contains('on') && !quiet()) {
         const n = state.counts?.proposed
-        const text=state.counts?.requests?'有会话等待回应':state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
+        const text=state.counts?.requests?'有会话等待回应':state.counts?.missions?'有超级任务待处理':state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
           state.counts?.issues?'执行中有异常提示':state.counts?.tools?'正在使用工具':'双击打开工作台 · 右键菜单'
         speak(state.hoverText || text,2600,state.tipPose)
       }

@@ -1,0 +1,62 @@
+{
+  "title": "验证示例项目中的登录开关",
+  "goal": "在临时示例项目中将 login.js 的 enabled 默认值改为 true，新增回归测试。",
+  "context": "仅用于已经登记为 api 的示例 Git 项目。保留未提交文件。",
+  "acceptance": ["默认启用", "受控测试退出码为 0", "独立审查没有阻塞问题"],
+  "scope": {
+    "spaces": ["api"],
+    "agents": ["codex", "verify", "claude"],
+    "nodes": ["local"],
+    "copies": ["worktree"]
+  },
+  "mode": "plan",
+  "limits": { "steps": 3, "parallel": 2, "attempts": 3, "reworks": 1, "timeout": 600, "seconds": 7200 },
+  "workflow": {
+    "title": "登录开关开发、验证和审查",
+    "summary": "先核对累计差异，再在两个全新工作树分别测试和审查同一份补丁。",
+    "steps": [
+      {
+        "id": "develop",
+        "title": "修改默认值并补充测试",
+        "kind": "implementation",
+        "agent": "codex",
+        "workspace": "api",
+        "copy": "worktree",
+        "dependsOn": [],
+        "inputs": [],
+        "prompt": "把 login.js 中导出的 enabled 常量改为 true。用 node:test 在 login.test.mjs 测试这个默认值，不安装依赖。",
+        "acceptance": ["仅修改 login.js 和 login.test.mjs", "提交给用户核对差异"]
+      },
+      {
+        "id": "checks",
+        "title": "运行回归测试",
+        "kind": "test",
+        "agent": "verify",
+        "workspace": "api",
+        "copy": "worktree",
+        "dependsOn": ["develop"],
+        "inputs": [{ "from": "develop", "type": "patch" }],
+        "prompt": "运行预先绑定的验证程序。",
+        "expect": 0,
+        "rework": "develop",
+        "acceptance": ["程序正常退出，退出码为 0"]
+      },
+      {
+        "id": "review",
+        "title": "审查同一版本",
+        "kind": "review",
+        "agent": "claude",
+        "workspace": "api",
+        "copy": "worktree",
+        "dependsOn": ["develop", "checks"],
+        "inputs": [
+          { "from": "develop", "type": "patch" },
+          { "from": "checks", "type": "evidence" }
+        ],
+        "rework": "develop",
+        "prompt": "只读检查 login.js 与 login.test.mjs，确认测试确实验证了默认启用，列出对其他调用方的风险。",
+        "acceptance": ["没有阻塞项或未解决问题"]
+      }
+    ]
+  }
+}

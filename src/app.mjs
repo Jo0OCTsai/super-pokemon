@@ -1,3 +1,5 @@
+import { proposalInfo } from './mission-proposals.mjs'
+import { missionApi, missionBoard } from './mission-view.mjs'
 import { sessionList, sessionOptions, sessionDetail, newSession, sendMessage, changeSession,
   requestList, requestInfo, answerRequest } from './sessions.mjs'
 import { environmentBoard, environmentHistory, environmentList, environmentTemplates, capabilitiesFor, environmentAction, artifactAction,
@@ -29,17 +31,18 @@ export function snapshot(store) {
 function boardState(store) {
   const spaces = store.spaces()
   for (const s of spaces) if (s.runner) s.runnerCheck = runnerCheck(store,s.id)
-  const jobs = store.many('SELECT ' + jobFields + " FROM jobs WHERE origin<>'session.turn' ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
+  const jobs = store.many('SELECT ' + jobFields + " FROM jobs WHERE origin NOT IN ('session.turn','mission.step') ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
   const notes = recentNotes(store)
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
   const sessions = store.many("SELECT * FROM sessions WHERE phase<>'idle' AND touched>? ORDER BY touched DESC", now() - 3600_000)
   const managedSessions=sessionList(store)
   const {environments,environmentHistory}=environmentBoard(store)
+  const missions=missionBoard(store)
   const requests=requestList(store)
   const unread = store.one('SELECT count(*) AS count FROM events WHERE seen=0').count
   const plans = store.many("SELECT p.id,p.goal,p.planner,p.status,p.updated,p.error,count(i.job) AS total," +
     "sum(CASE WHEN j.feedback='useful' THEN 1 ELSE 0 END) AS accepted FROM plans p LEFT JOIN plan_items i ON i.plan=p.id " +
-    "LEFT JOIN jobs j ON j.id=i.job GROUP BY p.id ORDER BY p.id DESC LIMIT 50")
+    "LEFT JOIN jobs j ON j.id=i.job WHERE NOT EXISTS(SELECT 1 FROM mission_plans WHERE plan=p.id) GROUP BY p.id ORDER BY p.id DESC LIMIT 50")
   const counts = Object.fromEntries(store.many('SELECT status,count(*) AS n FROM jobs GROUP BY status').map(r => [r.status, r.n]))
   counts.pending = store.one("SELECT count(*) AS n FROM notes WHERE status='pending'").n
   counts.saved = store.one("SELECT count(*) AS n FROM notes WHERE status='saved'").n
@@ -48,7 +51,7 @@ function boardState(store) {
   const paused = store.get('paused', false)
   const monitor = executionMonitor(store)
   counts.requests=requests.filter(a=>a.valid).length
-  counts.review=environments.reduce((n,e)=>n+e.pending,0)
+  counts.review=environments.reduce((n,e)=>n+(e.mission?0:e.pending),0)
   counts.environmentIssues=environments.filter(e=>['unknown','failed','collection_failed','cleanup_failed'].includes(e.phase)).length
   counts.questions=requests.filter(a=>a.valid && a.requestType==='input').length
   counts.tools = monitor.running.reduce((n,row)=>n+(row.activity?.activeCount||0),0)
@@ -57,12 +60,13 @@ function boardState(store) {
   const quiet = store.get('quiet', 0)
   const hidden = store.get('hidden', false)
   const smartBubbles = bubbleSettings(store)
-  const waiting = counts.requests || counts.unverified || sessions.some(s => s.phase !== 'busy')
+  counts.missions=missions.pending.length+missions.requests.length
+  const waiting = counts.missions || counts.requests || counts.unverified || sessions.some(s => s.phase !== 'busy')
   const activity = monitor.running.length || sessions.length
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
-    spaces, jobs, plans, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
+    spaces, jobs, plans, missions, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
     agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
@@ -112,6 +116,7 @@ function preview(store,data) {
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
 export function perform(store, action, data = {}) {
   const id = data.id
+  if (/^(mission|handoff)/.test(action)) return missionApi(store,action,data)
   switch (action) {
     case 'inspect': return inspectLocal(data.path)
     case 'dismissHint': return store.set('directoryHint',null)
@@ -193,7 +198,8 @@ export function perform(store, action, data = {}) {
       if (destination && dispatch?.containerId) destination.containerId = dispatch.containerId
       const runner = runnerStatus(store,id,{...job,plan})
       const sessionId=jobTurn(store,id)?.session
-      return {...job,item,destination,dispatch,runner,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
+      const step=job.environment && store.one('SELECT mission,step FROM step_attempts WHERE job=?',id)
+      return {...job,item,destination,dispatch,runner,...step,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
         activity:currentActivity(store,id),attempts:attempts(store,id)}
     })
     case 'context': return store.read(()=>preview(store,data))
@@ -213,7 +219,10 @@ export function perform(store, action, data = {}) {
       return note
     }
     case 'review': return reviewNote(store, id, data.decision, data)
-    case 'event': return check(store.one('SELECT * FROM events WHERE id=?', id), '未找到消息')
+    case 'event': {
+      const e=check(store.one('SELECT * FROM events WHERE id=?', id), '未找到消息')
+      return e.kind==='goal'?{...e,proposal:proposalInfo(store,id)}:e
+    }
     case 'convert': {
       const event = check(store.one('SELECT * FROM events WHERE id=?', id), '未找到消息')
       check(event.kind === 'message' && event.body, '请选择可转换的消息')

@@ -14,16 +14,19 @@ import { startDaemon } from '../src/daemon.mjs'
 import { perform } from '../src/app.mjs'
 import { RunnerStore } from '../src/runner-store.mjs'
 
-export async function setupRunnerEnvironment(t,{structured=false,script,configure,ssh=false}={}) {
-  const f=setupNode({structured,script:script || "appendFileSync('result.py','hello\\n');appendFileSync('report.txt','4 passed');console.log('done')"})
+export async function setupRunnerEnvironment(t,{structured=false,script,configure,ssh=false,name,baseline}={}) {
+  const f=setupNode({structured,name,script:script || "appendFileSync('result.py','hello\\n');appendFileSync('report.txt','4 passed');console.log('done')"})
   const root=f.space.root
   f.env.PATH=f.base+':'+dirname(which('git'))+':/usr/bin:/bin'
   f.space.mode=f.rule.mode='work'
   if (structured) { installHarness(f.base); f.rule.sessions=true }
-  writeFileSync(join(root,'file.txt'),'committed\n')
-  git(root,'init','-q','-b','main')
-  git(root,'add','file.txt')
-  git(root,'commit','-qm','initial')
+  if (baseline) git(f.base,'clone','--no-hardlinks',baseline,root)
+  else {
+    writeFileSync(join(root,'file.txt'),'committed\n')
+    git(root,'init','-q','-b','main')
+    git(root,'add','file.txt')
+    git(root,'commit','-qm','initial')
+  }
   writeFileSync(join(root,'file.txt'),'uncommitted')
   writeFileSync(join(root,'private.txt'),'private')
   f.policy.environments={root:join(f.base,'work'),max:4,days:12,reports:['report.txt']}

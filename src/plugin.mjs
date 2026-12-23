@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { proposeMission, publicMissionStatus } from './mission-proposals.mjs'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
@@ -15,6 +17,8 @@ const usage = [
   '/spm open    唤起桌宠和工作台',
   '/spm status    查看当前工作区任务',
   '/spm send [#工作区] [@agent] 任务    提交到工作台确认',
+  '/spm mission 目标    提议创建超级任务，规划需本机确认',
+  '/spm progress 提议编号    查看本工作区获准的进度摘要',
   '/spm recall 关键词    查找当前工作区的已确认资料',
   '/spm remember 经验    新建工作区记忆候选',
   '/spm result 任务号    查看当前工作区执行结果',
@@ -60,6 +64,16 @@ export function command(store, { agent, rawInput = '' }) {
         result = '任务 #' + job.id + ' 已交给超级精灵，等待本机确认。' + job.reason
         break
       }
+      case 'mission': case 'plan': {
+        check(s && !agent.session.header?.origin,'仅已登记工作区的主会话可以提议目标')
+        const {event}=proposeMission(store,{source:'dsh',key:'goal:'+randomUUID(),goal:text,workspace:s.id})
+        result='目标提议 #'+event+' 已提交。创建与规划需要本机确认，可输入 /spm progress '+event+' 查看获准的进度。'
+        break
+      }
+      case 'progress':
+        check(/^\d+$/.test(text) && !agent?.session?.header?.origin,'请输入提议编号')
+        result=publicMissionStatus(store,s,Number(text))
+        break
       case 'remember': {
         check(s, '请先登记当前工作区')
         const note = proposeNote(store, { scope: s.id, kind: 'memory', body: text, origin: 'dsh' })
@@ -70,7 +84,7 @@ export function command(store, { agent, rawInput = '' }) {
       case 'recall': result = recallText(store, s, text); break
       case 'result': {
         check(s && /^\d+$/u.test(text), '请在已登记的工作区输入任务号')
-        const job = store.one("SELECT * FROM jobs WHERE id=? AND space=? AND origin<>'session.turn'", Number(text), s.id)
+        const job = store.one("SELECT * FROM jobs WHERE id=? AND space=? AND origin NOT IN ('session.turn','mission.step')", Number(text), s.id)
         check(job, '当前工作区没有此任务')
         result = '#' + job.id + ' · ' + job.status + '\n' + (job.error || job.result || '尚无结果')
         break
@@ -78,7 +92,7 @@ export function command(store, { agent, rawInput = '' }) {
       case 'status': {
         const daemon = store.services().daemon
         const live = daemon?.owner && now() - daemon.heartbeat < 15000
-        const jobs = s ? store.many("SELECT * FROM jobs WHERE space=? AND origin<>'session.turn' ORDER BY id DESC LIMIT 8", s.id) : []
+        const jobs = s ? store.many("SELECT * FROM jobs WHERE space=? AND origin NOT IN ('session.turn','mission.step') ORDER BY id DESC LIMIT 8", s.id) : []
         result = [live ? '超级精灵值守中' : '后台离线，可输入 /spm open 启动',
           s ? '当前工作区 ' + s.id : '当前会话尚未关联工作区',
           ...jobs.map(j => '#' + j.id + ' · ' + j.status + ' · ' + line(j.prompt, 60)), '', usage].join('\n')
@@ -120,7 +134,7 @@ export function apply(ctx) {
   }, { global: true })
   for (const alias of ['spm']) ctx.commands.register({ name: alias, definitionId: 'super-pokemon-dsh/' + alias,
     description: '超级精灵 · 分发任务、回忆工作区资料、打开桌宠',
-    recordInput: false, input: { hint: '[open | send | status | recall | remember | result]' },
+    recordInput: false, input: { hint: '[open | send | mission | progress | status | recall | remember | result]' },
     handler(invocation) {
       try { return command(store(), invocation) }
       catch (error) { return { kind: 'error', text: line(error.message, 240) } }

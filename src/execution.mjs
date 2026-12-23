@@ -1,8 +1,9 @@
+import { jobLimit, missionJob } from './mission-ledger.mjs'
 import { EnvironmentMonitor, prepareExecution } from './environments.mjs'
 import { forJob } from './environment-ledger.mjs'
 import { runSessionJob } from './session-worker.mjs'
 import { managed } from './session-ledger.mjs'
-import { check, configAt } from './common.mjs'
+import { check, configAt, clean, redact } from './common.mjs'
 import { launchSpec, protocolFor } from './harness.mjs'
 import { runProcess, ExecutionTimeout } from './process.mjs'
 import { activityBuffer, currentRun } from './activity.mjs'
@@ -57,7 +58,7 @@ export class Workers {
       }
     }
     if (managed(job)) return runSessionJob(store,job,signal,events,save,this.remote)
-    let result, failure, issue, evidence, sent = false, reviewed = false
+    let observation, result, failure, issue, evidence, sent = false, reviewed = false
     try {
       signal.throwIfAborted()
       const {space, sources, payload} = store.read(() => {
@@ -74,6 +75,9 @@ export class Workers {
         (await (await import('./managed-docker.mjs')).managedLaunch(store,job,space,input,signal)).launch :
         launchSpec(store.config, space, job.agent, input)
       const simulated = this.runner !== runProcess
+      if (missionJob(job) && store.one("SELECT 1 FROM step_attempts WHERE job=? AND kind='test'",job.id)) {
+        if (!simulated) spec.observeExit=(code,out)=>{ observation={exitCode:code,output:clean(redact(out),4000)} }
+      }
       const beforeSend = (containerId, checkWindow) => {
         sent = store.tx(() => {
           signal.throwIfAborted()
@@ -91,7 +95,10 @@ export class Workers {
       // Injected one-shot runners receive the task on invocation. The real
       // transport runs its input-free checks before it commits this marker.
       if (simulated) beforeSend()
-      result = await this.runner(spec, { agent:job.agent, timeoutMs:store.config.timeoutSeconds * 1000, signal,
+      if (store.demo && missionJob(job)) {
+        const {runMissionDemo}=await import('./mission-demo.mjs')
+        result=await runMissionDemo(store,job,signal,events.push,value=>{ observation=value })
+      } else result = await this.runner(spec, { agent:job.agent, timeoutMs:jobLimit(store,job) * 1000, signal,
         beforeSend:simulated ? undefined : beforeSend, onEvent:events.push })
       check(typeof result === 'string' && result.trim(), '未收到有效的执行结果')
     } catch (error) {
@@ -107,6 +114,8 @@ export class Workers {
     return save(() => store.tx(() => {
       if (currentRun(store,job.id) !== job.runId) return
       flush()
+      if (observation) store.run('UPDATE step_attempts SET observation=? WHERE job=? AND run_id=?',
+        JSON.stringify(observation),job.id,job.runId)
       return settle(store, job.id, status, result, failure, issue, evidence)
     }))
   }

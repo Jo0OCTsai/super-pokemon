@@ -30,7 +30,7 @@ try {
   let archive
   if(binary) {
     const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
-    archive=join(root,'dist',meta.name+'-'+meta.version+'.tgz')
+    archive=join(root,'dist',meta.version,meta.name+'-'+meta.version+'.tgz')
   } else {
     const pack = spawnSync('npm',['pack','--ignore-scripts','--silent','--pack-destination',base],
       {cwd:root,env,encoding:'utf8',timeout:20000})
@@ -66,6 +66,9 @@ try {
     "      const command = ctx.commands.find(agent,'spm')",
     "      const status = await command.handler({agent, rawInput: ' status'})",
     "      const sent = await command.handler({agent, rawInput: ' send #sample 检查依赖'})",
+    "      const goal = await command.handler({agent,rawInput:' mission 完成离线目标'})",
+    "      const number=/#([0-9]+)/.exec(goal.text)?.[1]",
+    "      const progress = await command.handler({agent,rawInput:' progress '+number})",
     "      const recall = await ctx.tools.get('spm_recall').execute({query:'test'}, {agent})",
     "      const proposed = await ctx.tools.get('spm_propose').execute({task:'检查测试'}, {agent})",
     "      session.append('turn/start',{turn:1})",
@@ -74,7 +77,7 @@ try {
     "      session.append('turn/end',{turn:1,reason:{kind:'completed'}})",
     "      if(data) { await ctx.sessions.flush(session); leave(); await data.close() }",
     openWindow ? "      const opened=await command.handler({agent,rawInput:' open'})" : "      const opened=null",
-    "      writeFileSync('probe.json', JSON.stringify({status,sent,recall,proposed,meta,opened}))",
+    "      writeFileSync('probe.json', JSON.stringify({status,sent,goal,progress,recall,proposed,meta,opened}))",
     '    } catch (e) { console.error(e); process.exitCode=2 }',
     '    setTimeout(() => process.exit(process.exitCode || 0), 80)',
     '  }',
@@ -94,9 +97,15 @@ try {
   assert.equal(result.meta?.icon,'data:image/png;base64,'+readFileSync(join(root,'web/pikatail-256.png'),'base64'))
   assert.equal(result.status.kind, 'success')
   assert.equal(result.sent.kind, 'success')
+  assert.equal(result.goal.kind,'success',result.goal.text)
+  assert.match(result.progress.text,/等待本机确认/)
+  assert.doesNotMatch(result.progress.text,/离线目标/)
   assert.equal(JSON.parse(result.recall).workspace, 'sample')
   assert.ok(result.proposed.includes('#2'))
   const state = new Store(home)
+  assert.equal(state.one('SELECT count(*) AS n FROM mission_proposals WHERE decided IS NULL').n,1)
+  for (const table of ['missions','plans','authorization_records','handoffs'])
+    assert.equal(state.one('SELECT count(*) AS n FROM '+table).n,0)
   assert.equal(state.job(1).status, 'proposed')
   assert.equal(state.job(2).status, 'proposed')
   assert.equal(state.one('SELECT count(*) AS n FROM job_routes').n, 2)
@@ -120,7 +129,7 @@ try {
     }
   }
   state.close()
-  console.log('✓ dsh 离线安装并加载 tgz，验证中文元信息、图标、命令、Agent 工具及真实 Session 审批和结束事件。未调用模型。')
+  console.log('✓ dsh 离线安装并加载 tgz，验证中文元信息、图标、命令、目标提议与进度权限、Agent 工具及真实 Session 审批和结束事件。未调用模型。')
 } finally {
   rmSync(base, { recursive: true, force: true })
 }

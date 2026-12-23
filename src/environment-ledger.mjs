@@ -120,7 +120,7 @@ export function saveArtifact(db,id,{artifactId,job=null,runId=null,session=null,
     db.run('INSERT INTO artifacts(id,environment,job,run_id,session,turn,agent,summary,created,accepted,seal) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       ...Object.values(data),accepted,stamp(data))
     checkpoint(db,id)
-    if (!accepted) notice(db,e,'success','artifact:'+artifactId,'新成果等待验收')
+    if (!accepted && !(!db.policy && job && db.one('SELECT 1 FROM step_attempts WHERE job=?',job))) notice(db,e,'success','artifact:'+artifactId,'新成果等待验收')
     return artifactRow(db,artifactId)
   })
 }
@@ -177,14 +177,14 @@ export function checkOrigin(e) {
 // Matching a saved authorization is read-only, even for an offline node.
 // Acquisition still rechecks the actual resources before any launch.
 export function authorizedSource(db,source,e,agent) {
-  const space=agentSource(source,e.agent)
+  const space=agentSource(source,e.agent,e.plan.agentMode)
   const {plan}=e
   if (!db.demo) check(stamp(plan.adapter)===stamp(agentGrant(db.config,e.agent,plan.mode,!!space.runner)),
     '自定义 Agent 程序、参数或环境变量范围已变化，请核实原配置')
   check(e.space===space.id && (!agent || e.agent===agent) && plan.source.root===space.root &&
     (space.runnerId || db.environmentInstance)===e.instance && plan.agentMode===space.mode &&
     plan.output===space.output && plan.version===(space.agentVersion || '') &&
-    plan.owner===db.environmentInstance && plan.node===(space.runner || 'local') &&
+    plan.owner===db.environmentInstance && (plan.node===(space.runner || 'local') || db.demo && plan.simulated && plan.node==='demo-lab') &&
     plan.resource===(space.resource || '') && plan.transport===space.transport && !!plan.simulated===!!db.demo && !space.container &&
     e.cleanup==='none' && openPhases.includes(e.phase),'执行环境不可用、目标或权限已改变，请核实原环境')
   return space
@@ -207,10 +207,15 @@ export function executionSpace(db,spaceId,id,agent) {
     quickCheck(db.home,e)
   }
   return {...space,...location({...space,...copyLocation(e)}),environment:id,intent:e.intent,
-    environmentMode:plan.mode,physical:e.physical,agent:e.agent}
+    environmentMode:plan.mode,physical:e.physical,agent:e.agent,
+    ...(e.resources.receipt?{receipt:stamp(e.resources.receipt),verification:!!e.resources.receipt.verification}:{})}
 }
-export const bindingOf=space=>space.environment?{environment:space.environment,intent:space.intent,physical:space.physical}:{}
-export function forJob(db,job) { return executionSpace(db,job.space,job.environment,job.agent) }
+export const bindingOf=space=>space.environment?{environment:space.environment,intent:space.intent,physical:space.physical,
+  ...(space.receipt?{receipt:space.receipt,verification:space.verification}:{})}:{}
+export function forJob(db,job) {
+  const space=executionSpace(db,job.space,job.environment,job.agent)
+  return job.origin==='mission.step'?{...space,workflow:true}:space
+}
 export function reserveCopy(db,job,runId) {
   if (!job.environment) return
   const e=environmentRow(db,job.environment)

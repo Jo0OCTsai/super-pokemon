@@ -1,3 +1,4 @@
+import { jobLimit } from './mission-ledger.mjs'
 import { check, now, which } from './common.mjs'
 import { directoryIdentity } from './harness.mjs'
 import { runProcess, ExecutionTimeout } from './process.mjs'
@@ -14,7 +15,7 @@ import { demoSession } from './session-demo.mjs'
 export async function runSessionJob(store,job,signal,events,save,remote) {
   let sent=false,answer,failure,evidence,issue
   const {runId}=job
-  const deadline=now()+store.config.timeoutSeconds*1000
+  const deadline=now()+jobLimit(store,job)*1000
   try {
     const {s,t,space}=store.read(()=>activeScope(store,job,runId))
     const input=turnInput(store,job)

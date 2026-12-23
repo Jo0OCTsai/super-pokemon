@@ -107,7 +107,7 @@ const Env=(()=>{
       ${more}${hint(footer)}</section>`
   }
   function trail(e,review=false) {
-    return `<div class="env-trail">${action('env/list','所有环境','link','back')}${icon('next',13)}
+    return `<div class="env-trail">${e.mission?action('mission/open/'+e.mission,'返回超级任务','link','back'):action('env/list','所有环境','link','back')}${icon('next',13)}
       ${review?action('env/open/'+e.id,esc(heading(e)),'link ell'):`<b class="ell">${esc(heading(e))}</b>`}
       ${review?icon('next',13)+'<b>成果验收</b>':''}</div>`
   }
@@ -116,7 +116,7 @@ const Env=(()=>{
     return action('env/retain/'+e.id,e.retained?'解除保留':'保留环境','ghost','archive')
   }
   function continuation(e) {
-    if (e.session) return action('chat/open/'+e.session,e.lifecycle==='open'?'继续会话':'查看会话','ghost','chat')
+    if (e.session) return action('chat/open/'+e.session,!e.mission && e.lifecycle==='open'?'继续会话':'查看会话','ghost','chat')
     if (!e.available) return ''
     return action('env/task/'+e.id,e.latest?'继续修改':'新建任务',e.latest?'ghost':'btn',e.latest?'edit':'plus')
   }
@@ -139,7 +139,7 @@ const Env=(()=>{
     const available=e.cleanup==='none' && !e.busy && !live(e)
     const removed=e.cleanup==='cleaned'
     const needs=failed(e)||e.phase==='unknown'
-    const canClean=!!r.copyId && e.plan.grants?.cleanup!==false && !e.busy && !e.retained && !live(e) && e.phase!=='unknown' && (!e.session || e.lifecycle==='archived') && (!removed || !!(r.profileId && !r.profileRemoved))
+    const canClean=!e.mission && !!r.copyId && e.plan.grants?.cleanup!==false && !e.busy && !e.retained && !live(e) && e.phase!=='unknown' && (!e.session || e.lifecycle==='archived') && (!removed || !!(r.profileId && !r.profileRemoved))
     const status=`<section class="panel env-info col">
       <div class="between wrap"><div class="group">${round(symbol(e.mode),light(e))}
         <div><h2>${esc(mode(e.mode))}</h2>${hint((e.remote?'Runner · '+e.node:'本机')+' · '+short(e.id)+(e.copyPresent?' · 副本 '+size(e.bytes):''))}</div>
@@ -163,18 +163,18 @@ const Env=(()=>{
       ${e.remote?notice('成果存放于原节点，仅同步摘要。离线时可查看上次登记。读取文件和导出需显式授权。','ssh'):''}
       <div class="group wrap env-actions">
         ${available&&!needs?action('env/inspect/'+e.id,'检查现场','small-btn','search'):''}
-        ${available&&!needs && !e.currentRun?action('env/collect/'+e.id,'收集成果','small-btn','diff'):''}
+        ${available&&!needs && !e.mission && !e.currentRun?action('env/collect/'+e.id,'收集成果','small-btn','diff'):''}
         ${t && r.running && !e.busy?action('env/stop/'+e.id,'停止容器','small-btn','stop'):''}
         ${!removed && !e.busy?action('env/recover/'+e.id,'核实与恢复',needs?'btn':'small-btn','retry'):''}
         ${e.simulated && available && !needs?action('env/fault/'+e.id,'模拟异常','small-btn','error'):''}
         ${retention(e)}
         ${canClean?action('env/cleanup/'+e.id,'回收资源','danger','archive'):''}
       </div>
-      ${!canClean&&!removed?hint(p.grants?.cleanup===false?'此环境的回收权限仅限节点管理员。':e.busy||live(e)?'仍有运行、排队或待核实任务。':e.phase==='unknown'?'请先核实环境与资源身份。':
+      ${!canClean&&!removed?hint(e.mission?'超级任务仍在使用此环境，结束任务后可以回收。':p.grants?.cleanup===false?'此环境的回收权限仅限节点管理员。':e.busy||live(e)?'仍有运行、排队或待核实任务。':e.phase==='unknown'?'请先核实环境与资源身份。':
         e.retained?'手动保留中，请先解除保留。':!r.copyId?'请先核实上次创建操作与实际资源。':'请先归档关联会话。'):''}
     </section>`
     const jobs=e.jobs.map(j=>action('job/'+j.id,'#'+j.id+' · '+esc(j.status==='succeeded'?'执行成功':jobTheme(j)?.[2] || j.status),'small-btn')).join('')
-    const verbs={container_missing:'核实容器缺失',create:'创建环境',admit:'检查授权',execute:'执行',session_clear:'清理会话记录',collect:'收集成果',accept:'验收成果',retain:'保留',release:'解除保留',
+    const verbs={handoff:'交接核对',container_missing:'核实容器缺失',create:'创建环境',admit:'检查授权',execute:'执行',session_clear:'清理会话记录',collect:'收集成果',accept:'验收成果',retain:'保留',release:'解除保留',
       cleanup:'回收',recover:'核实恢复',docker_create:'创建容器',docker_start:'启动容器',docker_stop:'停止容器',export:'导出',inspect:'检查现场',stop:'停止'}
     const entries=e.operations.map(o=>`<div class="env-op"><span>${esc(verbs[o.kind] || o.kind)}</span>
       <span class="ell" title="${esc(o.detail)}">${esc(o.detail || short(o.id))}</span>

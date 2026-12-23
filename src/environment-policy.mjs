@@ -26,7 +26,9 @@ export function agentGrant(config,id,mode,remote=false) {
   check(passEnv.every(name=>redact(name)===name),'变量名疑似包含凭据，请核实授权范围')
   return {digest:stamp([id,bin,args,versionFlag,passEnv,acp]),passEnv}
 }
-export function agentSource(space,agent=space.agent) {
+export function agentSource(space,agent=space.agent,access=space.mode) {
+  check(access===space.mode || access==='plan','副本权限超出工作区授权')
+  if (access!==space.mode) space={...space,mode:access}
   if (!space.runner || agent===space.agent) return space
   const pins=space.environmentAgents ?? {}
   check(!space.container && Object.hasOwn(pins,agent) && cliVersion(pins[agent]),
@@ -34,7 +36,8 @@ export function agentSource(space,agent=space.agent) {
   return {...space,agent,agentVersion:pins[agent]}
 }
 export function nodeGrants(rule) {
-  return {sessions:!!rule.sessions,transfer:!!rule.transfer,cleanup:!!rule.cleanup,discard:!!rule.discard}
+  return {sessions:!!rule.sessions,transfer:!!rule.transfer,cleanup:!!rule.cleanup,discard:!!rule.discard,
+    ...(rule.receive?{receive:true}:{}),...(rule.verify?{verify:true}:{})}
 }
 export const copyModes=['worktree','copy','docker']
 export function reportRules(paths=[]) {

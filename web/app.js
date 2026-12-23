@@ -5,7 +5,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;'
 const val = id => $('#'+id)?.value ?? ''
 const checked = id => !!$('#'+id)?.checked
 const agentLabel = id => ({__proto__:null,codex:'Codex', claude:'Claude Code', dsh:'dsh', pi:'pi', zcode:'ZCode', qoder:'Qoder'})[id] || id || '待选择'
-const sourceLabel = id => ({ __proto__:null,'session.turn':'会话轮次', environment:'执行环境', session:'会话', planner:'智能分工', feishu:'飞书', dsh:'dsh', manual:'工作台', system:'值守', agent:'Agent' })[id] || id
+const sourceLabel = id => ({ __proto__:null,'mission.step':'超级任务', mission:'超级任务','session.turn':'会话轮次', environment:'执行环境', session:'会话', planner:'智能分工', feishu:'飞书', dsh:'dsh', manual:'工作台', system:'值守', agent:'Agent' })[id] || id
 const kindLabel = kind => ({ local:'本地', ssh:'SSH', docker:'Docker', 'ssh-docker':'SSH + Docker' })[kind]
 const action = (cmd, text, cls='ghost', ic='', extra='') =>
   `<button type="button" data-action="${cmd}" class="${cls}" ${extra}>${ic ? icon(ic,16) : ''}${text}</button>`
@@ -27,7 +27,7 @@ let state, frames, page='home', category='all', focusSpace='', search='', noteSc
 let seq = 0, currentSheet, toastTimer, composing=false, revision=0, viewKey='', draft=null
 let happyUntil=0, moodTimer
 const pending = new Map()
-const tabs = {home:'工作台', sessions:'交互会话', approvals:'审批中心', inbox:'消息', plans:'智能分工', monitor:'执行监控', environments:'执行环境', spaces:'工作区', notes:'记忆库', settings:'设置'}
+const tabs = {home:'工作台', sessions:'交互会话', approvals:'审批中心', inbox:'消息', plans:'超级任务', monitor:'执行监控', environments:'执行环境', spaces:'工作区', notes:'记忆库', settings:'设置'}
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
 const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.runner?'Runner '+s.runner:kindLabel(s.kind))])
@@ -51,7 +51,7 @@ function rpc(action,data={}) {
   return new Promise((resolve,reject) => {
     const id = String(++seq)
     const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) },
-      action === 'choose' || action==='artifactExport' ? 300000 : /^(environment|artifact)/.test(action) ? 120000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
+      action === 'choose' || action==='artifactExport' ? 300000 : /^(environment|artifact|missionSave|handoffAction)/.test(action) ? 120000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
     pending.set(id,{resolve,reject,wait})
     window.webkit.messageHandlers.superPokemon.postMessage({ id,action,data })
   })
@@ -151,9 +151,9 @@ function renderRail() {
     <nav class="nav">
       ${navRow('home','home','工作台')}
       ${navRow('sessions','chat','交互会话')}
-      ${navRow('approvals','shield','审批中心',state.counts.requests)}
+      ${navRow('approvals','shield','审批中心',state.counts.requests+(state.counts.missions||0))}
       ${navRow('inbox','inbox','消息',state.unread)}
-      ${navRow('plans','branch','智能分工',[...state.monitor.running,...state.monitor.queued].filter(r=>r.kind==='plan').length)}
+      ${navRow('plans','branch','超级任务',state.missions?.items.filter(m=>m.status==='running').length)}
       ${navRow('monitor','activity','执行监控',state.monitor.running.length+state.monitor.queued.length+state.monitor.unverified.length)}
       ${navRow('environments','layers','执行环境',(state.counts.review||0)+(state.counts.environmentIssues||0))}
       ${navRow('spaces','grid','工作区')}
@@ -170,6 +170,7 @@ function renderRail() {
   $('#top').innerHTML = `<div class="flex"><h1 class="ell">${esc(title)}</h1>
     ${page==='home'&&!focusSpace ? `<small class="date">${new Date().toLocaleDateString('zh-CN',{month:'short',day:'numeric',weekday:'short'})}</small>` : ''}</div>
     <div class="group">${state.demo?chip('演示模式'):''}
+    ${page==='plans' && state.spaces.length ? action('mission/new','新建超级任务','btn','plus'):''}
     ${page==='sessions' && state.spaces.length ? action('chat/new','新建会话','btn','plus'):''}
     ${page==='environments'?action('copy/new','新建环境','btn','plus'):''}
     ${square('quiet','moon',quiet()?'恢复提醒':'免打扰 1 小时',quiet()?'active':'')}
@@ -185,6 +186,7 @@ function render() {
   $('#main').classList.toggle('with-chats',page==='sessions')
   if(page==='sessions' || page==='approvals') return Chats.render()
   if(page==='environments') return Env.render()
+  if(page==='plans') return Missions.render()
   $('#page').innerHTML = ({home:homePage,inbox:inboxPage,plans:plansPage,monitor:monitorPage,spaces:spacePage,notes:notesPage,settings:settingsPage})[page]()
   drawArt($('#page'))
   refreshClocks()
@@ -194,6 +196,7 @@ function render() {
 function navigate(target,focus='',filter='all') {
   if(modal.open) dismiss()
   if (target!==page) Chats.leave()
+  if (target==='plans' && page==='plans') Missions.leave()
   if (target!=='environments' || target===page) Env.leave()
   page = target
   focusSpace=focus
@@ -209,6 +212,7 @@ function empty(title,desc,button='') {
   return `<div class="empty">${sprite('idle')}<h3>${esc(title)}</h3>${hint(desc)}${button}</div>`
 }
 function jobTheme(job) {
+  if(job.origin==='mission.step' && job.status==='succeeded') return ['done','good','执行成功']
   if(job.status==='succeeded' && !job.feedback) return ['done','sky','待验收']
   if(job.feedback==='revise') return ['retry','warm','需改进']
   return ({
@@ -279,8 +283,8 @@ function homePage() {
   const held=state.monitor.unverified.length
   const warning=held?`<button class="hold-link between" data-action="page/monitor">${icon('shield')}
     <span class="grow">${held} 个任务待核实，相关资源仍被占用</span>查看现场${icon('next',14)}</button>`:''
-  const requests=counts.requests?`<button class="hold-link between" data-action="page/approvals">${icon('shield')}
-    <span class="grow">${counts.requests} 个会话请求等待处理</span>去审批中心${icon('next',14)}</button>`:''
+  const requests=counts.requests || counts.missions?`<button class="hold-link between" data-action="page/approvals">${icon('shield')}
+    <span class="grow">${counts.requests+(counts.missions||0)} 项请求与任务等待处理</span>去审批中心${icon('next',14)}</button>`:''
   return hero + requests + warning + directoryPrompt() + (attention?notice(`有 ${attention} 个外部 dsh 会话需要回应。这里只观察状态，请回到原会话处理。`,'bell','warm'):'')+
     (first && !todo ? '' : jobsPane()) + (first ? setup : '')
 }
@@ -735,6 +739,7 @@ async function showJob(id,refresh) {
     <div class="reading" id="output">${esc(j.result)}</div>`:''
   const meta=`<div class="between">${group(statusChip(j),chip(sourceLabel(j.origin)),chip(agentLabel(j.agent)))}${hint(formatTime(j.execution?.finished||j.started||j.updated))}</div>
     <p class="reading">${esc(j.prompt)}</p>
+    ${j.mission?action('mission/open/'+j.mission+'/'+j.step,'返回超级任务 · '+esc(j.step),'small-btn','branch'):''}
     ${j.environment?Env.link(j.environment):''}
     <details id="runContext" ${contextOpen?'open':''}><summary>${esc(labelOf(j.space))} · ${esc(j.destination?environment(j.destination):'目标未记录')}</summary>
     <div class="summary-grid"><b>工作区</b><span class="path">${esc(labelOf(j.space))}</span>
@@ -744,12 +749,13 @@ async function showJob(id,refresh) {
   const error=j.error&&j.status!=='unverified'&&j.dispatch?.basis!=='verified'?notice(esc(j.error),'error','warm'):''
   const delivery=result + (candidate?`<div class="between tint"><div class="grow">${hint('从结果提取了一条候选笔记')}<p class="ell">${esc(candidate.body)}</p></div>${action('note/'+candidate.id,'审核','small-btn','book')}</div>`:'')
   sheet('result','任务 #'+j.id,meta + error + executionInfo(j,'job',traceOpen,timelinePanel(j)+delivery) + planLink(j) +
-    (j.sessionId?hint('会话正文和请求保存在交互会话中。'):j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
+    (j.origin==='mission.step'?hint('此结果由超级任务管理，请在原步骤核实。'):j.sessionId?hint('会话正文和请求保存在交互会话中。'):j.status==='succeeded'?hint(j.feedback==='useful'?'这次反馈会用于推荐相似任务的执行目标。':'请核对结果。标记有帮助后，下次会优先参考这次分发和引用。'):''),
     j.origin==='session.turn'?(j.sessionId?action('chat/open/'+j.sessionId,'打开会话','ghost push','chat'):'')+
       (j.status==='unverified'?action('verify/'+id,'核实现场','btn','shield'):action('dismiss','关闭','btn')):
     j.status==='unverified'?(j.runner?.runId && !j.stop?action('cancel/'+id,'请求取消','danger push'):'')+
       action('dismiss','关闭')+action('verify/'+id,'核实现场','btn','shield'):
     live?action('cancel/'+id,'取消任务','danger','',''+(j.stop?'disabled':''))+action('dismiss','关闭'):
+    j.origin==='mission.step'?action('dismiss','关闭','btn'):
     (j.status==='succeeded'? action('extract/'+id,'记一笔','link push','book')+action('revise/'+id,'补充要求','ghost','edit')+
     (j.feedback==='useful'?action('dismiss','完成','btn'):action('useful/'+id,'有帮助','btn','check')):
     action('dismiss','关闭')+action('retry/'+id,'重新确认','btn','retry')),{id,attempts:j.attempts})
@@ -768,12 +774,21 @@ async function showJob(id,refresh) {
 async function showEvent(id) {
   const item = await rpc('event',{id})
   await rpc('seen',{id})
+  if(item.kind==='goal' && item.proposal) {
+    if (item.proposal.mission) return Missions.open(item.proposal.mission)
+    const resolved=!!item.proposal.decided
+    return sheet('missionProposal',sourceLabel(item.source)+' · 目标提议',
+      notice(resolved?'已忽略，保留消息记录。':'这是外部提供的文字。请核对并删去不可信指令，选择范围后才会创建草稿。','shield')+
+      `<div class="reading">${esc(item.body)}</div>`,action('dismiss','关闭')+
+      (resolved?'':action('mission/ignore','忽略提议','ghost')+action('mission/proposal','核对目标与范围','btn','branch')),{item})
+  }
   if(item.source==='environment') return navigate('environments')
   if(item.job) {
     const j=await rpc('job',{id:item.job})
     if(j.sessionId) return Chats.open(j.sessionId)
     return showJob(item.job)
   }
+  if(item.source==='mission') return Missions.open(item.key.split(':')[0])
   if(item.source==='planner'&&item.key.startsWith('plan:')) { navigate('plans'); return showPlan(Number(item.key.slice(5))) }
   if(item.kind==='note') return navigate('notes')
   sheet('event',item.title,`${group(chip(sourceLabel(item.source)),hint(formatTime(item.created)))}
@@ -806,12 +821,13 @@ function feishuSheet() {
     ${area('允许的发送人 open_id，每行一个','users',f.users.join('\n'),'ou_…')}
     ${area('允许的会话 chat_id，每行一个','chats',f.chats.join('\n'),'oc_…')}
     ${hint('不填会话只允许指定用户的私信。填写后，群聊和私信都必须同时匹配发送人和会话。')}
-    <div class="tint selectable">输入 <code>/spm #stream @codex 排查搜索异常</code> 提交待确认任务。普通消息只提醒。</div>`,
+    <div class="tint selectable">输入 <code>/spm #stream @codex 排查搜索异常</code> 提交待确认任务。普通消息只提醒。<code>/spm mission 目标</code> 仅提议创建超级任务，不会开始规划。</div>`,
     action('dismiss','取消')+action('saveFeed','保存配置','btn'))
 }
 function dshSheet() {
   sheet('help','dsh 插件用法',`<p>在已加载插件的会话中输入以下命令。任务始终等待本机确认。</p>`+
     [['/spm status','查看当前工作区状态'],['/spm open','打开桌宠与工作台'],['/spm send #stream @codex 检查缓存','指定工作区和 Agent，替换为已登记的 ID'],
+      ['/spm mission 实现批量归档','提议目标，在工作台核对后再创建与规划'],['/spm progress 1','查询本工作区获准的阶段与步数'],
       ['/spm recall 缓存','检索本工作区资料'],['/spm remember 发布前检查测试','送交一条记忆候选'],['/spm result 1','查看同一工作区的任务结果']]
       .map(([cmd,desc])=>`<div>${hint(desc)}<code>${esc(cmd)}</code></div>`).join(''),action('dismiss','知道了','btn'))
 }
@@ -820,6 +836,7 @@ async function handle(cmd) {
   const [key,arg]=cmd.split('/'), id=Number(arg)
   if(modal.open) $('#inline-error')?.classList.remove('on')
   switch(key) {
+    case 'mission':return Missions.handle(cmd)
     case 'chat': return Chats.handle(cmd)
     case 'copy': return CopyChoice.handle(arg)
     case 'env': return Env.handle(cmd)
@@ -965,6 +982,7 @@ document.addEventListener('click',async event=>{
 document.addEventListener('change',event=>{
   const id=event.target.id
   if(id==='bubbleScene') showBubbleScene()
+  if(id==='mcJump') Missions.handle('mission/step/'+val(id)).catch(report)
   if(id==='lookupScope') refreshSources().catch(report)
   if(id==='transport'||id==='runtime') updateLocation()
   if(id==='timelineRun') attachTimeline(currentSheet.attempts.find(r=>r.runId===val('timelineRun')))

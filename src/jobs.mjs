@@ -1,3 +1,5 @@
+import { jobLimit, missionJob, protectCopy } from './mission-ledger.mjs'
+import { dispatchAllowed } from './handoffs.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { finishTurn, jobTurn, managed, runnerSession, setTurnRun, turnInput, turnPlan, withdrawTurn } from './session-ledger.mjs'
 import { forJob, executionSpace, bindingOf, reserveCopy, copyPhase, endCopy } from './environment-ledger.mjs'
@@ -55,7 +57,7 @@ export function jobView({ plan, ...job }) {
 }
 export function submit(store, input, recommendation = null) {
   const { origin = 'manual', event = null, parent = null } = input
-  check(origin!=='session.turn','外部事件不能创建会话轮次')
+  check(origin!=='session.turn' && origin!=='mission.step','外部事件不能创建会话轮次')
   const prompt = clean(input.prompt, 6001)
   check(prompt && prompt.length <= 6000, '任务字数应为 1 至 6000')
   check(redact(prompt) === prompt, '任务疑似包含凭据，请移除后再提交')
@@ -68,6 +70,7 @@ export function submit(store, input, recommendation = null) {
     const space = input.space || route.space
     if (input.environment!=null) check(space && input.environment && origin==='manual' && !event && process.env.SUPER_POKEMON_WORKER!=='1',
       '外部提议不能绑定独立执行环境')
+    protectCopy(store,input.environment)
     const s = space ? executionSpace(store,space,input.environment,input.agent) : null
     const agent = input.agent || (input.environment?s.agent:route.space === space && route.agent) || s?.agent || null
     if (agent) check(store.agents.includes(agent), 'Agent 未注册')
@@ -93,6 +96,7 @@ export function approve(store, id, edits = {}, followup = null, previewItems) {
     const job = store.job(id)
     check(job.status === 'proposed', '任务已处理，不能重复分发')
     const environment=edits.environment || job.environment || null
+    protectCopy(store,environment)
     const space = executionSpace(store,edits.space || job.space,environment,edits.agent || job.agent)
     if (environment) check(!store.one("SELECT 1 FROM managed_sessions WHERE environment=?",environment),
       '这个工作副本属于交互会话，请在原会话中继续')
@@ -131,6 +135,7 @@ export function reserveRunner(store,id) {
 export function retry(store, id, correction = '') {
   return store.tx(() => {
     const job = store.job(id)
+    check(!missionJob(job),'请在超级任务中重试步骤，以保留版本和交接记录')
     check(!managed(job),'交互会话请在原会话继续，不可重试旧轮次')
     const held = job.space && blockingJob(store, job.environment ? forJob(store,job) : store.requireSpace(job.space), { unverifiedOnly:true })
     check(!held, '任务 #' + held?.id + ' 仍占用相关资源，请先核实现场')
@@ -178,13 +183,13 @@ export function cancel(store, id) {
   })
 }
 function review(store, job, reason = '配置或任务资料发生变化，请复核') {
-  if (managed(job)) {
+  if (managed(job) || missionJob(job)) {
     if (job.status==='running') {
       settle(store,job.id,'failed','',reason,null,'not_sent')
     } else {
       cancel(store,job.id)
       store.run('UPDATE jobs SET error=? WHERE id=?',reason,job.id)
-      finishTurn(store,job,'failed','',reason)
+      if (managed(job)) finishTurn(store,job,'failed','',reason)
     }
     return
   }
@@ -226,7 +231,7 @@ export function reservedRunnerId(store,job) {
 function saveLookup(store,job,space,runId,{payload,sources}) {
   const target = contract(store.config,space,job.agent)
   const input=managed(job)?turnInput(store,job):buildPrompt(job,space,payload)
-  const request = requestFor({...job,runId},target,input,store.config.timeoutSeconds,runnerSession(store,job,space))
+  const request = requestFor({...job,runId},target,input,jobLimit(store,job),runnerSession(store,job,space))
   request.fingerprint = fingerprint({node:space.runner,instance:space.runnerId},request)
   const lookup = JSON.stringify({request,sources:sourceRefs(sources)})
   store.run('UPDATE runner_keys SET lookup=?,seal=? WHERE job=?',lookup,lookupSeal(job,runId,lookup),job.id)
@@ -253,7 +258,7 @@ export function claim(store) {
     const job = next && store.job(next.id)
     if (!job) return
     let space
-    try { space=forJob(store,job) }
+    try { check(dispatchAllowed(store,job),'缺少步骤登记'); space=forJob(store,job) }
     catch { return review(store,job,'执行环境身份或配置已变化，请核实原工作副本') }
     const approvedRunner = approvedDestination(job.plan)?.runner
     const reserved = approvedRunner && reservedRunnerId(store,job)
@@ -269,18 +274,19 @@ export function claim(store) {
       catch { return review(store,job) }
     }
     if (!!space.runner!==!!reserved || !authorizedPlan(store,job,space,context?.payload?.items)) return review(store,job)
+    const started = now()
     if (reserved) {
-      try { saveLookup(store,job,space,reserved,context) }
+      try { saveLookup(store,{...job,started},space,reserved,context) }
       catch (e) {
         if (e instanceof RunnerError) return review(store,job,e.message)
         throw e
       }
     }
-    const started = now()
     store.run("UPDATE jobs SET status='running',started=?,updated=? WHERE id=?", started, started, job.id)
     store.run("INSERT INTO job_dispatch(job,connection) VALUES(?,'preparing')", job.id)
-    startRecord(store, 'job', job.id, job.updated, started, store.config.timeoutSeconds)
+    startRecord(store, 'job', job.id, job.updated, started, jobLimit(store,{...job,started}))
     const runId = startRun(store,job,managed(job)?'session':protocolFor(store.config,job.agent,space),started,reserved)
+    if (job.environment) store.run('UPDATE step_attempts SET run_id=? WHERE job=?',runId,job.id)
     setTurnRun(store,job,runId)
     reserveCopy(store,job,runId)
     store.markDirty(job.space)
@@ -297,6 +303,8 @@ export function beginDispatch(store, job, sources, containerId = null, prepared,
     check(!!space.runner===!!runner,'Runner 需要独立的派发登记')
     check(preparing(dispatchRecord(store, job.id)), '任务已派发')
     if (job.runId) check(currentRun(store,job.id) === job.runId,'执行尝试已失效')
+    try { check(dispatchAllowed(store,current),'缺少步骤登记') }
+    catch (e) { review(store,current,e.message); return false }
     const currentPlan = authorizedPlan(store, current, space)
     if (!currentPlan || current.plan !== job.plan || current.prompt !== job.prompt ||
         current.space !== job.space || current.agent !== job.agent ||
@@ -492,7 +500,8 @@ export function settle(store, id, status, output = '', error = '', issue = null,
       unverified:['执行状态待核实，资源仍受保护', 'error'],
     }[status]
     check(state, '结束状态无效')
-    const { text, note } = status === 'succeeded' && !managed(job) ? extractCandidate(clean(redact(output), 48000)) : { text:'' }
+    const { text, note } = status === 'succeeded' && !managed(job) ?
+      (missionJob(job)?{text:clean(redact(output),48000)}:extractCandidate(clean(redact(output),48000))) : { text:'' }
     const message = hold ? ({
       cancelled:'已请求取消，本机连接已结束',timeout:'执行超时，本机连接已结束',
       interrupted:'后台曾中断',lost:'连接异常结束',
@@ -508,7 +517,7 @@ export function settle(store, id, status, output = '', error = '', issue = null,
     finishTurn(store,job,status,output,message)
     if (confirmed) store.run("UPDATE events SET seen=1 WHERE source='agent' AND key=?",'runner-hold:'+id)
     if (note) proposeNote(store, { ...note, scope:job.space, job:id, origin:job.agent })
-    store.emit({ source:'agent', key:'end:' + id, kind:state[1], space:job.space, job:id,
+    if (!missionJob(job) && !(managed(job) && store.one('SELECT 1 FROM step_attempts WHERE job=?',id))) store.emit({ source:'agent', key:'end:' + id, kind:state[1], space:job.space, job:id,
       title:managed(job)?'交互会话 · '+(status==='succeeded'?'本轮完成':state[0]):job.space + ' · #' + id + ' ' + state[0],
       body:managed(job)?'请打开原会话查看。':message || (remote ? '结果已保存在本机，请打开任务详情查看。' : line(text, 180)) })
     store.markDirty(job.space)
@@ -549,6 +558,7 @@ export function feedback(store, id, value) {
   return store.tx(() => {
     const job = store.job(id)
     check(!managed(job),'交互消息不参与工作区反馈')
+    check(!missionJob(job),'请在超级任务中核实步骤与成果')
     check(job.status === 'succeeded' && ['useful', 'revise'].includes(value), '只可评价成功返回的任务')
     if (job.feedback === value) return job
     const delta = Number(value === 'useful') - Number(job.feedback === 'useful')

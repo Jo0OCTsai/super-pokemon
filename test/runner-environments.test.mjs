@@ -185,12 +185,12 @@ test('Runner v3 · v2 双库升级保留登记，策略重叠和来源重复被�
   const f=setupNode()
   t.after(f.close)
   const db=new RunnerStore(f.home)
-  db.db.exec('DROP TABLE artifacts; DROP TABLE environment_operations; DROP TABLE environments; DROP TABLE registry.environments;DROP TABLE environment_withdrawals;DROP TABLE registry.environment_withdrawals; PRAGMA user_version=2; PRAGMA registry.user_version=2;')
+  db.db.exec('ALTER TABLE runs DROP COLUMN test_output; DROP TABLE artifacts; DROP TABLE environment_operations; DROP TABLE environments; DROP TABLE registry.environments;DROP TABLE environment_withdrawals;DROP TABLE registry.environment_withdrawals; PRAGMA user_version=2; PRAGMA registry.user_version=2;')
   db.close()
   assert.throws(()=>new RunnerStore(f.home),/upgrade/)
-  assert.deepEqual(upgradeRunner(f.home),{node:f.space.runner,instance:f.space.runnerId,from:2,version:3})
+  assert.deepEqual(upgradeRunner(f.home),{node:f.space.runner,instance:f.space.runnerId,from:2,version:4})
   const changed=new RunnerStore(f.home)
-  try { assert.equal(changed.one('PRAGMA registry.user_version').user_version,3) }
+  try { assert.equal(changed.one('PRAGMA registry.user_version').user_version,4) }
   finally {changed.close()}
   f.rule.copies=['worktree']
   f.write()

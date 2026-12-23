@@ -1,3 +1,4 @@
+import { jobLimit } from './mission-ledger.mjs'
 import { check, configAt, now } from './common.mjs'
 import { currentRun, appendRemote, remoteActivityIntact } from './activity.mjs'
 import { approvedDestination, uuid } from './targets.mjs'
@@ -91,7 +92,7 @@ function boundJob(store,row) {
 
 const phases = ['registered','starting','running','stopped','unknown','stale','verified']
 function pageEntries(row,page,interactive) {
-  requireRunner(fields(page,['type','runId','fingerprint','ticket','phase','after','high','first','ack','cancelAck','events','proof','answer',...(interactive?['session']:[])]) &&
+  requireRunner(fields(page,['type','runId','fingerprint','ticket','phase','after','high','first','ack','cancelAck','events','proof','answer',...(interactive?['session']:[]),...('testOutput' in page?['testOutput']:[])]) &&
     page.type==='page' && page.runId===row.run_id && page.fingerprint===row.fingerprint && page.ticket===row.ticket,'conflict')
   requireRunner(phases.includes(page.phase) && count(page.after) && count(page.high) &&
     count(page.first) && page.first>=1 && page.first<=page.high+1 && page.high<=100000000 &&
@@ -184,6 +185,9 @@ export function applyRunnerPage(store,id,hello,page) {
     const {job,place,active} = boundJob(store,row)
     requireRunner(remoteActivityIntact(store,row),'inconsistent')
     validateHello(hello,place)
+    if (page && Object.hasOwn(page,'testOutput')) requireRunner(page.proof && typeof page.testOutput==='string' &&
+      page.testOutput.length<=4000 && page.phase==='stopped' && JSON.parse(job.plan)?.verification===true &&
+      store.one("SELECT 1 FROM step_attempts WHERE job=? AND run_id=? AND kind='test'",id,row.run_id),'inconsistent')
     const part = pageEntries(row,page,managed(job))
     if (!part) return
     const {rows,gap,cursor,hole} = part
@@ -228,6 +232,8 @@ export function applyRunnerPage(store,id,hello,page) {
     requireRunner(success ? typeof page.answer==='string' && page.answer.length<=48000 && page.answer.trim() : page.answer===null)
     const answer = success ? cleanAnswer(page.answer) : ''
     requireRunner(!success || answer)
+    if (page.testOutput!=null) store.run('UPDATE step_attempts SET observation=? WHERE job=? AND run_id=?',
+      JSON.stringify({exitCode:proof.exitCode,output:page.testOutput}),id,row.run_id)
     store.run("UPDATE runner_runs SET proof=?,link='closed' WHERE job=?",JSON.stringify(proof),id)
     bindRunner(store,job)
     settle(store,id,proof.outcome,answer,proof.outcome==='failed' || proof.issue==='declined'?(issues[proof.issue] ?? issues.execution):'',
@@ -272,7 +278,7 @@ export class RunnerSync {
       const target = contract(store.config,space,job.agent)
       const session=runnerSession(store,job,space)
       if (session) await negotiate(this.rpc,space,signal)
-      const request = requestFor(job,target,input,store.config.timeoutSeconds,session)
+      const request = requestFor(job,target,input,jobLimit(store,job),session)
       fp = fingerprint({node:space.runner,instance:space.runnerId},request)
       requireRunner(runnerLookup(store,job.id,job.runId).request.fingerprint===fp,'inconsistent')
       deadline = now()+request.timeoutSeconds*1000

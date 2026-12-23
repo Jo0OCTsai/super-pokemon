@@ -195,6 +195,7 @@ const Chats=(()=>{
       ${agentTag(s)}<div class="grow"><div class="group"><h2 class="ell" title="${esc(s.title)}">${esc(s.title)}</h2>${status(s)}</div>
       <div class="ell sub" title="${esc(showPath(s.target))}">${esc(info)}</div></div>
       ${s.lifecycle!=='open'?action('chat/resume','恢复','small-btn','retry',s.canResume?'':'disabled'):''}
+      ${s.mission?square('mission/open/'+s.mission+'/'+s.step,'branch','返回超级任务 · '+s.step):''}
       ${s.environment?square('env/open/'+s.environment,'layers','执行环境与成果'):''}
       ${square('chat/manage','dots','会话详情与管理')}</div>`
   }
@@ -391,11 +392,14 @@ const Chats=(()=>{
       `<span>${s.jobId?'下一轮':'Enter 发送'}</span>`)
     const input=$('#chatText'),send=$('#chatSend')
     input.disabled=!s.canSend
+    send.hidden=!!s.mission
+    $('#chatModes').hidden=!!s.mission
+    input.hidden=!!s.mission
     send.disabled=!s.canSend || !input.value.trim() || sending
     $('#chatStop').hidden=!s.canInterrupt
     const text=sendMode==='follow_up'?'跟进':s.canSteer && sendMode==='auto'?'追加':s.jobId?'排队':'发送'
     patch(send,icon('plane',16)+text)
-    const info=!s.canSend?(s.status==='disconnected'?'连接中断期间，暂停发送和审批。':
+    const info=s.mission?'由超级任务管理，请在原步骤发起后续执行。':!s.canSend?(s.status==='disconnected'?'连接中断期间，暂停发送和审批。':
       s.reason?'请核对原执行环境。':s.status==='interrupting'?'正在等待停止证据。':'请先恢复会话，再发送新消息。'):
       sendMode==='follow_up'?'由 Pi 在当前工作完成后处理。':s.canSteer && sendMode==='auto'?'立即追加到当前轮次。':
       s.jobId?(s.canSteer?'等待当前轮次结束。':'当前无法实时追加，消息会按顺序排到下一轮。'):
@@ -484,23 +488,29 @@ const Chats=(()=>{
         <div id="requestList"></div></section>`
     }
     patch($('#requestTabs'),`<div class="tabbar">
-      ${action('chat/pending','待处理 '+(state.counts.requests || ''),'tab'+(!history?' active':''))}
+      ${action('chat/pending','待处理 '+((state.counts.requests+(state.counts.missions||0)) || ''),'tab'+(!history?' active':''))}
       ${action('chat/history','已处理','tab'+(history?' active':''))}</div>
       ${hint(history?'最近 200 项记录':'仅限本机处理 · 每次独立授权')}`)
     loadCenter()
   }
   async function loadCenter(force=false) {
-    const key=JSON.stringify([history,state.counts.requests,state.managedSessions.map(s=>[s.id,s.status,s.updatedAt,s.requestId,s.title])])
+    const key=JSON.stringify([history,state.counts.requests,state.missions?.lastDecision,state.missions?.pending,state.missions?.requests,state.managedSessions.map(s=>[s.id,s.status,s.updatedAt,s.requestId,s.title])])
     if (key===centerKey && !force) return
     centerKey=key
     const version=++centerVersion
     try {
-      const list=await rpc('approvals',{history})
+      const [list,decisions]=await Promise.all([rpc('approvals',{history}),history?rpc('missionDecisions'):[]])
       if (page!=='approvals' || version!==centerVersion) return
       const empty=`<div class="chat-empty">${round('shield','good')}<h2>${history?'还没有处理记录':'暂无待处理请求'}</h2>
-        <p>${history?'允许、拒绝、过期和撤回的请求都可以在这里查看。':'当 Agent 请求工具授权或需要你补充信息时，会显示在这里。'}</p>
+        <p>${history?'允许、拒绝、过期和撤回的请求都可以在这里查看。':'超级任务的待确认事项、会话请求和需要补充的信息会显示在这里。'}</p>
         ${action('page/sessions','查看会话','ghost','chat')}</div>`
-      reconcile($('#requestList'),list.length?list.map(a=>[a.id,card(a,true)]):[['empty',empty]])
+      const rows=list.map(a=>[a.id,card(a,true),a.decidedAt || a.createdAt])
+      if (history) {
+        rows.push(...Missions.decisions(decisions))
+        rows.sort((a,b)=>b[2]-a[2]).splice(200)
+        for (const row of rows) row.pop()
+      } else rows.push(...Missions.pending())
+      reconcile($('#requestList'),rows.length?rows:[['empty',empty]])
     } catch(e) {centerKey=null;report(e)}
   }
   let choiceVersion=0
@@ -608,7 +618,7 @@ const Chats=(()=>{
         <div class="group wrap">
           ${s.canResume && s.lifecycle!=='open'?action('chat/resume','恢复会话','ghost','retry'):''}
           ${!['closed','archived'].includes(s.status)?action('chat/close','关闭会话','ghost','close',inactive?'':'disabled'):''}
-          ${s.status==='archived'?action('chat/delete','清理本地记录','danger','archive'):
+          ${s.status==='archived'?(s.mission?'':action('chat/delete','清理本地记录','danger','archive')):
             action('chat/archive','归档','ghost','archive',inactive?'':'disabled')}
         </div>`
     sheet('chatManage','会话详情',body,action('dismiss','取消')+action('chat/rename','保存名称','btn'),{id:s.id})

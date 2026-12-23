@@ -87,7 +87,7 @@ test('v4 升级保留旧审批、执行时间线、待核实锁与线程互斥�
   try {assert.throws(()=>new Store(home),/旧版/)} finally {release()}
   const migrated=new Store(home)
   try {
-    assert.equal(migrated.one('PRAGMA user_version').user_version,7)
+    assert.equal(migrated.one('PRAGMA user_version').user_version,8)
     assert.deepEqual(migrated.many('PRAGMA foreign_key_check'),[])
     assert.equal(migrated.requireSpace('api').transport,'local')
     assert.equal(migrated.job(first.id).result,'原答案')

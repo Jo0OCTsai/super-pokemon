@@ -1,0 +1,26 @@
+{
+  "node": "quality",
+  "instance": "00000000-0000-4000-8000-000000000000",
+  "limit": 1,
+  "agents": {
+    "verify": { "bin": "node", "args": ["--test", "login.test.mjs"], "versionFlag": "--version" }
+  },
+  "environments": { "root": "/srv/spm-work", "max": 4, "days": 7, "reports": [], "templates": [] },
+  "targets": [
+    {
+      "root": "/srv/api",
+      "agent": "verify",
+      "version": "24.21.0",
+      "mode": "work",
+      "output": "auto",
+      "copies": ["worktree"],
+      "direct": false,
+      "transfer": true,
+      "receive": true,
+      "verify": true,
+      "sessions": false,
+      "cleanup": true,
+      "discard": false
+    }
+  ]
+}

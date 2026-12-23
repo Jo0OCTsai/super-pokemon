@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { runnerEnvironmentSchema } from './environment-schema.mjs'
 import { validateNodePolicy } from './runner-environment-policy.mjs'
-import { environmentRow, operation, updateEnvironment, lifecycleHolds } from './environment-ledger.mjs'
+import { artifactRow, environmentRow, operation, updateEnvironment, lifecycleHolds } from './environment-ledger.mjs'
 import { agentIds, privateDir, check, now, validBin } from './common.mjs'
 import { agentActivity } from './agent-events.mjs'
 import { acquire } from './store.mjs'
@@ -14,6 +14,12 @@ import { mappedResources } from './scheduler.mjs'
 import { destination, uuid, runnerName, cliVersion } from './targets.mjs'
 import { count, digest, fingerprint, limits, record, requireRunner, RunnerError, validateReport } from './runner-contract.mjs'
 
+const handoffUpgrade = `
+  ALTER TABLE runs ADD COLUMN test_output TEXT;
+  CREATE UNIQUE INDEX single_receipt ON environment_operations(environment) WHERE kind='receive';
+  PRAGMA user_version=4;
+  PRAGMA registry.user_version=4;
+`
 const sessionUpgrade = `
   ALTER TABLE runs ADD COLUMN session_id TEXT;
   ALTER TABLE runs ADD COLUMN turn_position INTEGER;
@@ -86,7 +92,7 @@ export function readPolicy(home) {
   }
   const grants = new Set()
   for (const r of policy.targets) {
-    requireRunner(keys(r,['root','container','containerId','agent','version','mode','output','resource','uid','sessions','copies','templates','transfer','cleanup','discard','direct']) &&
+    requireRunner(keys(r,['root','container','containerId','agent','version','mode','output','resource','uid','sessions','copies','templates','transfer','receive','verify','cleanup','discard','direct']) &&
       (r.sessions===undefined || typeof r.sessions==='boolean') &&
       (!r.sessions || (builtinSessions.includes(r.agent) && r.output==='auto' && !Object.hasOwn(agents,r.agent))) &&
       (agentIds.includes(r.agent) || Object.hasOwn(agents,r.agent)) && cliVersion(r.version) &&
@@ -128,7 +134,7 @@ export function initRunner(directory,node) {
   const policy = {node,instance:randomUUID(),limit:1,targets:[]}
   const db = open(home,true)
   try {
-    db.exec('BEGIN IMMEDIATE;'+schema+sessionUpgrade+runnerEnvironmentSchema)
+    db.exec('BEGIN IMMEDIATE;'+schema+sessionUpgrade+runnerEnvironmentSchema+handoffUpgrade)
     for (const name of ['meta','registry.meta']) db.prepare('INSERT INTO '+name+' VALUES(?,?)').run(node,policy.instance)
     db.exec('COMMIT')
     writeFileSync(path,JSON.stringify(policy,null,2)+'\n',{flag:'wx',mode:0o600})
@@ -147,12 +153,12 @@ export function upgradeRunner(directory) {
     const policy=readPolicy(home)
     db.exec('BEGIN IMMEDIATE')
     const version=db.prepare('PRAGMA user_version').get().user_version
-    requireRunner([1,2,3].includes(version) && version===db.prepare('PRAGMA registry.user_version').get().user_version,'identity')
+    requireRunner([1,2,3,4].includes(version) && version===db.prepare('PRAGMA registry.user_version').get().user_version,'identity')
     for (const name of ['meta','registry.meta']) {
       const rows=db.prepare('SELECT * FROM '+name+' LIMIT 2').all()
       requireRunner(rows.length===1 && rows[0].instance===policy.instance && rows[0].node===policy.node,'identity')
     }
-    if (version<3) {
+    if (version<4) {
       check(!db.prepare('SELECT 1 FROM runs WHERE finished IS NULL').get() &&
         !db.prepare('SELECT 1 FROM registry.claims WHERE closed=0').get(),'仍有执行未核实停止，请用原版本处理后再升级')
       requireRunner(db.prepare('SELECT count(*) n FROM runs').get().n===
@@ -167,17 +173,29 @@ export function upgradeRunner(directory) {
         try {
           const request=JSON.parse(row.request)
           const report=validateReport(JSON.parse(row.report),request.target)
-          requireRunner(!request.target.environment && (version===1 ? !request.session :
+          requireRunner((version>=3 || !request.target.environment) && (version===1 ? !request.session :
             (request.session?.sessionId ?? null)===row.session_id && (request.session?.position ?? null)===row.turn_position) &&
             request.runId===row.id && fingerprint(policy,request)===row.fingerprint &&
             digest(report)===claim.binding)
         } catch { throw new RunnerError('inconsistent') }
       }
       if (version===1) db.exec(sessionUpgrade)
-      db.exec(runnerEnvironmentSchema)
+      if (version<3) db.exec(runnerEnvironmentSchema)
+      else {
+        const data={policy,one:(sql,...args)=>db.prepare(sql).get(...args),all:(sql,...args)=>db.prepare(sql).all(...args)}
+        requireRunner(data.one('SELECT count(*) n FROM environments').n===
+          data.one('SELECT count(*) n FROM registry.environments').n,'inconsistent')
+        for (const {id} of data.all('SELECT id FROM environments')) environmentRow(data,id)
+        for (const {id} of data.all('SELECT id FROM artifacts')) artifactRow(data,id)
+        requireRunner(data.one('SELECT count(*) n FROM environment_withdrawals').n===
+          data.one('SELECT count(*) n FROM registry.environment_withdrawals').n,'inconsistent')
+        for (const w of data.all('SELECT * FROM environment_withdrawals'))
+          requireRunner(data.one('SELECT seal FROM registry.environment_withdrawals WHERE id=?',w.id)?.seal===digest([policy.instance,w]),'inconsistent')
+      }
+      db.exec(handoffUpgrade)
     }
     db.exec('COMMIT')
-    return {node:policy.node,instance:policy.instance,from:version,version:3}
+    return {node:policy.node,instance:policy.instance,from:version,version:4}
   } finally { db?.close(); release() }
 }
 
@@ -201,6 +219,7 @@ function stateOf(row) {
   const data=[row.resources,row.registered,row.phase,row.supervisor,row.started,row.pid,
     row.first,row.high,row.ack,row.cancel,row.finished,row.proof,row.answer,row.expired]
   // Keep the v1 digest for every historical one-shot execution.
+  if (row.test_output!=null) data.push('test',row.test_output)
   if (row.session_id) data.push(row.session_id,row.turn_position,row.session_binding,row.native_id,row.snapshot,row.inbox)
   return digest(data)
 }
@@ -228,8 +247,8 @@ export class RunnerStore {
     for (const schema of ['main','registry']) {
       const rows = this.all('SELECT node,instance FROM '+schema+'.meta LIMIT 2')
       const version=this.one('PRAGMA '+schema+'.user_version').user_version
-      check(version!==1 && version!==2,'请用 spm-runner upgrade 离线升级原节点')
-      requireRunner(version===3 && rows.length===1 &&
+      check(version!==1 && version!==2 && version!==3,'请用 spm-runner upgrade 离线升级原节点')
+      requireRunner(version===4 && rows.length===1 &&
         rows[0].node===this.policy.node && rows[0].instance===this.policy.instance,'identity')
     }
   }
@@ -406,6 +425,7 @@ export class RunnerStore {
         page.proof = JSON.parse(row.proof)
         if (row.expired && page.proof.outcome==='succeeded') page.proof = {...page.proof,outcome:'failed',issue:'expired'}
         page.answer = row.answer
+        if (row.test_output!=null) page.testOutput=row.test_output
       }
       if (row.session_id) page.session=sessionPage(row,since)
       return page
@@ -419,7 +439,7 @@ export class RunnerStore {
     for (const {id,fingerprint} of old) {
       this.lookup(id,fingerprint)
       this.run('DELETE FROM activities WHERE id=?',id)
-      this.run("UPDATE runs SET answer=NULL,snapshot=NULL,inbox=NULL,resources='[]',first=high+1,expired=1 WHERE id=?",id)
+      this.run("UPDATE runs SET answer=NULL,test_output=NULL,snapshot=NULL,inbox=NULL,resources='[]',first=high+1,expired=1 WHERE id=?",id)
       this.checkpoint(id)
     }
   }

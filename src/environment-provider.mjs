@@ -1,5 +1,6 @@
 // The same data plane runs locally and on a trusted Runner. Every external
 // mutation has an intent in SQLite before it touches Git, Docker or files.
+import { protectCopy } from './mission-ledger.mjs'
 import { randomUUID } from 'node:crypto'
 import { check, line, now, redact, configAt } from './common.mjs'
 import { agentGrant, templates } from './environment-policy.mjs'
@@ -270,6 +271,7 @@ export async function expireEnvironment(db,id) {
   return e
 }
 function cleanupGuard(db,e,scope,discard) {
+  protectCopy(db,e.id)
   check(['copy','container','profile'].includes(scope),'请选择单独的回收范围')
   ensureIdle(db,e)
   check(!e.current_run,'仍有未结算成果，请完成核实和收集')

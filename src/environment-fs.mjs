@@ -111,7 +111,14 @@ export function resourceLock(home,key,wait=0) {
   if (exists(path)) regular(path)
   const db=new DatabaseSync(path,{timeout:wait})
   try { db.exec('BEGIN EXCLUSIVE') }
-  catch { db.close(); throw new Error('资源正在准备、收集或回收，请等待当前操作完成') }
+  catch (error) {
+    db.close()
+    // Only SQLITE_BUSY / SQLITE_LOCKED establish contention. A damaged
+    // lock database or an I/O failure needs inspection, not a capacity wait.
+    if ([5,6].includes(error.errcode & 255))
+      throw Object.assign(new Error('资源正在准备、收集或回收，请等待当前操作完成'),{code:'capacity'})
+    throw new Error('环境操作锁不可用，请核实磁盘空间、权限和本机登记')
+  }
   return ()=>db.close()
 }
 

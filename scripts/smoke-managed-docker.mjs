@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { dirname,join } from 'node:path'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,7 +9,7 @@ import { Store } from '../src/store.mjs'
 import { saveSpace } from '../src/spaces.mjs'
 import { saveConfig } from '../src/settings.mjs'
 import { perform } from '../src/app.mjs'
-import { unixEndpoint } from '../src/transport.mjs'
+import { dockerLab,removeLabContainers } from './docker-lab.mjs'
 import { startDaemon } from '../src/daemon.mjs'
 import { which } from '../src/common.mjs'
 import { RunnerStore } from '../src/runner-store.mjs'
@@ -20,22 +19,11 @@ import { privateSSH } from '../test/ssh/fixture.mjs'
 import { runnerRpc } from '../src/runner-client.mjs'
 import { RunnerError } from '../src/runner-contract.mjs'
 
-const endpoint=unixEndpoint(!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST ||
-  execFileSync('docker',['context','inspect','--format','{{.Endpoints.docker.Host}}'],{encoding:'utf8'}).trimEnd())
-const docker=(...args)=>execFileSync('docker',['--host',endpoint,...args],
-  {encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim()
-let image='alpine:latest'
-let imageId=docker('image','inspect','--format','{{.Id}}',image)
-// Discover the version in the exact local fixture image without pulling,
-// mounts, login data, capabilities or network access.
-assert.match(imageId,/^sha256:[0-9a-f]{64}$/)
-assert.equal(docker('image','inspect','--format','{{json (index .Config "Volumes")}}',imageId),'null')
-let version=docker('run','--rm','--pull=never','--read-only','--network=none','--cap-drop=ALL',
-  '--security-opt=no-new-privileges','--cpus=0.5','--memory=128m','--pids-limit=48','--user=1000:1000',
-  '--entrypoint','/bin/busybox',imageId,'--help').match(/BusyBox v([0-9.]+)/)?.[1]
-assert.ok(version)
+let {endpoint,docker,image,imageId,version}=dockerLab()
 const base=realpathSync(mkdtempSync(join(tmpdir(),'spm-managed-')))
 const remote=process.argv.includes('--runner')
+const mission=process.argv.includes('--mission')
+if (mission) assert.ok(remote && process.argv.includes('--ssh'))
 const expire=process.argv.includes('--expiry')
 const sessions=process.argv.includes('--sessions')
 const ui=process.argv.includes('--workbench')
@@ -67,6 +55,14 @@ const sentinel=references?referenceFixture(template,remote):null
 const agents={audit:{bin:'busybox',versionFlag:'--help',args:['sh','-c',
   (ui?'sleep 2; ':'')+'cat >/dev/null; test -z "$OPENAI_API_KEY" || exit 2; '+
   (sentinel?.script || '')+'echo result >note.txt; echo "2 passed" > tests.txt; echo OK']}}
+if (mission) {
+  const {git}=await import('../test/environment-fixture.mjs')
+  git(root,'init','-q','-b','main')
+  git(root,'add','note.txt')
+  git(root,'commit','-qm','fixture')
+  writeFileSync(join(root,'note.txt'),'remote dirty')
+  agents.audit.args=['sh','-c','cat >/dev/null; test "$(cat note.txt)" = archived && test "$(wc -c <chunk.bin)" -eq 310000 || exit 3; echo "2 assertions passed" | tee tests.txt']
+}
 const call=(action,data={})=>perform(store,action,data)
 const opts={space:'api',mode:'docker',template:'offline',agent,autoCleanup:expire}
 let daemon,node,listener
@@ -75,7 +71,7 @@ try {
   if (remote) {
     f.policy.agents=agents
     Object.assign(f.rule,{agent,version,mode:'work',copies:['docker'],templates:['offline'],
-      transfer:true,cleanup:true,direct:false,sessions})
+      transfer:true,cleanup:true,direct:false,sessions,...(mission?{receive:true,verify:true}:{})})
     f.policy.environments={root:home+'-work',max:2,days:10,templates:[template],reports:['tests.txt']}
     const pins=mixed?mixed.prepareMixed(f,store,template):{agent,agentVersion:version}
     f.write()
@@ -92,7 +88,10 @@ try {
     saveSpace(store,{...f.space,id:'api',...pins,mode:'work'})
     console.log('· 通过私有 Runner 服务、独立监督进程和真实本机 Docker 测试')
   } else saveSpace(store,{id:'api',root,agent,mode:faults?'plan':'work'})
-  if (faults) await (await import('./managed-fault-fixture.mjs')).faultSmoke({docker,store,opts,call,base,imageId})
+  if (mission) {
+    daemon=startDaemon(store,{headless:true,pollMs:60,runnerRpc:f.rpc})
+    await (await import('./mission-mixed-fixture.mjs')).runMixedMission({store,call,root,node,base,template,agents})
+  } else if (faults) await (await import('./managed-fault-fixture.mjs')).faultSmoke({docker,store,opts,call,base,imageId})
   else if (ui) {
     const {buildNative}=await import('./build-native.mjs')
     const testDir=process.env.SPM_UI_SCREEN_DIR || join(base,'screens')
@@ -208,24 +207,7 @@ async function teardown() {
   await daemon?.close()
   await listener?.close()
   const ledger=node || store
-  // Only the fixture's exact ID, pre-registered nonce, image and two
-  // fixture-only bind sources may be used for emergency test teardown.
-  for (const {id} of ledger.db.prepare('SELECT id FROM environments').all()) {
-    const file=join(home,'artifacts',id,'container.id')
-    if (!existsSync(file)) continue
-    const cid=readFileSync(file,'utf8').trim()
-    const receipt=ledger.one("SELECT id FROM environment_operations WHERE environment=? AND kind='docker_create'",id)
-    if (!receipt || !/^[a-f0-9]{64}$/.test(cid)) continue
-    let data
-    try { data=docker('container','inspect','--format','{{.Id}} {{.Image}} {{index .Config.Labels "io.super-pokemon.owner"}}\n{{json .Mounts}}',cid) }
-    catch {continue}
-    const [header,raw]=data.split('\n')
-    const mounts=JSON.parse(raw)
-    assert.equal(header,[cid,imageId,receipt.id].join(' '))
-    assert.ok(mounts.length===2 && mounts.every(m=>m.Source.startsWith(join(home+'-work',id)+'/')))
-    docker('stop','--timeout','2',cid)
-    docker('rm',cid)
-  }
+  removeLabContainers({ledger,home,docker,imageId})
   fixture?.remove()
   node?.close()
   store.close()

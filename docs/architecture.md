@@ -10,6 +10,38 @@ macOS 工作台和 dsh 插件共用本地存储。独立 daemon 负责调度，�
 - 显式提交经 jobs.submit 生成 proposed。用户确认后进入 queued。调度器事务领取后进入 running。执行结果写回任务和通知。后台重启后中断的任务不自动重放。
 - 工作区记忆候选须审核。插件工具只访问当前工作区。Worker 进程禁用插件回流，防止递归提交。
 
+## 1.0.0 可恢复的工作流
+
+[编排设计和参考来源](superagent-design.md)解释选型。[工作流契约](workflows.md)列出状态、允许字段、条件与上限。[交接说明](handoffs.md)记录跨机传输的身份、大小及故障处理。
+
+```text
+工作台 / CLI    外部提议（仅收件箱）
+      ↓                 ↓ 本机采纳
+       Mission 目标与边界
+          ↓ 手编 / 模板 / 规划建议 → 核实实际目标
+       Workflow 不可变修订 + Step 当前进度 + 授权记录
+          ↓ 确定性推进，记录 Attempt 与 Effect
+       创建独立环境 → 核对交接及回执 → Job 或原生会话轮次
+                                         ↓
+       验收、返工或阻塞 ← 实际执行、停止证据、归档与审查
+          ↓
+       按当前尝试汇总报告 → 用户验收 → 单独回收
+```
+
+| 模块 | 管理的事实与边界 |
+|---|---|
+| `mission-schema`、`mission-ledger`、`missions` | 控制库 v8 记录目标、不可变计划、直接边、版本内进度、尝试、授权、事件和交付报告。创建键去重，同一键不同内容拒绝 |
+| `mission-planner`、`workflows`、`workflow-targets`、`workflow-templates` | 复用旧规划执行通道，新的输出契约只描述图。规范化后检查范围和目标，冻结真实基线、程序、配置与节点能力 |
+| `workflow-engine`、`workflow-effects` | 状态变化及到期时间唤醒协调器，周期复查。事务写入尝试、操作与登记，锁外执行 I/O，结果落库前复查。已有调度器和实际节点做资源仲裁 |
+| `handoffs`、`handoff-files`、`handoff-receiver`、`runner-handoffs` | 来源授权、临时索引、落盘、接收证明、清理和 SSH 扩展。交付前后核实版本，断线按原身份核实 |
+| `mission-quality`、`mission-recovery` | 运行 ID 绑定受控程序的退出与输出证据。严格解析独立审查。仅收敛可确认的外部动作。返工记录新尝试和影响闭包 |
+| `mission-view`、`mission-report`、`mission-comparison`、`mission-cli` | 共用本机接口，分开应用事实、当前展示与最终验收快照。报告不隐式下载节点文件 |
+| `mission-proposals`、`mission-demo` | 外部来源止于提议。隔离演示使用相同的工作流控制路径，模拟来源与验证明确标记 |
+
+执行边界有三层。第一层根据批准的修订和步骤权限选出可推进项。第二层准备独立副本和输入，登记原始意图。第三层在已有的 Job 领取与实际交付前再次检查。交叉窗口的状态变更使用代次与指纹校验。后台退出时可能已经完成外部动作，恢复必须从数据库、物理现场和目标端登记共同判断。没有跨主机原子提交或全局一次执行保证。
+
+节点保留 v1 桥、v2 会话和 v3 环境协议，交接扩展 v4 单独协商。新执行请求把用途和目标端回执纳入指纹。两端将数据范围、传输权、运行权与原生交互决定分开。节点策略收紧立即影响下一次操作，放宽不追授旧计划。用户的宿主账号与测试程序仍是可信边界。
+
 ## 模块契约
 
 |组件|输入与输出|约束|
@@ -220,7 +252,7 @@ COMMIT → 下次请求才确认该页
 
 展示名统一为 Super Pokémon（超级精灵），插件、应用标识使用 `super-pokemon`，默认数据目录为 `~/.super-pokemon`。项目尚未发布，不保留旧名称兼容层。
 
-控制库当前为 v7，新增受管环境与成果登记，用 `spaces.environmentAgents` 保存仅限独立副本的 Agent 版本。调度器核对在线执行的节点身份与名额，副本握手不能替换来源的程序绑定。v6 继续作为历史迁移步骤。`session-schema.mjs` 从 v5 增加五张交互表、索引、命令唯一性、旧客户端防误改触发器、`runner_runs` 的版本与摘要列，以及 `runner_checks.interaction` 会话协商结果。外部 dsh 记录不迁为受管会话。节点两库另行离线[升级到 v3](runner.md#升级与启用交互会话)。
+控制库当前为 v8。v7 新增受管环境与成果登记，用 `spaces.environmentAgents` 保存仅限独立副本的 Agent 版本。调度器核对在线执行的节点身份与名额，副本握手不能替换来源的程序绑定。v6 继续作为历史迁移步骤。`session-schema.mjs` 从 v5 增加五张交互表、索引、命令唯一性、旧客户端防误改触发器、`runner_runs` 的版本与摘要列，以及 `runner_checks.interaction` 会话协商结果。外部 dsh 记录不迁为受管会话。节点两库另行离线[升级到 v3](runner.md#升级与启用交互会话)。
 
 数据库结构 v5 在 v4 上增加 Runner 工作区字段、`runner_checks`、`runner_keys`、`runner_runs` 和活动的 `remote_seq`。v4 增加工作区输出选择、`execution_runs` 和 `execution_events`，保留 v3 的 `job_dispatch` 表，`single_writer` 部分唯一索引同时保护 `running` 和 `unverified`。迁移与后台共用 `daemon.lock`。在 `BEGIN IMMEDIATE` 内重新读取版本。v2 先完成工作区表和索引重建，再与 v3 一样创建活动存储、检查外键，失败整体回滚。旧版运行中的任务缺少派发证据，恢复时保留占用。仅复用与旧字段逐项匹配的授权。旧版客户端按版本拒绝打开新库。`require_runner_plan` 拦截旧客户端的直连领取，`require_dispatch_release` 触发器防止升级前已打开的旧连接在恢复时绕过占用。缺失的历史时间或路由依据不补造。
 

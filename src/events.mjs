@@ -1,3 +1,4 @@
+import { proposeMission } from './mission-proposals.mjs'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { clean, check, line, now, redact, which } from './common.mjs'
@@ -8,7 +9,11 @@ import { submit } from './jobs.mjs'
 export function receive(store, source, envelope) {
   check(/^[a-z][a-z0-9_-]{0,24}$/.test(source), '事件来源无效')
   const key = line(envelope.key, 241)
-  check(key && key.length <= 240 && line(envelope.title), '缺少事件标识或标题')
+  check(key && key.length <= 240 && (envelope.goal || line(envelope.title)), '缺少事件标识或标题')
+  if (envelope.goal!==undefined) {
+    check(!envelope.task,'请单独提交目标提议')
+    return proposeMission(store,{source,key,goal:envelope.goal})
+  }
   return store.tx(() => {
     const id = store.emit({ source, key, title: envelope.title, body: envelope.body,
       kind: envelope.task ? 'proposal' : 'message' })
@@ -60,6 +65,8 @@ export function feishuMessage(raw, config) {
     if(prefix) instruction=text.slice(prefix.length).trimStart()
   }
   const command = msg.message_type === 'text' && instruction.match(/^\/spm\s+([\s\S]+)$/u)
+  const proposal=command?.[1]?.match(/^(?:mission|plan)\s+([\s\S]+)$/u)
+  if (proposal) return {key:msg.message_id,goal:proposal[1]}
   return {
     key: msg.message_id,
     title: command ? '飞书 · 新任务待确认' : '飞书 · ' + (msg.chat_type === 'group' ? '群消息' : '私信'),

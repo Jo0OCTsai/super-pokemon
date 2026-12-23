@@ -9,6 +9,7 @@ import { check } from './common.mjs'
 import { acquire } from './store.mjs'
 import { sessionVersion } from './session-spec.mjs'
 import { checkPrevious, prepareControl, receiveControl } from './runner-sessions.mjs'
+import { serveHandoff } from './runner-handoffs.mjs'
 import { serveEnvironment, nodeCollector } from './runner-environment-service.mjs'
 import { executionPolicy, prepareAdmission } from './runner-environment-policy.mjs'
 import { authorize, probeTarget } from './runner-runtime.mjs'
@@ -78,6 +79,7 @@ export async function serveRunner(directory) {
     // The client half-closes after its last frame. Validate that boundary
     // before a query can acknowledge data, cancel a job or run a probe.
     if (op!=='start' && op!=='control') requireRunner((await reader.next()).done)
+    if (op==='handoff') return finish(await serveHandoff(db,message,checkPolicy))
     if (op==='environment') {
       return finish(await serveEnvironment(db,message,checkPolicy))
     }

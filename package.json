@@ -1,7 +1,7 @@
 {
   "name": "super-pokemon-dsh",
-  "version": "0.9.0",
-  "description": "Super Pokémon（超级精灵） · 桌宠与可值守的多工作区助手 for DeepSeek Harness",
+  "version": "1.0.0",
+  "description": "Super Pokémon（超级精灵） · 本地优先的多 Agent 协作工作台、跨节点成果交接与桌宠",
   "type": "module",
   "private": true,
   "engines": {
@@ -28,7 +28,8 @@
     "scripts/build-native.mjs",
     "cordis.patch.yml",
     "docs",
-    "examples"
+    "examples",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "manifestVersion": 1,
@@ -42,6 +43,20 @@
     "doctor": "node bin/super-pokemon.mjs doctor",
     "build": "node scripts/build-native.mjs",
     "test": "node --test test/*.test.mjs",
+    "test:missions": "node --test test/mission*.test.mjs",
+    "test:workflows": "node --test test/workflows.test.mjs test/mission-templates.test.mjs",
+    "test:handoffs": "node --test test/handoffs.test.mjs test/runner-handoffs.test.mjs",
+    "test:workflow-recovery": "node --test test/workflow-recovery.test.mjs",
+    "test:mission-soak": "node --expose-gc scripts/measure-missions.mjs --soak",
+    "test:mission-scale": "node scripts/measure-missions.mjs",
+    "test:mission-agents": "node scripts/smoke-agents.mjs --mission --sessions --write --worktree codex claude",
+    "test:ssh-handoffs": "SPM_TEST_PRIVATE_SSH=1 node --test test/runner-handoffs.test.mjs",
+    "test:mission-mixed": "node scripts/smoke-managed-docker.mjs --runner --ssh --mission",
+    "test:mission-rework-agents": "node scripts/smoke-agents.mjs --mission --mission-rework --sessions --write --worktree codex claude",
+    "test:mission-compare-agents": "node scripts/smoke-agents.mjs --mission --mission-compare --sessions --write --worktree codex claude",
+    "test:mission-live-mixed": "node scripts/smoke-agents.mjs --mission --mission-docker --sessions --write --worktree codex claude",
+    "test:superagent": "npm run test:mission-agents && npm run test:mission-compare-agents && npm run test:mission-rework-agents && npm run test:ssh-handoffs && npm run test:mission-mixed && npm run test:mission-live-mixed",
+    "test:ui-missions": "node scripts/smoke-missions-ui.mjs",
     "test:environment-scale": "node scripts/measure-environments.mjs",
     "test:environments": "node --test test/environment*.test.mjs test/runner-environments.test.mjs",
     "test:worktrees": "node --test test/worktrees.test.mjs",

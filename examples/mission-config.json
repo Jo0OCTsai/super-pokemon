@@ -1,0 +1,8 @@
+{
+  "agents": {
+    "verify": { "bin": "node", "args": ["--test", "login.test.mjs"] }
+  },
+  "verifications": [
+    { "agent": "verify", "workspace": "api", "node": "local", "copy": "worktree" }
+  ]
+}

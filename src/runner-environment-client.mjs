@@ -24,10 +24,10 @@ function original(store,e) {
 }
 const ref=e=>({id:e.id,intent:e.intent,owner:e.plan.owner})
 
-async function request(store,space,method,params) {
+async function request(store,space,method,params,beforeWrite) {
   const message={version:environmentVersion,method,params}
   let answer
-  try { answer=await (store.environmentRpc || runnerRpc)(space,{op:'environment',...message}) }
+  try { answer=await (store.environmentRpc || runnerRpc)(space,{op:'environment',...message},beforeWrite?{beforeWrite}:undefined) }
   catch (error) {
     if (error.code==='protocol') throw new RunnerError('environments')
     throw error
@@ -40,7 +40,8 @@ async function request(store,space,method,params) {
 }
 export async function remoteCapabilities(store,space) {
   const caps=await request(store,space,'capabilities',source(store,space))
-  requireRunner(fields(caps,['remote','modes','templates','reports','days','max','sessions','transfer','cleanup','discard','direct','resource']) &&
+  requireRunner(fields(caps,['remote','modes','templates','reports','days','max','sessions','transfer','cleanup','discard','direct','resource',
+      ...(caps?.receive===true?['receive']:[]),...(caps?.verify===true?['verify']:[])]) &&
     caps.remote===true && Array.isArray(caps.modes) && caps.modes.every(m=>copyModes.includes(m)) &&
     count(caps.max) && count(caps.days) && caps.days<=365 && caps.days>0 &&
     ['sessions','transfer','cleanup','discard','direct'].every(k=>typeof caps[k]==='boolean') &&
@@ -90,7 +91,8 @@ function checkState(e,s) {
       (!r.containerId || hash(r.containerId)) && (!e.resources.containerId || r.containerId===e.resources.containerId) &&
       (!e.resources.containerSeal || r.containerSeal===e.resources.containerSeal) &&
       (!e.resources.profileId || r.profileId===e.resources.profileId) &&
-      (!e.resources.baseline || r.baseline===e.resources.baseline),'inconsistent')
+      (!e.resources.baseline || r.baseline===e.resources.baseline) &&
+      (!e.resources.receipt || r.receipt && digest(e.resources.receipt)===digest(r.receipt)),'inconsistent')
   }
 }
 function testCounts(t) {
@@ -168,7 +170,7 @@ async function mirror(store,e,first) {
   })
 }
 export async function remoteCreate(store,e) {
-  const space=agentSource(original(store,e),e.agent)
+  const space=agentSource(original(store,e),e.agent,e.plan.agentMode)
   try {
     const response=await request(store,space,'create',{id:e.id,intent:e.intent,
       source:source(store,space),options:options(e.plan)})
@@ -289,8 +291,8 @@ export async function remoteAction(store,e,action,data) {
   } finally { release() }
 }
 
-function read(store,e,a,part,{view='cumulative',offset=0,file=null,report=null}) {
-  return request(store,original(store,e),'transfer',{...ref(e),artifact:a.id,part,view,offset,file,report})
+function read(store,e,a,part,{view='cumulative',offset=0,file=null,report=null},beforeWrite) {
+  return request(store,original(store,e),'transfer',{...ref(e),artifact:a.id,part,view,offset,file,report},beforeWrite)
 }
 export async function remoteRead(store,e,a,action,data,artifact) {
   const diff=action==='artifactDiff'
@@ -314,13 +316,15 @@ export async function remoteRead(store,e,a,action,data,artifact) {
       (!v.sha256 || (count(f.offset) && count(f.length) && f.offset+f.length<=v.bytes && typeof f.truncated==='boolean'))),'archive')
   return {...artifact,view,files:value.files,total:value.total,offset:value.offset}
 }
-export async function remoteExport(store,e,a,opts) {
+export async function remoteExport(store,e,a,opts,guard=()=>{}) {
   const expected=opts.report!=null?a.summary.reports[opts.report]:a.summary.views[opts.view]
   requireRunner(a.summary.complete && hash(expected?.sha256) && count(expected.bytes) && expected.bytes<=limits.patch,'archive')
   const body=Buffer.alloc(expected.bytes)
   let offset=0
   do {
-    const chunk=await read(store,e,a,'chunk',{...opts,offset})
+    guard()
+    const chunk=await read(store,e,a,'chunk',{...opts,offset},guard)
+    guard()
     requireRunner(chunk.offset===offset && chunk.size===body.length && typeof chunk.bytes==='string','archive')
     const data=Buffer.from(chunk.bytes,'base64')
     requireRunner(data.length<=192*1024 && (data.length || !body.length) && offset+data.length<=body.length &&

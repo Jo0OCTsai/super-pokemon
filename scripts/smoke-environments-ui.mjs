@@ -54,6 +54,8 @@ if (!remote && !process.argv.includes('--demo')) {
         fs.writeFileSync('login.js','export const enabled = true\\n')
         fs.writeFileSync('tests.txt','2 passed\\n')
         fs.writeFileSync('binary.dat',Buffer.from([0,1,2,3]))
+        for(let i=0;i<212;i++)
+          fs.writeFileSync('验证项-'+String(i).padStart(3,'0')+'.md','检查记录 '+i+'\\n')
         fs.writeFileSync('用户输入及回调参数的校验结果与测试摘要'.repeat(3)+'.ts',
           ('<img src=x onerror="alert(0)">\\t'+('a'.repeat(220))+'\\n').repeat(1000))
         console.log('done')
@@ -66,7 +68,7 @@ if (!remote && !process.argv.includes('--demo')) {
     assert.equal(readFileSync(join(source,'notes.txt'),'utf8'),'untracked\n')
     assert.equal(f.run('worktree','list','--porcelain').match(/^worktree /gm).length,1)
     assert.equal(store.one('SELECT count(*) n FROM artifacts WHERE accepted IS NOT NULL').n,1)
-    console.log('✓ 原生工作台 · 真实临时 Git + 离线 Node 测试命令、保护原始修改、异常文件名、大型 Diff、二进制、最小窗口与手动回收')
+    console.log('✓ 原生工作台 · 真实临时 Git + 离线 Node 测试命令、保护原始修改、异常文件名、大型 Diff、二进制、跨页文件清单、最小窗口与手动回收')
   } finally { close() }
 }
 if (remote) {

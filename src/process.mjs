@@ -260,6 +260,10 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         const output = out + decoder.end()
         result = spec.probe ? output.replace(/\n$/, '') : spec.protocol && !spec.advisory ? cleanAnswer(output) : output.trim()
       }
+      if (spec.observeExit && !sig && Number.isInteger(code) && sent && (report || (local && group && proc.pid && stopped))) {
+        spec.observeExit(code,result)
+        if (code===0 && !result) result='验证程序正常退出，无标准输出'
+      }
       if (code !== 0 || !result) {
         const unsupported = stream && /unknown (argument|option)|unexpected argument|unrecognized (argument|option)|invalid (flag|option)/i.test(err)
         const failure = new Error(unsupported ? '目标 CLI 不支持当前参数，请检查版本或将工作区设为文本模式。未自动重试。' :

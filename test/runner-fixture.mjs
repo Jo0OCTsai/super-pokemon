@@ -12,12 +12,12 @@ import { runnerRpc } from '../src/runner-client.mjs'
 import { quote } from '../src/transport.mjs'
 
 export const binary = join(root,'bin','spm-runner.mjs')
-export function setupNode({limit=2,script,dir,structured=false}={}) {
+export function setupNode({limit=2,script,dir,structured=false,name='lab'}={}) {
   const base = dir || realpathSync(mkdtempSync(join(tmpdir(),'spm-r-')))
   const home = join(base,'r')
   const project = join(base,'sample')
   mkdirSync(project)
-  const {policy:path,node,instance} = initRunner(home,'lab')
+  const {policy:path,node,instance} = initRunner(home,name)
   const countFile = join(base,'count')
   const helper = join(base,'helper.mjs')
   writeFileSync(helper,`

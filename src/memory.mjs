@@ -81,7 +81,7 @@ export function syncVault(store) {
       lines.push('- [[工作区/' + s.id + '/' + title + '|' + title + ']]' + (n.job ? ' · 任务 #' + n.job : ''))
     }
     lines.push('', '## 近期任务', '')
-    for (const j of store.many("SELECT id,prompt,status,agent,feedback,plan IS NOT NULL AS approved FROM jobs WHERE space=? AND origin<>'session.turn' ORDER BY id DESC LIMIT 40", space)) {
+    for (const j of store.many("SELECT id,prompt,status,agent,feedback,plan IS NOT NULL AS approved FROM jobs WHERE space=? AND origin NOT IN ('session.turn','mission.step') ORDER BY id DESC LIMIT 40", space)) {
       const title = j.approved ? safeMd(j.prompt) : '未确认，正文仅在本机显示'
       lines.push('- #' + j.id + ' · ' + j.status + ' · ' + j.agent + ' · ' + title + (j.feedback ? ' · ' + j.feedback : ''))
     }
@@ -201,6 +201,7 @@ export function recall(store, spaceId, query = '', options = {}) {
   return results.sort((a, b) => b.score - a.score).slice(0, 7)
 }
 export function contextFor(store, space, prompt, options = {}) {
+  if (space.workflow) return {sources:[],payload:{items:[]}}
   const sources = recall(store, space.id, prompt, { ...options, skipLocalRefs:!!space.environment })
   const references = space.policy === 'hybrid' ? space.refs : []
   const payload = { workspace: space.id, overview: space.summary, references,
@@ -208,6 +209,7 @@ export function contextFor(store, space, prompt, options = {}) {
   return { payload, sources }
 }
 export function buildPrompt(job, space, payload) {
+  if (job.origin==='mission.step') return job.prompt
   const rule = space.mode === 'plan' ? '只做分析和建议，不修改文件，不执行有副作用的操作。' :
     '只在本工作区内完成任务。不可对外发送、发布、部署或执行破坏性操作。'
   return [
@@ -242,7 +244,7 @@ export function workspaceIndex(store, query = '') {
   return store.spaces().map(s=>{
     const refs=s.policy==='hybrid'?s.refs:[]
     const recent=store.many('SELECT id,agent,status,feedback,updated,CASE WHEN plan IS NULL THEN NULL ELSE substr(prompt,1,140) END AS title '+
-      "FROM jobs WHERE space=? AND origin<>'session.turn' ORDER BY updated DESC,id DESC LIMIT 5",s.id)
+      "FROM jobs WHERE space=? AND origin NOT IN ('session.turn','mission.step') ORDER BY updated DESC,id DESC LIMIT 5",s.id)
     const values=[s.id,s.label,s.summary,s.keywords,...refs,...recent.map(j=>j.title||'')].join(' ').toLowerCase()
     const hits=needle ? overlap(words,terms(values))+(values.includes(needle)?10:0) : 0
     const totals=store.one("SELECT count(*) AS total,count(*) FILTER (WHERE status IN ('proposed','queued','running','unverified')) AS active, "+

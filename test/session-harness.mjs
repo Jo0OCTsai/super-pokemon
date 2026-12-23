@@ -147,6 +147,12 @@ if (process.argv[1]===fileURLToPath(import.meta.url)) {
     if (method==='session/prompt') {
       promptId=id
       update({sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'HIDDEN_RATIONALE'}})
+      if (p.prompt[0].text.includes('MISSION_LOGIN_FIXTURE')) {
+        const fixed=p.prompt[0].text.includes('上次需要修正')
+        writeFileSync('login.js','export const enabled = '+fixed+'\n')
+        writeFileSync('login.test.mjs',"import {enabled} from './login.js'; import assert from 'node:assert'; assert.equal(enabled,true)\n")
+        return finish(fixed?'修正成功':'第一次实现')
+      }
       if (p.prompt[0].text==='usage') update({sessionUpdate:'usage_update',used:238,size:10000})
       if (p.prompt[0].text==='hang') return
       if (!['ask','changed','conflict'].includes(p.prompt[0].text)) return finish('回复 '+p.prompt[0].text)

@@ -66,12 +66,20 @@ export function previewBubbles({ tone, lines = null }) {
   return keys.map(key => ({ key, pose:scenes[key].pose, text:compose(options,key) }))
 }
 
+const missionScenes={
+  mission_plan:'计划等待确认',mission_execute:'有步骤需要你批准',mission_handoff:'交接范围待确认',
+  mission_result:'有成果等待验收',mission_test:'测试发现问题',mission_attention:'超级任务需要处理',
+  mission_final:'等待最终验收',mission_done:'超级任务已完成',
+}
 const count = n => n > 99 ? '99+' : String(n)
 function notification(options, event, counts) {
   const { kind, source } = event
+  if (source==='mission') return compose(options,kind==='mission_done'?'success':kind==='mission_test'?'error':'message',
+    Object.hasOwn(missionScenes,kind)?missionScenes[kind]:'超级任务有新进展')
   if (source==='environment') return kind==='error'?compose(options,'error','执行环境需要核实'):
     compose(options,'success','有新成果待验收')
   switch (kind) {
+    case 'goal': return compose(options,'message','新目标等待确认')
     case 'proposal': return compose(options,kind,counts.proposed ? count(counts.proposed)+' 个任务待确认' : undefined)
     case 'success': return compose(options,kind,source === 'dsh' ? '会话已完成' : undefined)
     case 'error': return compose(options,kind,source === 'dsh' ? '会话未完成' :
@@ -98,6 +106,7 @@ export function petBubbles({ enabled, tone, packs }, { events, counts, sessions,
     return { ...notice, touch:text, hover:text, pose:scenes[key].pose, target }
   }
   if (counts.requests) return tip('attention','approvals',counts.questions?'会话等待补充信息':count(counts.requests)+' 项操作待审批')
+  if (counts.missions) return tip('message','approvals',count(counts.missions)+' 个超级任务待处理')
   if (sessions.some(s=>s.phase !== 'busy')) return tip('attention','home')
   if (counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
   if (counts.environmentIssues) return tip('error','environments',count(counts.environmentIssues)+' 个环境待核实')

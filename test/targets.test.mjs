@@ -448,7 +448,7 @@ test('v2 升级与重复打开保留历史、关联、授权和有效队列，�
   const migrated = new Store(home)
   const other = new Store(home)
   try {
-    assert.equal(other.one('PRAGMA user_version').user_version,7)
+    assert.equal(other.one('PRAGMA user_version').user_version,8)
     assert.equal(other.one('PRAGMA foreign_keys').foreign_keys,1)
     assert.equal(other.one('PRAGMA foreign_key_check'),undefined)
     assert.equal(other.one('PRAGMA integrity_check').integrity_check,'ok')
@@ -490,7 +490,7 @@ test('更高版本拒绝打开，旧库异常关联使整个迁移回滚', t => 
   try {
     assert.equal(db.prepare('PRAGMA user_version').get().user_version,2)
     assert.equal(db.prepare('SELECT kind FROM spaces').get().kind,'local')
-    db.exec('PRAGMA user_version=8')
+    db.exec('PRAGMA user_version=9')
     assert.throws(()=>new Store(home),/更高版本/)
   } finally { db.close() }
 })

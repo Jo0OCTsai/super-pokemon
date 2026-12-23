@@ -30,12 +30,13 @@ export function validateNodePolicy(home,policy) {
   for (const r of policy.targets) {
     if (cfg && !r.container) requirePolicy(separate(r.root,cfg.root))
     if (r.copies===undefined) {
-      requirePolicy(['templates','transfer','cleanup','discard','direct'].every(key=>r[key]===undefined))
+      requirePolicy(['templates','transfer','receive','verify','cleanup','discard','direct'].every(key=>r[key]===undefined))
       continue
     }
     requirePolicy(cfg && !r.container && separate(r.root,home) && Array.isArray(r.copies) && r.copies.length &&
       new Set(r.copies).size===r.copies.length && r.copies.every(mode=>copyModes.includes(mode)) &&
-      ['transfer','cleanup','discard','direct'].every(key=>r[key]===undefined || typeof r[key]==='boolean') &&
+      ['transfer','receive','verify','cleanup','discard','direct'].every(key=>r[key]===undefined || typeof r[key]==='boolean') &&
+      (!r.receive || r.transfer) && (!r.verify || (Object.hasOwn(policy.agents ?? {},r.agent) && !r.sessions)) &&
       (!r.discard || r.cleanup) && (r.uid===undefined || r.uid===process.getuid()))
     if (r.copies.includes('docker')) {
       requirePolicy(Array.isArray(r.templates) && r.templates.length && new Set(r.templates).size===r.templates.length &&
@@ -71,6 +72,10 @@ export function executionPolicy(db,target,runId) {
   const p=e.plan
   const rule=ruleFor(db,e)
   const actual=copyLocation(e)
+  const receipt=e.resources.receipt
+  requireRunner(receipt ? target.receipt===stamp(receipt) && target.verification===!!receipt.verification &&
+    (!receipt.shared || rule.receive && rule.transfer) && (!receipt.verification || rule.verify && !p.template?.credentials.length) :
+    !target.receipt && !db.one("SELECT 1 FROM environment_operations WHERE environment=? AND kind='receive'",e.id),'handoff')
   requireRunner(stamp(p.adapter)===stamp(agentGrant(db.policy,e.agent,p.mode,true)),'command')
   requireRunner(e.intent===target.intent && e.cleanup==='none' && !e.resources.removed &&
     e.agent===target.agent && p.version===target.version && p.agentMode===target.mode && p.output===target.output &&
@@ -122,7 +127,7 @@ export async function prepareAdmission(db,request,policy,signal) {
       return updateEnvironment(db,id,{phase:'checking_agent',used:now()})
     })
     admitted=true
-    await disk('validateCopy',{...diskInput(db,e),executing:true})
+    await disk(e.resources.receipt?'verifyInput':'validateCopy',{...diskInput(db,e),executing:true})
     signal.throwIfAborted()
     if (e.plan.mode==='docker') {
       const started=await startManaged(db,e)

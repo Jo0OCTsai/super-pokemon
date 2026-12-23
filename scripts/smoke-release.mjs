@@ -9,13 +9,16 @@ import assert from 'node:assert/strict'
 import { root, cli } from '../src/common.mjs'
 import { Store } from '../src/store.mjs'
 import { until } from '../test/fixture.mjs'
+import { kitText,checkManualLinks } from './manual-links.mjs'
+import { missionGuides, missionResources } from './release-files.mjs'
+import { configWithFixtures, exerciseMission } from './release-mission.mjs'
 import { git } from '../test/environment-fixture.mjs'
 
 const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-release 中文 ')))
 const home=join(dir,'private')
 const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
-const dist=join(root,'dist')
-const env={HOME:dir,PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh'),
+const dist=join(root,'dist',meta.version)
+const env={HOME:dir,LANG:'en_US.UTF-8',PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh'),
   DSH_TELEMETRY_MODE:'DISABLED',SUPER_POKEMON_HOME:home,TMPDIR:dir}
 const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
@@ -34,11 +37,15 @@ async function verifyDeliveredTask(folder) {
     "fs.writeFileSync('tests.json',JSON.stringify({passed:2,failed:0}))",
     "console.log('done')",
   ].join('\n')
-  writeFileSync(join(state,'config.json'),JSON.stringify({agents:{editor:{bin:process.execPath,args:['-e',editor]}}}),{mode:0o600})
+  const examples=join(existsSync(join(folder,'examples'))?folder:dir,'examples')
+  const config=configWithFixtures(examples)
+  config.agents.editor={bin:process.execPath,args:['-e',editor]}
+  writeFileSync(join(state,'config.json'),JSON.stringify(config),{mode:0o600})
   const write=(name,data)=>writeFileSync(join(source,name),data)
   git(source,'init','-q','-b','main')
   write('login.txt','base')
-  git(source,'add','login.txt')
+  write('login.js','export const enabled = false\n')
+  git(source,'add','login.txt','login.js')
   git(source,'commit','-qm','fixture')
   write('login.txt','staged')
   git(source,'add','login.txt')
@@ -76,12 +83,14 @@ async function verifyDeliveredTask(folder) {
     call('env','cleanup',e.id,'--confirm',preview.stamp)
     assert.ok(!existsSync(e.resources.work))
     assert.match(call('artifact','diff',a.id).text,/\+enabled/)
+    await exerciseMission(call,examples)
+    assert.equal(readFileSync(join(source,'login.js'),'utf8'),'export const enabled = false\n')
     assert.equal(readFileSync(join(source,'login.txt'),'utf8'),'draft')
     assert.equal(readFileSync(join(source,'notes.txt'),'utf8'),'private notes')
     assert.deepEqual(index(),before)
     assert.equal(git(source,'worktree','list').split('\n').length,1)
     assert.deepEqual(call('env','orphans'),[])
-    console.log('✓ 解包后的 CLI 与后台执行离线任务，保护原暂存区与草稿，核对报告、补丁适用性、验收、回收与归档')
+    console.log('✓ 解包后的 CLI 与后台执行普通任务和 3 步示例，核对实际 Git 交接、node --test、审查、最终验收、回收与原始草稿')
   } finally {
     daemon.kill('SIGTERM')
     const timer=setTimeout(()=>daemon.kill('SIGKILL'),10000)
@@ -89,7 +98,9 @@ async function verifyDeliveredTask(folder) {
   }
 }
 async function verifyWorkbench(folder) {
-  for(const file of ['src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
+  for (const bin of ['super-pokemon','spm-runner'])
+    assert.equal(quiet(process.execPath,[join(folder,'bin',bin+'.mjs'),'--version']).trim(),meta.version)
+  for(const file of [...missionResources,'src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
     'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
     'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs','src/runner-sync.mjs',
     'src/sessions.mjs','src/runner-sessions.mjs','src/runner-checks.mjs','web/sessions.js','web/sessions.css',
@@ -114,7 +125,7 @@ async function verifyWorkbench(folder) {
     {cwd:dir,env:{...env,SUPER_POKEMON_RUNNER_HOME:runnerHome},encoding:'utf8',timeout:8000}))
   const {instance,targets}=runner('init','test-node')
   assert.deepEqual(targets,[])
-  assert.deepEqual(runner('upgrade'),{node:'test-node',instance,from:3,version:3})
+  assert.deepEqual(runner('upgrade'),{node:'test-node',instance,from:4,version:4})
   assert.deepEqual(runner('environments'),{node:'test-node',instance,environments:[]})
   assert.deepEqual(runner('status'),{node:'test-node',instance,limit:1,active:[]})
 
@@ -200,6 +211,7 @@ try {
   quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
   quiet('tar',['-xzf',archive])
   const pkg=join(dir,'package')
+  console.log('✓ 解包插件内手册、源码、示例和截图链接',checkManualLinks(pkg))
   await verifyWorkbench(pkg)
   assert.match(quiet(process.execPath,[join(pkg,'bin/super-pokemon.mjs'),'--help']),/spm start/)
   assert.equal(readFileSync(join(pkg,'web/pikatail.png'),'base64'),readFileSync(join(root,'web/pikatail.png'),'base64'))
@@ -222,15 +234,22 @@ try {
   }
   if(process.platform==='darwin') {
     quiet('/bin/zsh',['-n',join(dist,'安装到 dsh Desktop.command')])
-    quiet('/usr/bin/ditto',['-x','-k',join(dist,'super-pokemon-'+meta.version+'-macOS-'+process.arch+'.zip'),dir])
+    const zip=join(dist,'super-pokemon-'+meta.version+'-macOS-'+process.arch+'.zip')
+    const entries=quiet('/usr/bin/tar',['-tf',zip]).trim().split(/\r?\n/)
+    for(const name of ['启动演示.command','安装到 dsh Desktop.command','开始使用.md']) assert.ok(entries.includes(name),name)
+    assert.ok(entries.every(name=>!/(^|\/)(?:\._|__MACOSX(?:\/|$))/.test(name)),'ZIP 包含多余的 macOS 附带文件')
+    quiet('/usr/bin/ditto',['-x','-k',zip,dir])
     assert.ok(readFileSync(join(dir,meta.name+'-'+meta.version+'.tgz')).equals(readFileSync(archive)))
     for(const file of ['开始使用.md','docs/product.md','docs/architecture.md','docs/guide.md','docs/memory.md','docs/development.md','安装到 dsh Desktop.command','启动演示.command']) {
       assert.ok(existsSync(join(dir,file)))
       if(file.endsWith('.command')) quiet('/bin/zsh',['-n',join(dir,file)])
     }
+    console.log('✓ 解压 ZIP 内手册、源码、示例和截图链接',checkManualLinks(dir,true))
     const bundle=join(dir,'super-pokemon.app')
     await verifyWorkbench(join(bundle,'Contents/Resources'))
-    for(const file of ['docs/environments.md','docs/artifacts.md','docs/environment-design.md','docs/verification-0.9.0.md',
+    for (const key of ['CFBundleShortVersionString','CFBundleVersion'])
+      assert.equal(quiet('/usr/bin/plutil',['-extract',key,'raw',join(bundle,'Contents/Info.plist')]).trim(),meta.version)
+    for(const file of [...missionGuides,'README.md','docs/environments.md','docs/artifacts.md','docs/environment-design.md','docs/verification-0.9.0.md',
       'examples/environment-config.json','examples/runner-environments.json',
       ...readdirSync(join(root,'docs','screens')).filter(p=>p.startsWith('env-')).map(p=>'docs/screens/'+p),
       'docs/sessions.md','docs/approvals.md','docs/screens/session-approval.png','docs/screens/approvals.png',
@@ -239,7 +258,10 @@ try {
       'docs/guide.md','docs/runner.md','examples/runner-policy.json','docs/screens/runner-fields.png','docs/screens/runner-stopped.png',
       'docs/screens/monitor.png','docs/screens/timeline.png','docs/screens/routing.png','docs/screens/semantic.png',
       'docs/screens/ssh-docker.png','docs/screens/unverified.png','docs/screens/verify.png']) {
-      for(const folder of [pkg,dir]) assert.ok(readFileSync(join(folder,file)).equals(readFileSync(join(root,file))),file)
+      const source=readFileSync(join(root,file))
+      assert.ok(readFileSync(join(pkg,file)).equals(source),file)
+      const expected=file.endsWith('.md')?Buffer.from(kitText(file,source.toString())):source
+      assert.ok(readFileSync(join(dir,file)).equals(expected),file)
     }
     quiet('/usr/bin/codesign',['--verify','--strict',bundle])
     const exe=join(bundle,'Contents/MacOS/SuperPokemon')

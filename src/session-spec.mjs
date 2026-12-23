@@ -3,7 +3,7 @@ import { statSync, realpathSync } from 'node:fs'
 import { check, redact, which } from './common.mjs'
 import { cliVersion, destination } from './targets.mjs'
 
-export const sessionClientVersion = '0.9.0'
+export const sessionClientVersion = '1.0.0'
 export const sessionVersion = 2
 export const builtinSessions = ['codex','dsh','pi','claude']
 export const hashOf = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')

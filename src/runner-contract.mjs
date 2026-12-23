@@ -8,6 +8,7 @@ import { cliVersion, destination, runnerName, uuid } from './targets.mjs'
 
 export const wire = 1
 export const environmentVersion = 3
+export const handoffVersion = 4
 export const limits = Object.freeze({
   request:256*1024, input:128*1024, response:512*1024, page:64, retained:1024,
   connections:24, parallel:8, timeout:20000, closed:200, days:30, runs:100000,
@@ -20,6 +21,8 @@ export const record = obj => obj && typeof obj === 'object' && !Array.isArray(ob
 export const fields = (obj, keys) => record(obj) && Object.keys(obj).length === keys.length && keys.every(k=>Object.hasOwn(obj,k))
 
 const reasons = {
+  patch:'Runner 无法核实补丁，文件重叠、摘要错误或存在不受支持的变更，请人工集成',
+  handoff:'Runner 未开放 v4 交接或接收核对失败，请检查版本、transfer、receive、verify 授权与原副本',
   environments:'此节点未启用兼容的环境协议，请升级 Runner 并检查环境授权',
   environment:'节点环境未通过身份、策略或状态核验，请在原节点检查登记和实际资源',
   preserve:'原节点有未归档、保留或待验收的成果，请先检查并验收',
@@ -69,13 +72,15 @@ export function contract(config, space, agent) {
   const command = digest([spec.bin,spec.args,spec.env ?? {},!!spec.argv,!!spec.custom,spec.protocol])
   return {root:space.root,container:space.container || '',containerId:space.containerId || '',
     agent,version:space.agentVersion,mode:space.mode,output:space.output,protocol:spec.protocol,command,
-    ...(space.environment?{environment:space.environment,intent:space.intent}:{})}
+    ...(space.environment?{environment:space.environment,intent:space.intent}:{}),
+    ...(space.receipt?{receipt:space.receipt,verification:space.verification}:{})}
 }
 
 export function validateTarget(t) {
   const managed=!!t?.environment
   requireRunner(fields(t,['root','container','containerId','agent','version','mode','output','protocol','command',
-    ...(managed?['environment','intent']:[])]) && (!managed || (uuid(t.environment) && hash(t.intent))))
+    ...(managed?['environment','intent']:[]),...(t?.receipt?['receipt','verification']:[])]) && (!managed || (uuid(t.environment) && hash(t.intent))))
+  if (t.receipt) requireRunner(managed && hash(t.receipt) && typeof t.verification==='boolean','handoff')
   requireRunner(typeof t.agent === 'string' && /^[a-z][a-z0-9_-]{0,24}$/.test(t.agent) &&
     !Object.hasOwn(Object.prototype,t.agent) && cliVersion(t.version) && ['plan','work'].includes(t.mode) &&
     ['auto','text'].includes(t.output) && ['text','codex','claude','pi','dsh'].includes(t.protocol) && hash(t.command))
@@ -113,6 +118,7 @@ export function fingerprint(identity, request) {
   if (t.environment) {
     requireRunner(count(request.job) && request.job>0,'environments')
     content.push(environmentVersion,t.environment,t.intent,request.job)
+    if (t.receipt) content.push(handoffVersion,t.receipt,t.verification)
   } else requireRunner(!Object.hasOwn(request,'job'))
   if (Object.hasOwn(request,'session')) {
     const s=request.session

@@ -1,5 +1,38 @@
 # 开发与验证
 
+## 1.0.0 开发入口
+
+先看[编排决策与数据模型](superagent-design.md)、[源码分工](architecture.md#100-可恢复的工作流)和[计划约束](workflows.md)。只用临时项目、独立 HOME 和本机测试服务。涉及分发或模型的手工操作要核实目标和费用。新增自动化检查不需要生产服务器或付费模型。Node.js 24，Git 2.40+。原生界面与受限模型联调使用 macOS。SSH 测试使用开发依赖中的私有对端，Docker 测试需要本机已有的受信 Alpine 镜像。
+
+```sh
+npm run test:syntax
+npm test
+npm run test:missions
+npm run test:workflows
+npm run test:handoffs
+npm run test:workflow-recovery
+npm run test:mission-scale
+npm run test:mission-soak
+npm run test:superagent
+npm run test:ui-missions
+```
+
+- `npm test` 收集 `test/*.test.mjs`。四个按功能过滤的专项入口方便定位。它们与全量及彼此有交集，不要把次数相加。`test:ui-sessions` 和完整 UI 套件也有重叠。
+- `test:mission-scale` 在临时 SQLite 建立历史、长图与提议，检查空闲写入次数和读取开销。另有 `test:mission-soak`，使用两个数据库连接、强制 GC 采样与真实的 15 秒定期核对，额外运行十分钟。计时仅是本机样本。
+- `test:workflow-recovery` 除了故障注入和进程中断，还限制临时 SQLite 的 `max_page_count`，让接收端发布后的回执事务实际遇到 `SQLITE_FULL`。只限制本次测试的连接，无需填满主机磁盘。恢复阶段禁止再次应用同批补丁，检查原接收回执和数据库完整性。
+- `test:superagent` 串联五条完整流程及 `test:ssh-handoffs`。后者把交接逻辑用例切换到私有 OpenSSH 传输。五条流程可单跑 `test:mission-agents`（规划、原生审批、开发、验证、审查）、`test:mission-compare-agents`（同基线双实现和独立测试）、`test:mission-rework-agents`（原生会话内返工）、`test:mission-mixed`（跨节点二进制补丁）与 `test:mission-live-mixed`（本机规划与两个 Harness 经 SSH Runner 和 Docker 接力）。Codex、Claude Code 必须已安装。模型内容由回环服务返回。测试驱动只在隔离会话中回答已核实的预期文件请求。
+- `test:ui-missions` 自动操作真正的 macOS 工作台。第一段用隔离演示，第二段用非演示数据库、临时 Git 项目、自定义 CLI 夹具及 Node 实测，最后建立 64 步的人工计划，操作依赖跳转和最小窗口。需要截图时先指定独立的 `SPM_UI_SCREEN_DIR`。避免并发运行多个前台界面套件。
+- `test/mission-examples.test.mjs` 和 `scripts/release-mission.mjs` 共用 CLI 旅程。验证声明文件、节点策略和三步实际交付。版本修改时同步 `package.json` 与 `sessionClientVersion`，核对插件、握手、CLI 及两个 Info.plist 版本字段。无公开上传或发布步骤。
+
+```sh
+npm run build
+npm run pack:plugin
+npm run test:desktop
+npm run test:release
+```
+
+构建写入 `dist/1.0.0/`。`scripts/release-files.mjs` 维护必需模块、手册与示例。`scripts/manual-links.mjs` 检查本地链接。ZIP 中的实现链接指向应用内源码。修改手册或截图后也要重新打包及解包核实。实际结果见[1.0.0 验证记录](verification-1.0.0.md)。
+
 ## 各层职责
 
 | 入口 | 责任 |
@@ -129,6 +162,8 @@ printf '%s\n' '{"key":"release-8","title":"构建已完成","body":"请查看测
 
 从 v5 升级时执行 `sessionSchema`。原有 `sessions` 仅保存外部 dsh 状态，新增 `managed_sessions`、`session_turns`、`session_messages`、`session_requests`、`session_commands`，并扩展 `runner_runs` 的交互游标。原连接若尝试将会话变为普通提议会被触发器拒绝。测试检查全新库、版本链、旧库写锁、外键、旧版执行现场和模拟记录隔离。节点系统独立离线升级，见[操作顺序](runner.md#升级与启用交互会话)。
 
+v7 到 v8 追加工作流表、事件、操作、证据与授权。既有分工不转换，不授予执行或交接权限。Runner 两个库 v1–v3 单独离线升级到 v4，在改表前核对原始运行、占用、环境和成果登记。严禁混用备份。步骤见[升级和故障恢复](upgrade-1.0.0.md)。
+
 v6 到 v7 追加 `environment_controller`、`environments`、`environment_operations` 和 `artifacts`，在任务和受管会话上增加可空的环境引用，`spaces.environmentAgents` 保存 Runner 宿主可选的独立环境 Agent 及精确版本，旧记录默认为空表。先保留直接任务的 `single_writer`，再增加 `copy_writer`、副本唯一身份和会话绑定索引，领取触发器校验环境意图。旧任务没有环境，旧工作区不自动迁入新模式。节点服务另行从双库 v1/v2 离线升到 v3，新增相同的环境表和登记簿摘要。检查正式环境前先停用旧写入进程并整体备份，不能修改 `user_version` 绕过迁移。
 
 迁移前检查活动任务的工作区、目标类型、权限和引用格式。缺少派发记录的旧版运行中任务视为未知，后台恢复时进入待核实。旧快照必须精确匹配原授权字段且未增加跨环境组合、固定 ID 或资源映射。旧授权没有摘录指纹，沿用当时的资料范围，但预检期间实际摘录发生变化仍要重新确认。旧历史不补造执行时间或目标端终态。
@@ -223,7 +258,7 @@ npm run test:ui -- --runner
 
 ## 0.9.0 专项验证
 
-[本次验证记录](verification-0.9.0.md)列出实际版本、执行结果和未验证范围。
+[0.9.0 验证记录](verification-0.9.0.md)列出实际版本、执行结果和未验证范围。
 
 本版本继续使用 Node.js 24、ES Modules、内置 SQLite 和 worker_threads。新增生产代码不需要 npm SDK。工作副本测试只操作本次临时创建的 Git 仓库。模板示例见[本机配置](../examples/environment-config.json)与[节点策略](../examples/runner-environments.json)。运行前核对 `git --version`、可信的本机 Docker Unix 端点、已有 Linux `alpine:latest` 镜像和测试工具。无需正式项目、外部节点或模型密钥。
 

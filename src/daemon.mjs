@@ -2,6 +2,7 @@ import { acquire } from './store.mjs'
 import { randomUUID } from 'node:crypto'
 import { configAt, now, line, redact } from './common.mjs'
 import { syncVault } from './memory.mjs'
+import { WorkflowEngine } from './workflow-engine.mjs'
 import { Workers } from './execution.mjs'
 import { recover } from './jobs.mjs'
 import { pruneActivities } from './activity.mjs'
@@ -30,6 +31,7 @@ export function startDaemon(store, options = {}) {
 function startLocked(store, options, release) {
   const owner = randomUUID()
   const workers = new Workers(store, options.runner || (store.demo ? demoRunner : undefined), options.runnerRpc)
+  const workflows = new WorkflowEngine(store)
   const planner = new Planner(store,options.planRunner)
   let closing = false, desktop, retries = 0, restart, lastVersion = '', lastBeat = 0, lastConfig = 0, lastSync = 0
   let lastFrame = 0, lastPrune = 0, lastOpen = store.get('openRequested',0), quietUntil = store.get('quiet',0)
@@ -100,6 +102,7 @@ function startLocked(store, options, release) {
       }
       lastOpen = open
       planner.tick(blocked)
+      workflows.tick(blocked)
       workers.tick(blocked)
       if (now()-lastPrune > 60000) {
         lastPrune = now()
@@ -163,7 +166,7 @@ function startLocked(store, options, release) {
     desktop?.close()
     stopFeed?.()
     try {
-      await Promise.all([workers.close(),planner.close(),semanticRouter(store).close(),bubbleGenerator(store).close()])
+      await Promise.all([workflows.close(),workers.close(),planner.close(),semanticRouter(store).close(),bubbleGenerator(store).close()])
       // The last task can finish after the user changed or revoked the
       // configured vault. Never write those changes to a stale location.
       if (!store.demo) {

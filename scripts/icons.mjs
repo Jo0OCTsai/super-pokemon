@@ -17,6 +17,7 @@ for (const side of [16,32,128,256,512]) {
   }
 }
 const packageIcon=join(root,'web/pikatail-256.png')
-copyFileSync(join(icons,'icon_256x256.png'),packageIcon)
+// Packaging must not rewrite tracked source assets.
+check(statSync(packageIcon).isFile(),'缺少项目随附的插件图标')
 check(statSync(packageIcon).size<256*1024,'插件图标超过 256 KiB')
 execFileSync('/usr/bin/iconutil',['-c','icns',icons,'-o',join(root,'.build/SuperPokemon.icns')])

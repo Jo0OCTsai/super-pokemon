@@ -36,7 +36,7 @@ test('v6 升级保留直接队列，独立环境显式预览校验，重复创�
   asV6(store)
   const peer=new Store(home)
   try {
-    assert.equal(peer.one('PRAGMA user_version').user_version,7)
+    assert.equal(peer.one('PRAGMA user_version').user_version,8)
     assert.equal(peer.job(j.id).status,'queued')
     assert.equal(peer.job(j.id).environment,null)
     assert.deepEqual(snapshot(peer).environments,[])

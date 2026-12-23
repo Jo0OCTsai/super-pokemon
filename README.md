@@ -1,33 +1,39 @@
 # Super Pokémon（超级精灵）
 
-[产品需求](docs/product.md) · [架构设计](docs/architecture.md) · [使用手册](docs/guide.md) · [交互会话](docs/sessions.md) · [权限审批](docs/approvals.md)
+**1.0.0 · 本地优先的个人 Superagent 工作台**。在 Mac 上写下目标和验收条件，安排不同 Agent 在本机、获准的 Runner 和独立环境协作。你决定哪些步骤可以自动推进、哪一份成果可以交给谁、何时返工和是否接受最终交付。
 
-**0.9.0 独立工作副本与成果验收** 可以从同一份已提交的代码创建多个 Git 工作树，让不同 Agent 并行开发。也可以选择独立源码副本，或在经授权的本机与 Runner 上使用托管 Docker。每次执行后都能追溯基线，查看文件变化、逐项核对报告、导出补丁。验收和回收分开管理。未选择新环境时仍按原目标运行。
+[上手案例](docs/missions.md) · [计划格式与模板](docs/workflows.md) · [成果交接](docs/handoffs.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [验证结果和限制](docs/verification-1.0.0.md) · [变更记录](CHANGELOG.md)
 
-![工作台中并行开发的四个环境，演示数据](docs/screens/env-list.png)
+![macOS 工作台里的超级任务，两路分析汇入同一个开发步骤，隔离演示数据](docs/screens/mission-parallel.png)
 
-[环境能力与清理](docs/environments.md) · [成果查看与导出](docs/artifacts.md) · [托管模板示例](examples/environment-config.json) · [Runner v3 策略](examples/runner-environments.json) · [技术选型](docs/environment-design.md) · [验证记录与限制](docs/verification-0.9.0.md)
+## 从目标到可验收的版本
 
-**持久会话与本机审批** 可以在一个工作区里连续使用 Codex、DSH、Pi 或 Claude Code。执行中可补充要求，看清命令、文件与授权范围后决定是否允许本次操作。关窗后再回来，仍能找到原生会话和每轮执行记录。各 Agent 支持的能力见[对照表](docs/sessions.md#harness-能力)。
+以「给待办应用加上批量归档，保留未完成事项」为例。
 
-![真实 Codex App Server 与固定回环模型的临时项目审批](docs/screens/session-native-approval.png)
+1. 在「超级任务」选择工作区、Agent、机器和预算。请本机规划器建议步骤，或从五种模板开始。编辑依赖图，确认版本和执行范围后启动。
+2. Claude Code 与 dsh 分别核对规则。你可以只摘录确认过的结论交给 Codex。每个开发步骤使用独立副本。原生会话里的工具审批仍要由你处理。
+3. 查看差异，验收一份累计补丁。把它交给基线一致的全新测试副本，在本机或私有 SSH Runner 的受控环境实测。交接回执、程序退出码、实际运行和代码树互相关联。
+4. 首版漏了完成状态检查时，查看失败证据并发起有限返工。新成果重新验收、复测并独立审查。最终报告列出版本、未解决的问题、保留的环境及风险。验收不会合入原项目、提交或推送。
 
-交互会话支持本机宿主、兼容的托管容器，以及[显式授权的 Remote Runner](docs/runner.md#升级与启用交互会话)。合盖或断网后，节点上已接手的执行可继续工作。重连会核对原执行、补回活动和仍有效的审批，不会重发消息。
+![核实补丁、来源和目标副本后再决定是否交付，隔离演示数据](docs/screens/mission-handoff.png)
 
-支持本机、SSH，以及两者上已有的 Docker 容器。遇到断线、超时或取消，目标进程可能仍在写文件。工作台会保留相关目录的占用，提示你[核实现场](docs/guide.md#核实失联任务)，其他项目可以继续执行。
-
-独立运行的超级精灵工作台集成了 DeepSeek Harness 插件，配有 macOS 桌宠、任务工作台和可单独运行的后台进程。它接收 dsh 和飞书事件，根据工作区职责和已有反馈推荐执行位置。你可以先请一个 Agent 拆分目标，逐项确认执行，最后把验证过的经验交给下一次任务。
-
-![超级精灵工作台，含演示数据](docs/screens/home.png)
+| 想做的事 | 从这里开始 |
+|---|---|
+| 只跑一次任务，或接着聊 | [使用手册](docs/guide.md) · [Codex、Pi、dsh、Claude Code 原生会话](docs/sessions.md) · [审批中心](docs/approvals.md) |
+| 比较多种实现，核实指定版本 | [方案对比](docs/missions.md#方案对比与多项目协作) · [成果与导出](docs/artifacts.md) |
+| 管理不同机器与环境 | [Runner](docs/runner.md) · [工作树、源码副本和托管 Docker](docs/environments.md) · [授权策略示例](examples/runner-handoff.json) |
+| 了解实现与信任边界 | [产品验收](docs/product.md) · [架构](docs/architecture.md) · [调研与设计](docs/superagent-design.md) · [记忆范围](docs/memory.md) |
 
 ## 先用 30 秒体验
 
 - **使用整套 ZIP** 时，解压后保留整个目录。里面有「开始使用.md」、应用、演示入口、dsh 插件和安装脚本。双击「启动演示.command」即可在临时库中试用。
-- **已有同版本构建产物** 时，打开 `dist/super-pokemon.app`。可先登记目录，预览首个任务。打开工作台本身不需要模型账号。
-- **只想试用** 时，在仓库根目录执行 `npm run demo`。演示有三个模拟工作区，可试多轮对话、分工、反馈、审核和换装。不会连接真实模型、SSH、Docker 或飞书。退出后自动清理临时资料。
+- **已有同版本构建产物** 时，打开 `dist/1.0.0/super-pokemon.app`。可先登记目录，预览首个任务。打开工作台本身不需要模型账号。
+- **只想试用** 时，在仓库根目录执行 `npm run demo`。打开「超级任务 → 新建超级任务」，保留默认案例，点「智能生成」。跟随[图文流程](docs/missions.md#先用隔离演示走一遍)体验并行、交接、断线、失败返工和验收。不会连接真实模型、SSH、Docker 或飞书。退出后自动清理临时资料。
 - **从源码启动** 时，使用 Node.js 24 或更高版本，执行 `npm start -- --show`。macOS 首次运行源码需要 Swift 编译器和 Command Line Tools。核心、命令行和插件没有生产 npm 依赖。
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
+
+从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0/`。仅做本机临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
 
 ## 先试两个 Agent 修改同一项目
 
@@ -102,22 +108,22 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 
 同一个仓库如果同时出现在主机和容器里，给两边填写同一个「共享资源标识」。[登记执行目标](docs/guide.md#2-登记执行目标)后，两个入口会串行使用这份代码。未登记的挂载和主机别名可能无法自动识别。
 
-**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。0.9.0 首次打开数据库会自动把 SQLite 结构 v2–v6 升至 v7，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。已有 Runner 节点启用新版服务前需单独停服备份并执行 `spm-runner upgrade`，节点双库升至 v3。详见[升级步骤](docs/guide.md#从旧版升级)。
+**从旧版升级** 前，请等任务和规划结束，核对旧版中断的远端进程，完全退出后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件需一起更新。1.0.0 首次打开数据库会自动把 SQLite 结构 v2–v7 升至 v8，保留工作区、任务、笔记、授权和历史。旧客户端无法再打开新库。已有 Runner 节点启用新版服务前需单独停服备份并执行 `spm-runner upgrade`，节点双库升至 v4。旧分工仍需逐项确认。详见[升级步骤](docs/upgrade-1.0.0.md)。
 
 ## 安装到 dsh Desktop
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
-2. 保留 `dist` 目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
+2. 保留 `dist/1.0.0` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
 3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开超级精灵。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.9.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0/super-pokemon-dsh-1.0.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/super-pokemon-dsh-0.9.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
 
@@ -141,6 +147,8 @@ harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/d
 | 命令 | 效果 |
 | --- | --- |
 | `/spm open` | 启动或唤起工作台和桌宠 |
+| `/spm mission 目标文字` 或 `/spm plan 目标文字` | 提交提议，等本机用户决定是否采纳和请求规划 |
+| `/spm progress 12` | 按提议编号查询本机明确分享给同一工作区的阶段和数量 |
 | `/spm status` | 检查值守状态及当前工作区的近期任务 |
 | `/spm send #api @codex 排查重复请求` | 创建待确认任务，工作区和 Agent 可省略 |
 | `/spm recall 分页` | 只查会话所属工作区的笔记和文档 |
@@ -162,6 +170,9 @@ dsh Agent 还可调用 `spm_recall` 和 `spm_propose`。两个工具按会话目
 
 ```sh
 node bin/super-pokemon.mjs --help
+node bin/super-pokemon.mjs workflow templates
+node bin/super-pokemon.mjs workflow validate examples/workflow.json
+node bin/super-pokemon.mjs missions
 node bin/super-pokemon.mjs doctor
 node bin/super-pokemon.mjs inspect ./my-api
 node bin/super-pokemon.mjs space add api ./my-api --keywords '接口,搜索,分页' --agent codex
@@ -194,6 +205,6 @@ node bin/super-pokemon.mjs events
 - [Remote Runner 部署与恢复](docs/runner.md)包含[节点策略示例](examples/runner-policy.json)、连接核对、保留期限和双端核实流程。
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
-- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍、0.9.0 的实测范围和后续里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
+- [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍、1.0.0 的实测范围和后续里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
 - 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。导入本地素材时请确认你具有使用权限。

@@ -93,8 +93,9 @@ dialog:has(#envDelete) .summary-grid{gap:5px;font-size:12.5px}
 .mark-A{background:#d5efda;color:#206843}
 .mark-R{background:#ede3fa;color:#694895}
 .diff-counts{white-space:nowrap;font-size:11.5px;flex:none;font-variant-numeric:tabular-nums}
-.diff-pager{padding:10px 3px}
-.diff-pager .link{font-size:12px}
+.diff-pager{padding:9px 3px;position:sticky;bottom:0;background:#f7f9f5;border-top:1px solid var(--stroke)}
+.diff-pager .link{font-size:12px;min-height:28px;padding-inline:4px}
+.diff-files:has(.diff-pager){scroll-padding-bottom:50px}
 .diff-view{display:flex;flex-direction:column;min-width:0;min-height:0}
 .diff-name{padding:0;border:0;border-radius:0;border-bottom:1px solid var(--stroke);font-size:13px;max-height:42%;overflow:auto;flex:none}
 .diff-name summary{display:flex;gap:8px;align-items:center;font-weight:560;padding:11px 15px;cursor:pointer;list-style:none}

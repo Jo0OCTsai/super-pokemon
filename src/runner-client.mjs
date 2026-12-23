@@ -8,7 +8,7 @@ import { fields, limits, requireRunner, RunnerError, runnerError, validateHello,
 // Each SSH invocation exchanges exactly one request with the existing socket
 // listener. No user input is sent until both identity and admission match.
 // Transport teardown only affects this short-lived client/bridge pair.
-export async function runnerRpc(place,message,{signal,permit,spawnChild=spawn,timeoutMs=limits.timeout}={}) {
+export async function runnerRpc(place,message,{signal,permit,beforeWrite,spawnChild=spawn,timeoutMs=limits.timeout}={}) {
   requireRunner(destination(place).runner,'identity')
   const channel = sshCommand(place.ssh,['spm-runner','bridge'])
   const child = spawnChild(channel.bin,channel.args,{env:childEnvironment(channel),shell:false,
@@ -49,6 +49,7 @@ export async function runnerRpc(place,message,{signal,permit,spawnChild=spawn,ti
       throw new RunnerError(frame.code)
     }
     const hello = validateHello(await nextFrame(reader),place)
+    beforeWrite?.()
     const request = encode(message,limits.request)
     if (message.op==='start' || message.op==='control') {
       requireRunner(!failure && !signal?.aborted && !child.stdin.destroyed,'connection')

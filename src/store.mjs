@@ -1,3 +1,4 @@
+import { missionSchema } from './mission-schema.mjs'
 import { randomUUID } from 'node:crypto'
 import { environmentSchema } from './environment-schema.mjs'
 import { sessionSchema } from './session-schema.mjs'
@@ -240,18 +241,18 @@ function initialize(store, path) {
   const { db } = store
   const version = () => store.one('PRAGMA user_version').user_version
   const initial = version()
-  check(initial >= 0 && initial <= 7, '数据由更高版本的超级精灵创建，请先升级插件')
+  check(initial >= 0 && initial <= 8, '数据由更高版本的超级精灵创建，请先升级插件')
   mode600(path)
   enableWal(store)
-  if (initial === 7) return db.exec(trackingSchema + dispatchGuard)
+  if (initial === 8) return db.exec(trackingSchema + dispatchGuard)
   let release
   // Rebuild the referenced table in one transaction, including the FK check.
   db.exec('PRAGMA foreign_keys=OFF')
   try {
     store.tx(() => {
       const current = version()
-      if (current === 7) return
-      check(current >= 0 && current < 7, '请先升级超级精灵')
+      if (current === 8) return
+      check(current >= 0 && current < 8, '请先升级超级精灵')
       release = check(acquire(store), '请先停止旧版超级精灵后台，再升级数据库')
       if (current < 2) db.exec(schema)
       db.exec(trackingSchema)
@@ -267,6 +268,7 @@ function initialize(store, path) {
         db.exec(environmentSchema)
         store.run('INSERT INTO environment_controller VALUES(1,?)',randomUUID())
       }
+      if (current < 8) db.exec(missionSchema)
       check(!store.one('PRAGMA foreign_key_check'), '数据库关联异常，升级已取消')
     })
   } finally {

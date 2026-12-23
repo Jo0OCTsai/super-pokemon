@@ -46,7 +46,29 @@ export async function until(test,timeout=4500) {
   throw new Error('条件等待超时 '+String(test).slice(0,140))
 }
 
+export function asV7(store) {
+  store.db.exec(`
+    DROP TABLE effect_queue;
+    DROP TABLE review_records;
+    DROP TABLE verification_records;
+    DROP TABLE handoff_receipts;
+    DROP TABLE handoffs;
+    DROP TABLE authorization_records;
+    DROP TABLE rework_records;
+    DROP TABLE mission_events;
+    DROP TABLE step_attempts;
+    DROP TABLE workflow_dependencies;
+    DROP TABLE workflow_steps;
+    DROP TABLE workflow_revisions;
+    DROP TABLE mission_plans;
+    DROP TABLE mission_proposals;
+    DROP TABLE missions;
+    PRAGMA user_version=7;
+  `)
+}
+
 export function asV6(store) {
+  asV7(store)
   store.db.exec(`
     DROP TRIGGER guard_environment_claim;
     DROP INDEX copy_writer;

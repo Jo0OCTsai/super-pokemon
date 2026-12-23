@@ -4,28 +4,36 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { root, check } from '../src/common.mjs'
 import { sessionClientVersion } from '../src/session-spec.mjs'
+import { missionGuides, missionResources } from './release-files.mjs'
+import { prepareKitLinks,checkManualLinks } from './manual-links.mjs'
 import { buildNative } from './build-native.mjs'
 
-const dist=join(root,'dist')
+const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
+check(/^\d+\.\d+\.\d+$/.test(meta.version),'请核对发行版本号')
+const dist=join(root,'dist',meta.version)
 const build=join(root,'.build')
-for(const dir of [dist,build]) {
+for(const dir of [join(root,'dist'),dist,build]) {
   mkdirSync(dir,{recursive:true})
   check(lstatSync(dir).isDirectory(),'构建目录必须是普通目录')
 }
 const stage=mkdtempSync(join(build,'package-'))
-const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
 const run=(bin,args,cwd=root)=>execFileSync(bin,args,{cwd,encoding:'utf8',timeout:90000})
 const checksum=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
 try {
   check(meta.version===sessionClientVersion,'Agent 握手版本与包版本不一致')
   if(process.platform==='darwin') await import('./icons.mjs')
+  checkManualLinks(root)
   const content=join(stage,'source')
   mkdirSync(content)
   const manifest=JSON.parse(run('npm',['pack','--ignore-scripts','--dry-run','--json']))[0]
   for(const file of manifest.files) cpSync(join(root,file.path),join(content,file.path))
   const helper='native/SuperPokemon-'+process.platform+'-'+process.arch
+  // Compile once in this private stage. A stale or modified cached desktop
+  // helper must never become the executable that gets packaged and signed.
+  const buildDir=join(stage,'native-helper')
+  const native=process.platform==='darwin' && buildNative(buildDir)
   if (process.platform==='darwin') {
-    copyFileSync(buildNative(),join(content,helper))
+    copyFileSync(native,join(content,helper))
     run('/usr/bin/codesign',['--force','--sign','-','--timestamp=none','--identifier','super-pokemon.helper',join(content,helper)])
   }
   const pack=JSON.parse(run('npm',['pack','--ignore-scripts','--json','--pack-destination',stage],content))[0]
@@ -34,7 +42,7 @@ try {
   const archive=pack.filename
   check(archive===meta.name+'-'+meta.version+'.tgz','压缩包名称无效')
   check(pack.files.every(f=>!/(^|\/)(node_modules|\.build|\.env|\.git|dist|state.sqlite|test)(\/|$)/.test(f.path)),'包中包含构建数据')
-  for (const name of ['bin/super-pokemon.mjs','scripts/build-native.mjs','native/SuperPokemon.swift','src/plugin.mjs',
+  for (const name of [...missionResources,...missionGuides,'bin/super-pokemon.mjs','scripts/build-native.mjs','native/SuperPokemon.swift','src/plugin.mjs',
     'src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
     'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
     'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs',
@@ -62,7 +70,8 @@ try {
     const exe=join(bundle,'MacOS')
     mkdirSync(res,{recursive:true})
     mkdirSync(exe,{recursive:true})
-    copyFileSync(buildNative(),join(exe,'SuperPokemon'))
+    copyFileSync(native,join(exe,'SuperPokemon'))
+    rmSync(buildDir,{recursive:true,force:true})
     copyFileSync(join(build,'SuperPokemon.icns'),join(res,'SuperPokemon.icns'))
     for (const file of pack.files) {
       if (file.path===helper) continue
@@ -95,8 +104,14 @@ try {
     mkdirSync(kit)
     for (const name of [archive,command,demo,'super-pokemon.app']) cpSync(join(stage,name),join(kit,name),{recursive:true})
     for (const name of ['docs','examples']) cpSync(join(root,name),join(kit,name),{recursive:true,filter:p=>!p.endsWith('.DS_Store')})
+    for (const name of ['CHANGELOG.md','README.md']) copyFileSync(join(root,name),join(kit,name))
     copyFileSync(join(root,'scripts/quick-start.md'),join(kit,'开始使用.md'))
-    run('/usr/bin/ditto',['-c','-k','--noextattr',kit,join(stage,zip)])
+    prepareKitLinks(kit)
+    checkManualLinks(kit,true)
+    // Mark Unicode entry names explicitly and omit per-file AppleDouble metadata.
+    execFileSync('/usr/bin/tar',['--format=zip','--options','zip:hdrcharset=UTF-8',
+      '--no-mac-metadata','--no-xattrs','--no-acls','-cf',join(stage,zip),'--',...readdirSync(kit).sort()],
+    {cwd:kit,timeout:90000,env:{...process.env,COPYFILE_DISABLE:'1',LC_ALL:'en_US.UTF-8'}})
     rmSync(kit,{recursive:true})
     files.push(zip,command,demo)
   }

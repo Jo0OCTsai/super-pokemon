@@ -1,3 +1,4 @@
+import { protectCopy, missionCopy, missionAccess } from './mission-ledger.mjs'
 import { randomUUID } from 'node:crypto'
 import { check, line, now, redact, configAt } from './common.mjs'
 import { environmentRow, executionSpace, operation } from './environment-ledger.mjs'
@@ -50,7 +51,7 @@ const missingBinding='没有已核实的原生会话，保留现场，请新建�
 function canReopen(store,s) {
   return !!s.native_id || !store.one('SELECT 1 FROM session_turns WHERE session=? AND run_id IS NOT NULL',s.id)
 }
-function publicSession(store,s,context) {
+function publicSession(store,s,context,access) {
   const {job,queued=0}=(context?.rows ?? liveRows(store,s.id)).get(s.id) ?? {}
   const target=JSON.parse(s.target)
   const stamp=now()
@@ -65,8 +66,10 @@ function publicSession(store,s,context) {
   const reason=problem || (!job && s.lifecycle!=='open' && !canReopen(store,s)?missingBinding:'')
   const caps=s.capabilities && JSON.parse(s.capabilities)
   const connected=job?.status==='running' && job.stage==='running' && !job.stop && !s.offline && !reason
-  const canSend=s.lifecycle==='open' && !reason && !['disconnected','interrupting'].includes(status)
+  const mission=access!==missionAccess && missionCopy(store,s.environment)
+  const canSend=!mission && s.lifecycle==='open' && !reason && !['disconnected','interrupting'].includes(status)
   return {id:s.id,space:s.space,environment:s.environment,title:s.title,agent:s.agent,mode:s.mode,target,
+    ...(mission?{mission:mission.mission,step:mission.step}:{}),
     lifecycle:s.lifecycle,status,queued,jobId:job?.id,runId:job?.runId,turnId:job?.turnId,requestId:waiting?.id,
     createdAt:s.created,updatedAt:s.updated,version:s.version,bound:!!s.native_id,
     simulated:!!s.simulated,offline:!!s.offline,error:s.error,reason,capabilities:caps,
@@ -184,9 +187,10 @@ function clientId(key) {
   check(typeof key==='string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(key) && key===redact(key),'无效的发送标识')
   return key
 }
-export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null}) {
+export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null},access) {
   trusted()
   return store.tx(()=>{
+    protectCopy(store,environment,access)
     if (text) text=sessionText(text)
     const key=clientKey==null ? null : clientId(clientKey)
     const signature=key && hashOf([spaceId,agent || null,title || null,text || null,...(environment?[environment]:[])])
@@ -220,13 +224,14 @@ export function newSession(store,{space:spaceId,agent,title,text,clientKey,envir
     return publicSession(store,sessionRow(store,id))
   })
 }
-export function sendMessage(store,{id,text,clientKey=randomUUID(),mode='auto',expectedRun}) {
+export function sendMessage(store,{id,text,clientKey=randomUUID(),mode='auto',expectedRun},access) {
   trusted()
   const body=sessionText(text)
   clientId(clientKey)
   check(['auto','next','steer','follow_up'].includes(mode),'请选择追加或下一轮')
   return store.tx(()=>{
     const s=sessionRow(store,id)
+    protectCopy(store,s.environment,access)
     const prior=store.one('SELECT * FROM session_commands WHERE session=? AND client_key=?',id,clientKey)
     if (prior) {
       const payload=JSON.parse(prior.payload)
@@ -242,7 +247,7 @@ export function sendMessage(store,{id,text,clientKey=randomUUID(),mode='auto',ex
         s.binding=binding
       }
     }
-    const view=publicSession(store,s)
+    const view=publicSession(store,s,null,access)
     check(view.canSend,'会话已关闭、离线或需要核实，请先恢复')
     const cmdId=randomUUID()
     const kind=mode==='auto'?(view.canSteer?'steer':'next'):mode
@@ -313,6 +318,7 @@ export function changeSession(store,{id,action,title,expectedRun,expectedTurn}) 
       check(!job,'请先停止或等待所有轮次完成，关闭不会删除原生历史')
       store.run('UPDATE managed_sessions SET lifecycle=?,updated=? WHERE id=?',action==='close'?'closed':'archived',now(),id)
     } else if (action==='clear') {
+      protectCopy(store,s.environment)
       check(!job && s.lifecycle==='archived','仅可清理已归档的本地会话记录')
       if (s.environment) operation(store,s.environment,'session_clear',s.id,'done','已归档并清理本机会话记录')
       store.run('DELETE FROM managed_sessions WHERE id=?',id)
