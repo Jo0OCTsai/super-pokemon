@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { setTimeout as delay } from 'node:timers/promises'
 import { delimiter, isAbsolute } from 'node:path'
 import { directoryIdentity } from './harness.mjs'
-import { createStream, cleanAnswer } from './protocol.mjs'
+import { createStream, cleanAnswer, modelIssue } from './protocol.mjs'
 import { prepareDocker, TargetChanged } from './transport.mjs'
 export class ExecutionTimeout extends Error {}
 
@@ -87,7 +87,7 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
     }
     checkWindow()
     const stream = dialog ?? (spec.protocol && spec.protocol !== 'text'
-      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent}) : null)
+      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent,onIssue:spec.onIssue}) : null)
     const childEnv = childEnvironment(spec)
     const group = process.platform !== 'win32'
     if (!gate) permit()
@@ -265,6 +265,7 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         if (code===0 && !result) result='验证程序正常退出，无标准输出'
       }
       if (code !== 0 || !result) {
+        if (spec.onIssue && modelIssue(err)) spec.onIssue(modelIssue(err))
         const unsupported = stream && /unknown (argument|option)|unexpected argument|unrecognized (argument|option)|invalid (flag|option)/i.test(err)
         const failure = new Error(unsupported ? '目标 CLI 不支持当前参数，请检查版本或将工作区设为文本模式。未自动重试。' :
           code !== 0 ? diagnostic(err, agent, code, sig) : streamError?.message || 'Agent 未返回内容，请检查凭据和执行方式')

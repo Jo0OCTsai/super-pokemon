@@ -21,6 +21,8 @@ import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planO
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability, capabilities, protocolFor } from './harness.mjs'
 import { addProject, inspectProject, onboarding, toolChoices } from './onboarding.mjs'
+import { toolInstance } from './tool-registry.mjs'
+import { toolsFor } from './tools.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
 import { skins, addSkin, setFeishu, setSemanticRouting, switchVault, getSkin, currentSkin } from './settings.mjs'
@@ -115,21 +117,23 @@ function preview(store,data,firstProject=false) {
   const agent=deferred ? null : data.agent || (space.environment?space.agent:prior || (route?.space===space.id && route.agent) || space.agent)
   check(deferred || store.agents.includes(agent),'请选择可用的 Agent')
   const payload=contextFor(store,space,prompt).payload
-  const plan=planOf(store,space,agent,prompt,payload.items)
+  const instance=Object.hasOwn(data,'instance')?data.instance:job && routeRecord(store,job)?.instance
+  const plan=planOf(store,space,agent,prompt,payload.items,true,instance)
   const stamp=createHash('sha256').update(JSON.stringify([plan,data.id||null,route])).digest('hex')
   if (deferred) return {...payload,stamp,space,route,agent,agentInfo:null}
   const protocol=protocolFor(store.config,agent,space)
-  return {...payload,stamp,space,route,agent,agentInfo:{...availability(store)[agent],protocol,capabilities:capabilities(protocol)}}
+  const info=instance?toolInstance(store,instance):availability(store)[agent]
+  return {...payload,stamp,space,route,agent,agentInfo:{...info,protocol,capabilities:capabilities(protocol)}}
 }
 
 function projectPreview(store,data) {
-  const input = {space:data.space,agent:data.agent || null,prompt:data.prompt,direct:true}
+  const input = {space:data.space,agent:data.agent || null,instance:data.instance,prompt:data.prompt,direct:true}
   check(!store.demo && store.requireSpace(input.space).kind==='local','请选择自己的本地项目。')
   return preview(store,input,true)
 }
 
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
-export function perform(store, action, data = {}) {
+export function perform(store, action, data = {},openLogin) {
   const id = data.id
   if (/^(mission|handoff)/.test(action)) return missionApi(store,action,data)
   switch (action) {
@@ -140,13 +144,16 @@ export function perform(store, action, data = {}) {
       check(typeof data.on==='boolean','请选择是否开启提醒')
       return store.set('practiceTips',data.on)
     case 'localTools': return toolChoices(availability(store))
+    case 'toolStatus': return toolsFor(store).status()
+    case 'toolStart': return toolsFor(store).start(data,openLogin)
+    case 'toolCancel': return toolsFor(store).cancel(data.id)
     case 'inspectProject': return inspectProject(store,data.path)
     case 'addProject': return addProject(store,data)
     case 'projectPreview': return store.read(()=>projectPreview(store,data))
     case 'projectDraft': return store.tx(()=>{
       const current = projectPreview(store,data)
       check(current.stamp===data.stamp,'项目资料或工具已变化，请重新预览。')
-      return jobView(submit(store,{space:current.space.id,agent:current.agent,prompt:data.prompt},current.route))
+      return jobView(submit(store,{space:current.space.id,agent:current.agent,instance:data.instance,prompt:data.prompt},current.route))
     })
     case 'inspect': return inspectLocal(data.path)
     case 'dismissHint': return store.set('directoryHint',null)
@@ -204,7 +211,7 @@ export function perform(store, action, data = {}) {
     })
     case 'requestPlan': return requestPlan(store,data)
     case 'cancelPlan': return cancelPlan(store,id)
-    case 'propose': return commitDraft(store,data,()=>submit(store, { space: data.space, agent: data.agent, prompt: data.prompt, environment:data.environment },
+    case 'propose': return commitDraft(store,data,()=>submit(store, { space: data.space, agent: data.agent, instance:data.instance,prompt: data.prompt, environment:data.environment },
       draftRoute(store,{...data,id:null},clean(data.prompt,6000))))
     case 'dispatch': {
       return commitDraft(store,data,()=>{

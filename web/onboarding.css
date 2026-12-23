@@ -126,3 +126,21 @@ body.guiding{display:block}
   .guide-content .panel{padding-block:14px}
   .practice-complete .sprite{width:90px;height:90px}
 }
+.tool-match{display:grid;gap:12px;background:linear-gradient(112deg,#f0f7e9,#fff)}
+.tool-match label,.tool-advanced label{flex:1;max-width:400px}
+.tool-match .between,.tool-advanced .between{align-items:flex-end;gap:14px}
+.tool-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;border-radius:10px;overflow:hidden;background:var(--stroke)}
+.tool-facts>div{display:grid;gap:6px;background:#f5f8f2;padding:13px;overflow-wrap:anywhere}
+.tool-detail progress{width:100%;accent-color:var(--green)}
+.tool-advanced .col{margin-top:12px}
+.guide-tools .row{gap:8px}
+.guide-tools .small-btn{padding-inline:9px}
+.guide-shell[data-screen="tools"] .guide-content{gap:14px}
+@media(max-height:690px){
+ .guide-shell[data-screen="tools"]{padding-block:13px}
+ .guide-shell[data-screen="tools"] .guide-content{gap:9px}
+ .guide-shell[data-screen="tools"] .guide-bar{margin-bottom:7px}
+ .guide-content .tool-match{padding:10px 16px;gap:6px}
+ .guide-tools .row{min-height:45px;padding-inline:13px}
+ .guide-tools .row small{font-size:12px}
+}

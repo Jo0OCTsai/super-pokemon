@@ -91,6 +91,9 @@
     "test:desktop": "node scripts/smoke-desktop.mjs",
     "test:syntax": "node scripts/syntax.mjs",
     "test:ui-onboarding": "node scripts/smoke-onboarding.mjs",
+    "test:ui-tools": "node scripts/smoke-onboarding.mjs --tools",
+    "test:tools": "node --test test/tools.test.mjs",
+    "test:tools-codex": "node scripts/smoke-tools.mjs",
     "test:upgrade-onboarding": "node scripts/smoke-upgrade.mjs",
     "test:onboarding": "node --test test/onboarding.test.mjs test/practice.test.mjs test/bundle-runtime.test.mjs"
   }

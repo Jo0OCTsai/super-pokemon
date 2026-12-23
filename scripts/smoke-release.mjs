@@ -255,6 +255,7 @@ try {
     assert.ok(readFileSync(join(dir,'Node-LICENSE.txt')).equals(readFileSync(join(bundle,'Contents/Resources/Node-LICENSE.txt'))))
     await verifyWorkbench(join(bundle,'Contents/Resources'),runtime)
     verifyOnboarding(bundle)
+    verifyOnboarding(bundle,true)
     for (const key of ['CFBundleShortVersionString','CFBundleVersion'])
       assert.equal(quiet('/usr/bin/plutil',['-extract',key,'raw',join(bundle,'Contents/Info.plist')]).trim(),meta.version)
     for(const file of [...missionGuides,...onboardingGuides,'README.md','docs/environments.md','docs/artifacts.md','docs/environment-design.md','docs/verification-0.9.0.md',
@@ -333,7 +334,7 @@ try {
     assert.equal(existsSync(join(home,'state.sqlite')),false)
     console.log('✓ 演示脚本在独立临时资料库运行，退出后清理完毕')
     const parent=mkdtempSync(join(dir,'只有应用 '))
-    const relocated=join(parent,'超级精灵 M1.app')
+    const relocated=join(parent,'超级精灵 M2A.app')
     cpSync(bundle,relocated,{recursive:true})
     const sealed=isolation+'\n(deny file-write* (subpath '+JSON.stringify(relocated)+'))\n(deny file-read* '+
       [root,bundle,pkg].map(p=>'(subpath '+JSON.stringify(realpathSync(p))+')').join(' ')+')'
@@ -349,7 +350,7 @@ try {
       assert.equal(store.services().daemon.owner,first)
       assert.equal(store.get('onboarding'),'new')
       assert.ok(!existsSync(join(dir,'Library','LaunchAgents','super-pokemon.plist')))
-      assert.deepEqual(readdirSync(parent),['超级精灵 M1.app'])
+      assert.deepEqual(readdirSync(parent),['超级精灵 M2A.app'])
       quiet('/usr/bin/codesign',['--verify','--deep','--strict',relocated])
       console.log('✓ 单独搬移应用，禁网、禁止改写包、读取源码和原包，双窗口就绪，重复启动只有一个值守进程')
     } finally {

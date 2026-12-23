@@ -3,8 +3,44 @@
 window.Guide = (() => {
   const host = document.getElementById('guide')
   let screen, tools, agent, project, scan, prompt, preview, practice, practicePrompt, serial=0, busy=false
-  const detected = () => tools.filter(t=>t.detected)
-  const name = t => t.id==='dsh'&&!t.custom?'DeepSeek Harness':t.id==='pi'&&!t.custom?'Pi':agentLabel(t.id)
+  let catalog,focus,confirmation,poll,returnDraft,service='unsure'
+  const detected = () => tools.filter(t=>t.detected && (!t.connected || t.available || t.source==='external' && t.state==='detected'))
+  const focused=()=>tools.find(t=>t.instance===focus)
+  function applyCatalog(data) {
+    catalog=data
+    tools=data.tools
+  }
+  async function refreshOperation() {
+    const view=screen,token=serial
+    try {
+      const data=await rpc('toolStatus')
+      if (token!==serial || screen!==view || busy) return
+      if (catalog.operation?.id!==data.operation?.id || catalog.operation?.phase!==data.operation?.phase ||
+          catalog.operation?.percent!==data.operation?.percent) {
+        applyCatalog(data)
+        return show(view)
+      }
+    } catch (error) { if (token===serial) reportError(error) }
+    finally { if (token===serial && view===screen && catalog?.operation) schedule() }
+  }
+  function schedule() {
+    clearTimeout(poll)
+    if (['tools','manage'].includes(screen) && catalog?.operation) poll=setTimeout(refreshOperation,450)
+  }
+  async function resumeDraft(id) {
+    const saved=await rpc('job',{id})
+    if(saved.status!=='proposed' || saved.environment || space(saved.space)?.kind!=='local') throw new Error('草稿状态已变化，请回到工作台检查。')
+    const chosen=AITools.selection(agent)
+    const edited=returnDraft?.id===id?returnDraft.prompt:saved.prompt
+    await leave('completed')
+    jobDraft({...saved,prompt:edited},'',null,chosen.instance || chosen.agent)
+  }
+  function useTool(t) {
+    agent=AITools.choice(t)
+    if (returnDraft) return resumeDraft(returnDraft.id)
+    show(project?'task':'project')
+  }
+  const name=AITools.title
   function welcome() {
     const available=detected()
     const summary = available.length?'检测到 '+available.length+' 个 AI 工具，可直接选择项目。':'无需安装工具或登录账号，从一次离线练习开始。'
@@ -27,21 +63,12 @@ window.Guide = (() => {
       <div class="guide-grid">${entries}</div>
       <p class="guide-note">${icon('shield',15)}只在你选择后打开项目。随时可以从工作台重新进入引导。</p>`
   }
-  function toolPage() {
-    const rows=tools.map((t,i)=>`<div class="row"><i class="dot ${t.detected?'':'off'}"></i>
-      <div class="grow"><h3>${esc(name(t))} ${t.custom?chip('自定义'):''}</h3>
-        ${t.detected?`<details><summary>已找到程序 · 账号与调用未验证</summary><p class="path sub">${esc(t.path)}</p></details>`:hint('未检测到程序')}</div>
-        ${t.detected?action('guide/select/'+i,'选择','small-btn'):''}</div>`).join('')
-    return `<div class="guide-title"><div class="between"><h1>选择本机的 AI 工具</h1>${action('guide/refresh','重新检测','ghost','retry')}</div>
-      <p>只检查常见安装位置，不读取历史对话。选择工具不会登录账号或开始执行。</p></div>
-      ${detected().length?'':notice('还没有找到 AI 工具。可以先打开项目、保存草稿，或用示例文件练习。','leaf')}
-      <div class="rows guide-tools">${rows}</div>
-      <div class="guide-footer">${hint('安装和登录请在相应工具中完成。')}
-        ${group(action('guide/practice','先离线体验'),action('guide/project',project?'返回任务':'打开我的项目','btn','local'))}</div>`
-  }
   function projectPage() {
+    const drafts=agent?state.jobs.filter(j=>j.status==='proposed' && !j.environment && space(j.space)?.kind==='local' && j.origin==='manual').slice(0,3):[]
     const dir=state.directoryHint
     return `<div class="guide-title"><h1>打开我的项目</h1><p>代码仓库或普通文件夹都可以。文件留在原处，不用先整理资料。</p></div>
+      ${drafts.length?`<section class="rows guide-recent">${drafts.map(j=>`<button class="row" data-action="guide/resume/${j.id}">
+        ${icon('inbox')}<span class="grow ell">继续草稿 #${j.id} · ${esc(labelOf(j.space))}　${esc(j.prompt)}</span>${icon('next')}</button>`).join('')}</section>`:''}
       <section class="panel guide-picker">${round('local','good')}<h2>选择一个熟悉的文件夹</h2>
         <p>先在本机查看常见说明文件的开头和项目标记。确认后才添加。</p>
         ${action('guide/choose','选择文件夹','btn','local')}
@@ -66,10 +93,11 @@ window.Guide = (() => {
   }
   function taskPage() {
     const choices=detected()
-    const options=choices.map(t=>[t.id,name(t)+(t.custom?'（自定义）':'')])
+    const options=choices.map(t=>[AITools.choice(t),name(t)])
+    if (agent && !options.some(([id])=>id===agent)) options.unshift([agent,'原工具不可用，请重新选择'])
     const policy=project.mode==='plan'?'分析模式':'允许修改项目文件'
     const toolsField=choices.length?select('这次用哪个 AI 工具','guideAgent',[['','稍后选择'],...options],agent):
-      notice('本机未检测到 AI 工具。可以先预览并保存草稿，以后再选择工具。','leaf')
+      notice((tools.some(t=>t.detected)?'已有程序还需检查。':'本机未检测到 AI 工具。')+'可以先预览并保存草稿，以后再选择工具。','leaf')
     return `<div class="guide-title"><h1>试着描述第一项任务</h1><p>本地预览不会启动 AI 工具，也不会产生模型费用。</p></div>
       <div class="panel col guide-task">
         <div class="between"><div class="grow"><h3>${esc(project.label)}</h3><p class="path sub">${esc(project.root)}</p></div>
@@ -81,13 +109,13 @@ window.Guide = (() => {
       </div><div class="guide-footer">${hint('需要时可以编辑上面这句话。')}${action('guide/preview','本地预览','btn','eye')}</div>`
   }
   function previewPage() {
-    const tool=tools.find(t=>t.id===agent)
+    const tool=tools.find(t=>AITools.choice(t)===agent)
     const ready=!!tool && !!preview.agentInfo?.path
     const s=preview.space
     return `<div class="guide-title"><div class="between"><h1>任务预览</h1>${chip('仅在本机 · 尚未执行','good')}</div></div>
       <div class="panel col guide-preview"><div><h3>${esc(s.label)}</h3><p class="path sub">${esc(s.root)}</p></div>
         <p class="reading">${esc(prompt)}</p>
-        <div class="tags">${chip(tool?name(tool)+(ready?' · 账号未验证':' · 当前未找到'):'AI 工具待选择')}${chip(s.mode==='plan'?'分析模式':'允许修改文件',s.mode==='plan'?'good':'warm')}
+        <div class="tags">${chip(tool?name(tool)+(ready?tool.available?' · '+AITools.label(tool.state):' · 账号未验证':' · 当前未找到'):'AI 工具待选择')}${chip(s.mode==='plan'?'分析模式':'允许修改文件',s.mode==='plan'?'good':'warm')}
           ${chip(s.personal?'已允许个人资料':'不附带个人资料')}</div>
         ${preview.overview?`<p class="reading">项目简介　${esc(preview.overview)}</p>`:''}
         ${hint('可参考的文件　'+(preview.references.join('、')||'无'))}
@@ -107,7 +135,9 @@ window.Guide = (() => {
     const end=sample?`<label class="group"><input type="checkbox" id="practiceTips" ${state.practiceTips?'checked':''}>桌宠提醒</label>
       ${action('guide/welcome','退出练习','ghost','close')}`:
       action('guide/exit',top?'跳过，进入工作台':'进入工作台','link','arrow')
-    const renderers={welcome,learn:Practice.introduction,tools:toolPage,project:projectPage,inspect:inspectPage,task:taskPage,
+    const renderers={welcome,learn:Practice.introduction,tools:()=>AITools.hub(catalog,service,project || returnDraft),
+      manage:()=>AITools.detail(catalog,focused(),service),
+      confirm:()=>AITools.confirm(catalog,focused(),confirmation.action,confirmation.version),project:projectPage,inspect:inspectPage,task:taskPage,
       preview:previewPage,practice:()=>Practice.render(practice,practicePrompt)}
     host.innerHTML=`<div class="guide-shell ${top?'wide':''}" data-screen="${screen}">
       <div class="guide-bar between">${nav}<div class="group">${end}</div></div>
@@ -116,6 +146,7 @@ window.Guide = (() => {
     host.hidden=false
     document.body.classList.add('guiding')
     host.scrollTop=0
+    schedule()
     drawArt(host)
     const heading=host.querySelector('h1')
     heading.tabIndex=-1
@@ -125,6 +156,9 @@ window.Guide = (() => {
     serial++
     busy=false
     screen=tools=agent=project=scan=prompt=preview=practice=practicePrompt=null
+    clearTimeout(poll)
+    returnDraft=catalog=focus=confirmation=null
+    service='unsure'
     host.hidden=true
     host.replaceChildren()
     document.body.classList.remove('guiding')
@@ -179,31 +213,50 @@ window.Guide = (() => {
         practice=practicePrompt=null
       }
       switch(cmd) {
-        case 'back': return show(({preview:'task',inspect:'project',task:'project',tools:project?'task':'welcome'})[screen] || 'welcome')
+        case 'back':
+          if (screen==='tools' && returnDraft) return await resumeDraft(returnDraft.id)
+          return show(({manage:'tools',confirm:'manage',preview:'task',inspect:'project',task:'project',tools:project?'task':'welcome'})[screen] || 'welcome')
         case 'exit': return await leave(screen==='welcome'?'skipped':'completed')
         case 'welcome': case 'learn': case 'task': return show(cmd)
         case 'practice': {
           const result=await rpc('practice',{action:'start'})
           if (current!==serial) return
-          agent=project=scan=prompt=preview=null
           practice=result
           return show('practice')
         }
         case 'refresh': case 'tools': {
-          const found=await rpc('localTools')
+          if(cmd==='refresh') await rpc('localTools')
+          const data=await rpc('toolStatus')
           if (current!==serial) return
-          tools=found
-          if (!detected().some(t=>t.id===agent)) agent=null
+          applyCatalog(data)
           show('tools')
-          if (cmd==='refresh') toast('已重新检测，找到 '+detected().length+' 个程序')
+          if (cmd==='refresh') toast('已重新检测，找到 '+tools.filter(t=>t.detected).length+' 个程序')
           return
         }
+        case 'manage':
+          focus=arg
+          if (!focused()?.connected) throw new Error('请重新检测工具。')
+          return show('manage')
+        case 'site': return await rpc('officialPage',{page:arg})
+        case 'confirm':
+          confirmation={action:arg,version:arg==='repair'?catalog.installed:val('toolVersion') || catalog.releases[0].version}
+          return show('confirm')
+        case 'model': case 'check': case 'start': case 'cancelTool': {
+          const input=cmd==='start'?confirmation:{action:'check',model:cmd==='model'?val('toolModel').trim():focused().modelOverride}
+          const next=cmd==='cancelTool'?await rpc('toolCancel',{id:catalog.operation.id}):
+            await rpc('toolStart',{...input,stamp:catalog.stamp,instance:focus,confirm:cmd==='start'})
+          if (current!==serial) return
+          if (next) applyCatalog(next)
+          return show('manage')
+        }
         case 'select':
-          if (!tools[arg]?.detected) return
-          agent=tools[arg].id
-          return show(project?'task':'project')
+          if (detected().includes(tools[arg])) return await useTool(tools[arg])
+          return
+        case 'useTool': if (focused()?.available) return await useTool(focused());return
+        case 'resume': return await resumeDraft(Number(arg))
         case 'changeProject': return show('project')
-        case 'project': return show(screen==='tools' && project?'task':'project')
+        case 'project': if(returnDraft) return await resumeDraft(returnDraft.id)
+          return show(screen==='tools' && project?'task':'project')
         case 'choose': case 'inspect': case 'hint': {
           const path=cmd==='choose'?await rpc('choose'):cmd==='hint'?state.directoryHint?.path:val('guidePath').trim()
           if (current!==serial || !path && cmd==='choose') return
@@ -222,13 +275,13 @@ window.Guide = (() => {
         case 'existing': return selectProject(space(arg))
         case 'preview': {
           if(!prompt.trim()) throw new Error('先写一句想完成的事。')
-          const result=await rpc('projectPreview',{space:project.id,agent:agent||null,prompt})
+          const result=await rpc('projectPreview',{space:project.id,...AITools.selection(agent),prompt})
           if (current!==serial) return
           preview=result
           return show('preview')
         }
         case 'review': case 'save': {
-          const job=await rpc('projectDraft',{space:project.id,agent:agent||null,prompt,stamp:preview.stamp})
+          const job=await rpc('projectDraft',{space:project.id,...AITools.selection(agent),prompt,stamp:preview.stamp})
           await leave('completed')
           if (cmd==='review') return await showJob(job.id)
           toast('草稿已保存到「待确认」，尚未执行。')
@@ -250,8 +303,14 @@ window.Guide = (() => {
     }
   }
   host.addEventListener('change',event=>{
+    if(event.target.id==='toolService') { service=val('toolService');show('tools') }
     if(event.target.id==='practiceTips') rpc('practiceTips',{on:event.target.checked}).catch(reportError)
   })
-  return {open,handle,boardClosed,active:()=>!!screen,
+  function connect(job,value) {
+    returnDraft=job
+    agent=value
+    return handle('guide/tools')
+  }
+  return {open,handle,connect,boardClosed,active:()=>!!screen,
     escape:()=>handle(screen==='welcome'?'guide/exit':practice?'guide/welcome':'guide/back')}
 })()

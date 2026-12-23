@@ -2,14 +2,16 @@ import { join, resolve } from 'node:path'
 import { root } from '../src/common.mjs'
 
 // Keep the 1.0.0 acceptance kit intact while the milestone is in development.
-export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m1'))
+export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m2a'))
 export const onboardingResources=[
   'bin/super-pokemon.mjs','src/runtime.mjs','src/demo.mjs','src/desktop.mjs','src/app.mjs',
   'src/onboarding.mjs','src/practice.mjs','src/jobs.mjs','src/spaces.mjs','src/login.mjs',
+  'src/tools.mjs','src/tool-codex.mjs','src/tool-install.mjs','src/tool-registry.mjs','web/tools.js',
   'web/index.html','web/app.js','web/onboarding.js','web/practice.js','web/onboarding.css',
 ]
 export const onboardingGuides=[
   'docs/onboarding-roadmap.md','docs/onboarding.md','docs/verification-m1.md',
+  'docs/harness-selection.md','docs/verification-m2a.md','docs/screens/m2a-tools.png','docs/screens/m2a-verified.png',
   ...['welcome','evidence','permission-small','diff-small','draft-small'].map(name=>'docs/screens/m1-'+name+'.png'),
 ]
 

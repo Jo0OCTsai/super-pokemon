@@ -2,23 +2,31 @@
 
 ## 独立应用构建
 
-M1 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M1` 标记应用。本地默认写到 `dist/1.0.0-m1/`，保留 `dist/1.0.0/`。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
+M2A 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M2A` 标记应用。本地默认写到 `dist/1.0.0-m2a/`，保留 `dist/1.0.0/` 和 `dist/1.0.0-m1/`。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
 
 ```sh
 mkdir -p .build
-work="$(mktemp -d "$PWD/.build/verify-m1-XXXXXX")"
+work="$(mktemp -d "$PWD/.build/verify-m2a-XXXXXX")"
 export SPM_BUILD_DIR="$work/native" SPM_UI_SCREEN_DIR="$work/screens"
 export SPM_DIST_DIR="$work/kit"
 npm run build
 npm run test:syntax
 npm run test:onboarding
+npm run test:tools
 npm test
 npm run test:ui-onboarding
+npm run test:ui-tools
 npm run pack:plugin
 npm run test:release
 ```
 
 如需测试升级，另备可信的原版应用，执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。这些脚本使用临时目录和独立配置。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+
+### 接入工具与更新发行清单
+
+- 窗口回归在无外网、无系统工具的独立 HOME 里模拟授权，能检查账号与调用分离、保留原草稿和显式分发。另用 M1 的应用路径运行一次升级测试，覆盖无 Agent 的原版草稿。
+- 在 [Codex 平台包元数据](harness-selection.md#托管发行链) 中核对两个固定版本的 `dist.tarball` 与 `dist.integrity`。以 `0.179.0.tgz` 和 `0.180.0.tgz` 命名放在同一缓存目录，执行 `npm run test:tools-codex -- /缓存目录`。只在该测试进程内用缓存作为下载流，继续执行完整安装校验。限制网络为本机回环，使用全新外部 profile、临时虚构凭据和固定回答，不需要个人账号。
+- 更新 [固定清单](../src/tool-install.mjs) 前核实官方主包的可选依赖、平台包大小、SHA-512、文件布局、每个 Mach-O 的 SHA-256、团队 ID、签名链及最低系统要求。逐版核对 App Server 类型、取消、工作区沙箱和会话恢复。保留可升级的旧版本记录。不可使用动态 latest、自动执行包脚本或关闭校验。
 
 ### 运行时来源与校验
 

@@ -46,6 +46,15 @@ const toolStatus = status => status === 'completed' ? 'completed' :
   ['failed','error','declined','interrupted'].includes(status) ? 'failed' : 'warning'
 const codexTools = {command_execution:'command',web_search:'web',mcp_tool_call:'mcp',collab_tool_call:'agent',tool_call:'other'}
 
+// Only stable categories cross the diagnostic boundary. A generic 429
+// alone can mean a temporary rate limit and is not proof of exhausted funds.
+export function modelIssue(message) {
+  const text=typeof message==='string'?message.slice(0,2048):''
+  if (/insufficient[_ ]quota|exceeded your current quota|usage limit (?:has been )?reached|hit your usage limit|credit balance is too low|out of credits/i.test(text)) return 'quota'
+  if (/forbidden|permission denied|access denied|\b403\b/i.test(text)) return 'permission'
+  if (/unauthorized|invalid_api_key|\b401\b/i.test(text)) return 'authFailed'
+  if (/ENOTFOUND|ECONN(?:RESET|REFUSED)|network is unreachable|error sending request|dns error|connection refused|failed to connect/i.test(text)) return 'network'
+}
 function diagnostic(message) {
   const text = typeof message === 'string' ? message.slice(0,1024) : ''
   if (/unauthorized|authentication|login|api[_ -]?key|401\b/i.test(text)) return '请检查执行环境的登录状态或 API 凭据'
@@ -339,7 +348,7 @@ export class Projection {
   }
 }
 
-export function createStream(protocol, {root, onEvent = () => {}} = {}) {
+export function createStream(protocol, {root, onEvent = () => {},onIssue} = {}) {
   if (!['codex','claude','pi','dsh'].includes(protocol)) throw new Error('不支持的执行输出协议')
   const state = new Projection(root,onEvent)
   const decoder = new TextDecoder('utf-8',{fatal:true})
@@ -369,6 +378,10 @@ export function createStream(protocol, {root, onEvent = () => {}} = {}) {
     } finally { size = 0 }
     if (!object(row) || typeof row.type !== 'string' || row.type.length > 64) return
     if (!state.finished) invalidTail = false
+    if (onIssue && protocol==='codex' && ['error','turn.failed'].includes(row.type)) {
+      const issue=modelIssue(row.error?.message ?? row.message)
+      if (issue) onIssue(issue)
+    }
     state[protocol](row)
   }
   return {

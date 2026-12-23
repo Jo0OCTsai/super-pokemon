@@ -76,7 +76,7 @@ Agent Harness 指实际运行 Agent、调用工具并维护会话的程序。新
 
 **托管与外部安装并存。** 托管版本使用独立目录，支持更新、回退和卸载。升级前检查活跃任务和绑定会话。外部版本由用户维护，超级精灵不覆盖其配置、不改全局 PATH、不随应用卸载删除。两者复用现有执行、审批和监控能力。
 
-**首个托管对象仍待选型。** 优先验证 [Codex 的账号与会话接口](https://developers.openai.com/codex/app-server/)、[DeepSeek Harness 的桌面接入](https://deepseek.com/harness/)和 [Pi 的现有适配能力](development.md#harness-能力矩阵)。对已有 Claude Code 的环境，验证[官方登录与状态查询](https://code.claude.com/docs/en/cli-reference)。选型时逐项核实分发许可、安装包来源、目标地区与账号可用性、费用提示、分析权限、更新回退和离线失败体验。首轮复用成熟工具，暂不自研新 Harness。
+**首个托管对象选定 Codex CLI 与 App Server。** [选型记录](harness-selection.md)涵盖四个候选及服务地区限制。[本地体验版](onboarding.md)实现外部复用与独立托管，首轮面向 Apple 芯片 Mac 的本机原目录任务和会话。正式账号授权与云端调用仍需用户验收，见[验证范围](verification-m2a.md)。
 
 ## M2B · 帮已有用户找回分散的项目
 

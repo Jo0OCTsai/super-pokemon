@@ -70,7 +70,7 @@ export function sessionEligibility(config,space,agent,demo=false) {
     check(demo || space.kind==='local' || space.runner || space.environmentMode==='docker','直连 SSH 和 Docker 仅支持单次任务，远端会话需显式登记 Runner')
     check(!space.runner || (!demo && agent===space.agent),'Runner 仅可使用已登记的 Agent，演示不连接节点')
     const spec=sessionSpec(config,space,agent)
-    if (!demo && !space.runner && !space.container) check(which(spec.bin),'本机找不到 '+agent+'，请检查 PATH')
+    if (!demo && !space.runner && !space.container) check(which(space.toolPath || spec.bin),'本机找不到 '+agent+'，请检查 PATH')
     if (space.runner) check(compatibleVersion(spec,space.agentVersion),'已登记的 Agent 版本不在交互适配范围内')
     return {protocol:spec.protocol,available:true}
   } catch (e) { return {available:false,reason:e.message} }
@@ -80,8 +80,9 @@ export function sessionScope(config,space,agent,demo=false) {
   const choice=sessionEligibility(config,space,agent,demo)
   check(choice.available,choice.reason)
   const spec=sessionSpec(config,space,agent)
-  const physical=demo || space.runner || space.container ? null : hostBinding(space.root,which(spec.bin),spec,null)
-  return hashOf([sessionVersion,space.id,destination(space),agent,space.mode,space.output,spec,demo,physical,...(space.environment?[space.environment,space.intent,space.physical]:[])])
+  const physical=demo || space.runner || space.container ? null : hostBinding(space.root,which(space.toolPath || spec.bin),spec,null)
+  return hashOf([sessionVersion,space.id,destination(space),agent,space.mode,space.output,spec,demo,physical,
+    ...(space.tool?[space.tool]:[]),...(space.environment?[space.environment,space.intent,space.physical]:[])])
 }
 
 export function hostBinding(root,bin,spec,version) {

@@ -187,6 +187,16 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         }
     }
     func receive(_ message: [String:Any]) {
+        // The transient OAuth address arrives only from the parent process.
+        // Keep the URL, state and PKCE challenge out of both WebViews.
+        if message["type"] as? String == "officialLogin" {
+            if testFolder == nil, !practicing, let text = message["url"] as? String,
+               let url = URL(string:text), url.scheme == "https", url.host == "auth.openai.com",
+               url.path == "/oauth/authorize", url.user == nil, url.password == nil, url.port == nil {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
         if message["type"] as? String == "practice" {
             let phase = message["phase"] as? String
             practicing = phase != nil
@@ -258,8 +268,34 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             send(["type":"reply","id":id,"error":"请检查输入格式。"],to:main)
             return
         }
-        if practicing && ["choose","vault","showConfig"].contains(action) { answer(); return }
+        if practicing && ["choose","vault","showConfig","toolStart","officialPage"].contains(action) { answer(); return }
         switch action {
+        case "officialPage":
+            let pages = ["signup":"https://chatgpt.com/", "pricing":"https://developers.openai.com/codex/pricing/",
+                         "regions":"https://help.openai.com/en/articles/7947663-chatgpt-supported-countries",
+                         "keys":"https://platform.openai.com/api-keys"]
+            if testFolder == nil, let page = pages[data["page"] as? String ?? ""], let url = URL(string:page) {
+                NSWorkspace.shared.open(url)
+            }
+            answer()
+        case "toolStart" where data["action"] as? String == "key":
+            guard data["instance"] as? String == "codex:managed", data["confirm"] as? Bool == true else { answer(); return }
+            let alert = NSAlert()
+            alert.messageText = "连接 OpenAI API"
+            alert.informativeText = "只输入 OpenAI API Key。密钥将通过私有管道交给托管的 Codex，保存在系统钥匙串。模型调用按 API 用量计费。"
+            let field = NSSecureTextField(frame:NSRect(x:0,y:0,width:326,height:28))
+            field.placeholderString = "OpenAI API Key"
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+            alert.addButton(withTitle:"交给 Codex 保存")
+            alert.addButton(withTitle:"取消")
+            alert.beginSheetModal(for:board) { response in
+                defer { field.stringValue = "" }
+                guard response == .alertFirstButtonReturn else { answer(); return }
+                var input = data
+                input["key"] = field.stringValue
+                post(["action":"toolStart","id":id,"data":input])
+            }
         case "choose":
             let picker = NSOpenPanel()
             picker.canChooseFiles = data["images"] as? Bool == true

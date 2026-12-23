@@ -90,9 +90,9 @@ export function routeReason(route, space, agent) {
 export function routeRecord(store, job) {
   const row = store.one('SELECT * FROM job_routes WHERE job=?', job.id)
   if (!row) return null
-  const { followup, ...recommendation } = JSON.parse(row.recommendation)
+  const { followup, instance, ...recommendation } = JSON.parse(row.recommendation)
   return {
-    recommendation, ...(followup ? {followup} : {}),
+    recommendation, ...(followup ? {followup} : {}), ...(instance?{instance}:{}),
     initial: { space:row.initial_space, agent:row.initial_agent },
     selected: { space:job.space, agent:job.agent },
     promptEdited: Boolean(row.prompt_edited), reviews:row.reviews,

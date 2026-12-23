@@ -2,7 +2,7 @@ import { protectCopy, missionCopy, missionAccess } from './mission-ledger.mjs'
 import { randomUUID } from 'node:crypto'
 import { check, line, now, redact, configAt } from './common.mjs'
 import { environmentRow, executionSpace, operation } from './environment-ledger.mjs'
-import { destination, uuid } from './targets.mjs'
+import { uuid } from './targets.mjs'
 import { cancel, reserveRunner } from './jobs.mjs'
 import { enqueueRecord } from './records.mjs'
 import { executionEvents } from './activity.mjs'
@@ -12,7 +12,7 @@ import { templates, agentSource } from './environment-policy.mjs'
 import { sessionScope, hashOf, sessionEligibility, compatibleVersion } from './session-spec.mjs'
 import { daemonOnline } from './monitor.mjs'
 import { lastBinding, runnerCheck } from './runner-checks.mjs'
-import { sessionRow, checkScope, activeScope, turnPlan } from './session-ledger.mjs'
+import { sessionRow, sessionTarget, checkScope, activeScope, turnPlan } from './session-ledger.mjs'
 
 function trusted() {
   check(process.env.SUPER_POKEMON_WORKER!=='1','执行进程无权管理会话或审批，请在本机工作台或终端操作')
@@ -54,6 +54,7 @@ function canReopen(store,s) {
 function publicSession(store,s,context,access) {
   const {job,queued=0}=(context?.rows ?? liveRows(store,s.id)).get(s.id) ?? {}
   const target=JSON.parse(s.target)
+  if (target.tool) delete target.tool.accountRef
   const stamp=now()
   const waiting=job && store.one(`SELECT kind,id FROM session_requests WHERE turn=? AND status='pending' AND expires>?
     ORDER BY created,rowid LIMIT 1`,job.turnId,stamp)
@@ -187,13 +188,13 @@ function clientId(key) {
   check(typeof key==='string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(key) && key===redact(key),'无效的发送标识')
   return key
 }
-export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null},access) {
+export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null,instance},access) {
   trusted()
   return store.tx(()=>{
     protectCopy(store,environment,access)
     if (text) text=sessionText(text)
     const key=clientKey==null ? null : clientId(clientKey)
-    const signature=key && hashOf([spaceId,agent || null,title || null,text || null,...(environment?[environment]:[])])
+    const signature=key && hashOf([spaceId,agent || null,title || null,text || null,...(environment?[environment]:[]),...(instance?[instance]:[])])
     const previous=key && store.one('SELECT * FROM managed_sessions WHERE creation_key=?',key)
     if (previous) {
       check(previous.creation_hash===signature,'创建标识已用于另一会话')
@@ -210,12 +211,13 @@ export function newSession(store,{space:spaceId,agent,title,text,clientKey,envir
       '该环境未获准使用此交互会话或 Agent 版本不兼容')
     }
     const chosen=agent || space.agent
+    const target=sessionTarget(store,space,chosen,instance)
     const scope=sessionScope(store.config,space,chosen,!!store.demo)
     const id=randomUUID()
     const time=now()
     const name=titleOf(title || (text?line(text,42):space.label+' · 新会话'))
     store.run(`INSERT INTO managed_sessions(id,space,agent,title,scope,target,mode,lifecycle,created,updated,simulated,creation_key,creation_hash,environment)
-      VALUES(?,?,?,?,?,?,?,'open',?,?,?,?,?,?)`,id,spaceId,chosen,name,scope,JSON.stringify(destination(space)),space.mode,time,time,Number(!!store.demo),key,signature,environment)
+      VALUES(?,?,?,?,?,?,?,'open',?,?,?,?,?,?)`,id,spaceId,chosen,name,scope,target,space.mode,time,time,Number(!!store.demo),key,signature,environment)
     if (space.runner) {
       const binding=lastBinding(store,space)
       if (binding) store.run('UPDATE managed_sessions SET binding=? WHERE id=?',binding,id)

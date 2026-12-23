@@ -9,11 +9,13 @@ import { sessionClientVersion, compatibleVersion, hashOf, hostBinding, resumeArg
 import { activeScope, controlGuard, projectInteraction, takeControl, turnInput } from './session-ledger.mjs'
 import { SessionError, SessionDeclined } from './session-wire.mjs'
 import { demoSession } from './session-demo.mjs'
+import { prepareTool } from './tools.mjs'
+import { recordExecution } from './tool-registry.mjs'
 
 // Use the regular worker slot, admission gate, process group and settlement.
 // An idle session owns neither a child nor a scheduler reservation.
 export async function runSessionJob(store,job,signal,events,save,remote) {
-  let sent=false,answer,failure,evidence,issue
+  let sent=false,answer,failure,evidence,issue,tool
   const {runId}=job
   const deadline=now()+jobLimit(store,job)*1000
   try {
@@ -30,12 +32,18 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
       if (s.binding && (s.binding!==binding || version!==s.version))
         throw new SessionError('托管环境、程序或原生历史已改变，未恢复会话')
     } else if (!store.demo) {
-      const bin=check(which(spec.bin),'找不到 Agent')
+      const bin=check(which(space.toolPath || spec.bin),'找不到 Agent')
       launch={bin,args:resumeArgs(spec,session),cwd:space.root,cwdIdentity:directoryIdentity(space.root),runtime:spec.custom?'custom':s.agent,
         env:{SUPER_POKEMON_WORKER:'1',...spec.env},passEnv:spec.passEnv}
-      const result=await runProcess({...launch,args:['--version'],probe:true,input:''},
-        {agent:s.agent,timeoutMs:Math.max(1,Math.min(8000,deadline-now())),signal})
-      version=result.match(/(?:^|[\s(])v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)(?=[\s)]|$)/m)?.[1]
+      if (space.tool) {
+        tool=space.tool
+        launch=await prepareTool(store,space.tool,launch,AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,deadline-now()))]))
+        version=space.tool.version
+      } else {
+        const result=await runProcess({...launch,args:['--version'],probe:true,input:''},
+          {agent:s.agent,timeoutMs:Math.max(1,Math.min(8000,deadline-now())),signal})
+        version=result.match(/(?:^|[\s(])v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)(?=[\s)]|$)/m)?.[1]
+      }
       if (!compatibleVersion(spec,version)) throw new SessionError('本机 Agent 版本不支持此双向协议，未发送消息')
       binding=hostBinding(space.root,bin,spec,version)
       if (s.binding && (s.binding!==binding || version!==s.version))
@@ -84,6 +92,8 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
     if (currentRun(store,job.id)!==runId) return
     flush()
     const status=answer?'succeeded':issue==='declined' || store.job(job.id).stop?'cancelled':signal.aborted?'interrupted':'failed'
-    return settle(store,job.id,status,answer,failure,issue,evidence)
+    const result=settle(store,job.id,status,answer,failure,issue,evidence)
+    if (tool && sent && store.job(job.id).status==='succeeded') recordExecution(store,tool,'verified','session')
+    return result
   }))
 }

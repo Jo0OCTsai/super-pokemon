@@ -1,12 +1,12 @@
 # Super Pokémon（超级精灵）
 
-**M1 本地体验版 · 基于 1.0.0**。在 Mac 上用自己的话描述任务，核对 AI 引用的文件，决定是否允许修改。第一次可以只用示例文件。已有工具和项目的用户可以直接进入原工作台。
+**M2A 本地体验版 · 基于 1.0.0**。在 Mac 上用自己的话描述任务，核对 AI 引用的文件，决定是否允许修改。第一次可以只用示例文件。已有工具和项目的用户可以直接进入原工作台。
 
-[首次使用图解](docs/onboarding.md) · [使用手册](docs/guide.md) · [M1 验收记录](docs/verification-m1.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [变更记录](CHANGELOG.md)
+[首次使用图解](docs/onboarding.md) · [使用手册](docs/guide.md) · [工具选型](docs/harness-selection.md) · [M2A 验收记录](docs/verification-m2a.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [变更记录](CHANGELOG.md)
 
 ## 第一次打开
 
-在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m1/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m2a/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
 
 ![无工具时的四个入口，优先推荐新手介绍](docs/screens/m1-welcome.png)
 
@@ -15,7 +15,13 @@
 - **接入我用过的工具**　查看本机找到的程序，选一个准备任务。账号和调用能力仍需核实，选择不会执行任务。
 - **先离线体验**　用「周末漫游」的需求和开发计划练习。点开一处依据，拒绝第一次改动，加上验收要求，允许写入临时文件，查看差异并确认。随时可退出或重练。
 
-已有资料的用户可在工作台右上角点「上手引导」，或在「设置」中重新打开。与原版共用资料库时，请在旧任务结束后先退出原后台。M1 不改变 1.0.0 的数据库版本。
+已有资料的用户可在工作台右上角点「上手引导」，或在「设置」中重新打开。与原版共用资料库时，请在旧任务结束后先退出原后台。M2A 不改变 1.0.0 的数据库版本。
+
+## 开始使用真实 AI
+
+从练习完成页点「开始使用真实 AI」，或打开 **设置 → 管理 AI 工具**。选择常用服务，优先复用已有工具。需要新安装时，工作台可以在本机单独管理 Codex。核对来源和费用后下载，使用官方浏览器登录或在系统安全输入框填写 OpenAI API Key。版本与账号检查不调用模型。可选一次单独验证，也可在选择项目、恢复草稿和确认分发后用首次任务验证。
+
+ChatGPT 使用套餐额度，OpenAI API 按量计费。请先核对[支持地区](https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories)和[使用费用](https://developers.openai.com/codex/pricing/)。中国大陆未列入当前支持范围。已有 DeepSeek Harness、Pi、Claude Code 或组织指定工具可继续按原有方式使用。没有可用账号仍能离线练习和保存草稿。
 
 ## 从目标到可验收的版本
 
@@ -46,7 +52,7 @@
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
-从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m1/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
+从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m2a/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
 
 ## 先试两个 Agent 修改同一项目
 
@@ -126,17 +132,17 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 ## 安装到 dsh Desktop
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
-2. 保留 `dist/1.0.0-m1` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
+2. 保留 `dist/1.0.0-m2a` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
 3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开超级精灵。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m1/super-pokemon-dsh-1.0.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m2a/super-pokemon-dsh-1.0.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m1/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m2a/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
 插件继续使用宿主或外部兼容运行时，随包提供对应架构的预编译桌宠。独立应用使用私有的 Node.js 24.24.0，启动时验证文件摘要。它不会把内部程序加入外部工具的搜索路径。无图形界面的源码环境可用 `node bin/super-pokemon.mjs start --headless`。
 

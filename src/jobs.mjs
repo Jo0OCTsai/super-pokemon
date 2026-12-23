@@ -13,6 +13,7 @@ import { protocolFor } from './harness.mjs'
 import { currentRun, finishRun, recordDispatch, runnerTransition, startRun, verifyRun } from './activity.mjs'
 import { contract, digest, fingerprint, localBinding, requestFor, requireRunner, RunnerError, validateProof } from './runner-contract.mjs'
 import { lastBinding } from './runner-checks.mjs'
+import { toolBinding } from './tool-registry.mjs'
 
 function permissions(store, space, agent) {
   return { mode:space.mode, agent, personal:space.personal, policy:space.policy, refs:space.refs,
@@ -20,13 +21,14 @@ function permissions(store, space, agent) {
     override:space.environment?digest(store.config.agents[agent] ?? null):store.config.agents[agent] ?? null,
     ...(space.output === 'text' ? {output:'text'} : {}) }
 }
-export function planOf(store, space, agent, prompt, items, bindKnown=true) {
+export function planOf(store, space, agent, prompt, items, bindKnown=true,instance) {
   const excerpts = items ?? contextFor(store,space,prompt).payload.items
   const input = createHash('sha256').update(JSON.stringify([prompt,excerpts])).digest('hex')
   if (space.runner) check(agent===space.agent && !store.demo,'Runner 工作区仅允许已核对版本的 Agent，演示不连接节点')
   const runner = space.runner ? {command:contract(store.config,space,agent).command,timeoutSeconds:store.config.timeoutSeconds,
     targetBinding:bindKnown ? lastBinding(store,space) : undefined} : {}
-  return JSON.stringify({ version:3, space:space.id, ...destination(space), ...bindingOf(space), ...permissions(store,space,agent), ...runner, input })
+  const tool=toolBinding(store,space,agent,instance)
+  return JSON.stringify({ version:3, space:space.id, ...destination(space), ...bindingOf(space), ...permissions(store,space,agent), ...runner, tool, input })
 }
 // Keep the complete prepared plan in memory through preflight. Reconstructing
 // it from the *later* configuration would lose the actual command and mode.
@@ -40,7 +42,8 @@ export function authorizedPlan(store, job, space, items) {
   try {
     // A group of jobs can be approved before the first probe. Learning the
     // binding for one must not silently change the others' fingerprints.
-    const plan = planOf(store,space,job.agent,job.prompt,items,!space.runner || !!JSON.parse(job.plan).targetBinding)
+    const saved=JSON.parse(job.plan)
+    const plan = planOf(store,space,job.agent,job.prompt,items,!space.runner || !!saved.targetBinding,saved.tool?.instance)
     if (job.plan === plan) return plan
     // Match v2 choices exactly. Its original approval did not bind excerpts,
     // but the inputs prepared now must still match at the time of delivery.
@@ -76,13 +79,17 @@ export function submit(store, input, recommendation = null) {
     const unassigned = origin==='manual' && !input.environment && !input.agent && route.kind==='direct' && route.agent===null
     const agent = unassigned ? null : input.agent || (input.environment?s.agent:route.space === space && route.agent) || s?.agent || null
     if (agent) check(store.agents.includes(agent), 'Agent 未注册')
+    if (input.instance) {
+      check(origin==='manual' && !event && s && process.env.SUPER_POKEMON_WORKER!=='1','仅本机用户可选择安装实例')
+      toolBinding(store,s,agent,input.instance)
+    }
     const reason = routeReason(route, space, agent)
     const time = now()
     const jobId = store.run('INSERT INTO jobs(space,agent,prompt,origin,event,status,reason,created,updated,parent) ' +
       "VALUES(?,?,?,?,?,'proposed',?,?,?,?)", space, agent, prompt, origin, event, reason, time, time, parent).lastInsertRowid
     if (input.environment) store.run('UPDATE jobs SET environment=? WHERE id=?',input.environment,jobId)
     store.run('INSERT INTO job_routes(job,recommendation,initial_space,initial_agent) VALUES(?,?,?,?)',
-      jobId, JSON.stringify(route), space, agent)
+      jobId, JSON.stringify(input.instance?{...route,instance:input.instance}:route), space, agent)
     if (event) store.run('UPDATE events SET job=? WHERE id=?', jobId, event)
     else if (origin !== 'planner') store.emit({ source: origin, key: 'proposal:' + jobId, kind: 'proposal',
       title: '任务 #' + jobId + ' 待确认', body: prompt, space, job: jobId, seen: origin === 'manual' })
@@ -110,11 +117,12 @@ export function approve(store, id, edits = {}, followup = null, previewItems) {
     const prompt = clean(edits.prompt ?? job.prompt, 6001)
     check(prompt && prompt.length <= 6000 && redact(prompt) === prompt, '请检查任务长度和敏感信息')
     check(!environment || agent===space.agent,'该环境已绑定其他 Agent')
-    const plan = planOf(store, space, agent, prompt, previewItems)
+    const instance=Object.hasOwn(edits,'instance')?edits.instance:route?.instance
+    const plan = planOf(store, space, agent, prompt, previewItems,true,instance)
     // A proposal from another client may have arrived without a target. Keep
     // the original recommendation intact when the reviewer asks for advice.
-    if (followup && route) store.run('UPDATE job_routes SET recommendation=? WHERE job=?',
-      JSON.stringify({ ...route.recommendation, followup }), id)
+    if (route && (followup || instance!==route.instance)) store.run('UPDATE job_routes SET recommendation=? WHERE job=?',
+      JSON.stringify({ ...route.recommendation, followup:followup || route.followup,instance:instance || undefined }), id)
     const reason = route ? routeReason(followup ?? route.followup ?? route.recommendation, space.id, agent)
       : (job.space !== space.id || job.agent !== agent ? '已手动更改执行目标' : job.reason)
     const time = now()
@@ -147,6 +155,7 @@ export function retry(store, id, correction = '') {
     const item = store.one('SELECT * FROM plan_items WHERE job=?',id)
     const next = submit(store, {
       space: job.space, agent: job.agent, parent: id, origin: item ? 'planner' : 'manual',
+      instance:routeRecord(store,job)?.instance,
       prompt: job.prompt + (clean(correction) ? '\n补充要求：' + clean(correction, 1000) : ''),
     })
     if (job.environment) store.run('UPDATE jobs SET environment=? WHERE id=?',job.environment,next.id)

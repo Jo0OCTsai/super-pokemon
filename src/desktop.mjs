@@ -90,12 +90,12 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
         '请先退出离线练习，再操作真实项目。')
       // Recheck known installation directories created since Finder launch.
       // This only updates the private daemon, never shell startup files.
-      if (req.action === 'localTools' && bundledRuntime) process.env.PATH=searchPath()
-      const value = await perform(store, req.action, req.data)
+      if (['localTools','toolStatus'].includes(req.action) && bundledRuntime) process.env.PATH=searchPath()
+      const value = await perform(store, req.action, req.data,url=>send({type:'officialLogin',url}))
       if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
       if (req.action === 'localTools') return update()
-      if (['inspectProject','projectPreview'].includes(req.action)) return
+      if (['inspectProject','projectPreview','toolStatus','toolStart','toolCancel'].includes(req.action)) return
       if (!['missions','mission','missionReport','missionDecisions','missionAttempt','missionTemplate','missionTemplates','handoffs','handoff','environmentDetail','environmentPreview','environmentTemplates','environmentCapabilities','environmentOrphans',
         'environments','artifacts','artifactSummary','artifactShow','artifactDiff','sessions','sessionOptions','session','approvals','approval','monitor', 'job', 'executionEvents', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
         'previewBubbles', 'generateBubbles', 'cancelBubbles', 'inspect'].includes(req.action)) onAction(req.action)

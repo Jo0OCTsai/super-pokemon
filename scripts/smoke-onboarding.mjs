@@ -13,7 +13,7 @@ export const isolation = `(version 1)
 (deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "/Applications") (subpath "/Library/Developer/CommandLineTools"))
 (deny process-exec (literal "/usr/bin/git") (literal "/usr/bin/xcrun") (literal "/usr/bin/swiftc") (literal "/usr/bin/clang") (literal "/usr/bin/node"))`
 
-export function verifyOnboarding(bundle) {
+export function verifyOnboarding(bundle,tools=false) {
   const base=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-first-')))
   const resources=bundle?join(bundle,'Contents/Resources'):root
   const runtime=bundle?join(bundle,'Contents/MacOS/spm-runtime'):process.execPath
@@ -25,7 +25,8 @@ export function verifyOnboarding(bundle) {
     cpSync(join(resources,'web'),join(base,'web'),{recursive:true})
     mkdirSync(join(base,'scripts'))
     mkdirSync(screens,{recursive:true})
-    copyFileSync(join(root,'scripts/ui-onboarding.js'),join(base,'scripts/ui-suite.js'))
+    copyFileSync(join(root,tools?'scripts/ui-tools.js':'scripts/ui-onboarding.js'),join(base,'scripts/ui-suite.js'))
+    if (tools) copyFileSync(join(root,'test/fixtures/tool.cjs'),join(base,'tool.cjs'))
     writeFileSync(join(base,'host'),'#!/bin/sh\nexec "$SPM_BINARY" --bridge "$HOME/web" --show --test "$SPM_SCREENS"\n',{mode:0o700})
     const result=spawnSync('/usr/bin/sandbox-exec',['-p',isolation,runtime,join(root,'scripts/smoke-onboarding.mjs'),'--child',resources],
       {cwd:base,stdio:'inherit',timeout:150000,env:{PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',HOME:base,CFFIXED_USER_HOME:base,TMPDIR:base,
@@ -62,6 +63,25 @@ async function child(resources) {
   const store=new Store()
   try {
     assert.ok(Object.values(availability(store)).every(tool=>!tool.path))
+    if (existsSync(join(base,'tool.cjs'))) {
+      const {perform}=await load('app')
+      const {stamp}=perform(store,'inspectProject',{path:sample})
+      const project=perform(store,'addProject',{path:sample,stamp})
+      const input={space:project.id,prompt:'检查天气'}
+      perform(store,'projectDraft',{...input,stamp:perform(store,'projectPreview',input).stamp})
+      writeFileSync(join(base,'fixture'),JSON.stringify({project:sample,login:true}))
+      writeFileSync(join(base,'codex'),'#!/bin/sh\nexec "'+process.execPath+'" "$HOME/tool.cjs" "$@"\n',{mode:0o700})
+      process.env.PATH=base+':'+process.env.PATH
+      const app=startDaemon(store,{binary,show:true,testDir,pollMs:80})
+      assert.equal(await app.done,0,'接入已有程序后恢复第一份任务')
+      assert.equal(store.job(1).status,'succeeded')
+      assert.equal(JSON.parse(store.job(1).plan).tool.instance,'codex:external')
+      const calls=readFileSync(join(base,'calls'),'utf8').split('\n')
+      assert.deepEqual(calls.filter(m=>['probe','task'].includes(m)),['probe','task'])
+      assert.equal(readFileSync(join(sample,'README.md'),'utf8'),original)
+      console.log('✓ AI 工具安装确认、模拟官方授权、独立验证、恢复 M1 草稿、明确确认后执行')
+      return
+    }
     const app=startDaemon(store,{binary,show:true,testDir,pollMs:80})
     assert.equal(await app.done,0,'空白资料库中的首次体验')
     assert.equal(store.spaces().length,1)
@@ -102,5 +122,6 @@ async function child(resources) {
 
 if (process.argv[1] && resolve(process.argv[1])===join(root,'scripts/smoke-onboarding.mjs')) {
   if(process.argv[2]==='--child') await child(process.argv[3])
+  else if(process.argv[2]==='--tools') verifyOnboarding(process.argv[3] && resolve(process.argv[3]),true)
   else verifyOnboarding(process.argv[2] && resolve(process.argv[2]))
 }

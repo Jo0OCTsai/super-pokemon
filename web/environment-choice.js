@@ -157,6 +157,17 @@ const CopyChoice=(()=>{
     const chat=currentSheet.kind==='chatNew'
     const old=current()
     const reselect=!!old && old.mode!==direct && !standalone
+    if (AITools.selection(agent).instance) {
+      if (reselect || id || standalone) {
+        invalidate()
+        currentSheet.copy={mode:''}
+        box.innerHTML=hint('此安装仅支持本机原工作区。如需切换，请先返回原 Agent，明确选择使用原工作区。')
+      } else {
+        currentSheet.copy=null
+        box.innerHTML=hint('此安装仅用于本机原工作区。')
+      }
+      return
+    }
     if (!s || !agent) {
       if (reselect) invalidate()
       currentSheet.copy=reselect?{mode:''}:null
@@ -224,7 +235,7 @@ const CopyChoice=(()=>{
       action('dismiss','取消')+action('spaceNew','添加工作区','btn','plus'))
     const s=allowed[0]
     sheet('envNew','新建执行环境',`<div class="cols">${select('工作区','envSpace',allowed.map(s=>[s.id,s.label]),s.id)}
-      ${select('执行 Agent','envAgent',draftAgents(s),s.agent)}</div><div id="envPicker"></div>`,action('dismiss','关闭'))
+      ${select('执行 Agent','envAgent',draftAgents(s,true),s.agent)}</div><div id="envPicker"></div>`,action('dismiss','关闭'))
     mount(s,s.agent,null,true)
   }
   async function handle(cmd) {
@@ -259,7 +270,7 @@ const CopyChoice=(()=>{
     const c=current()
     if (id==='envSpace' || id==='envAgent') {
       const s=space(val('envSpace'))
-      if (id==='envSpace') $('#envAgent').innerHTML=options(draftAgents(s),s.agent)
+      if (id==='envSpace') $('#envAgent').innerHTML=options(draftAgents(s,true),s.agent)
       mount(s,val('envAgent'),null,true)
     } else if (active(c) && id==='envMode') {
       c.mode=val(id)

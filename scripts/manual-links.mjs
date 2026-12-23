@@ -5,7 +5,7 @@ import { dirname,join,resolve,sep } from 'node:path'
 // after signing, or leave source links pointing at absent top-level files.
 export function kitText(file,text) {
   if (!file.startsWith('docs/') || !file.endsWith('.md')) return text
-  return text.replace(/\]\(\.\.\/(?=src\/|package\.json\))/g,'](../super-pokemon.app/Contents/Resources/')
+  return text.replace(/\]\(\.\.\/(?=src\/|web\/|package\.json\))/g,'](../super-pokemon.app/Contents/Resources/')
 }
 function guideNames(folder) {
   return readdirSync(join(folder,'docs')).filter(x=>x.endsWith('.md')).map(f=>'docs/'+f)

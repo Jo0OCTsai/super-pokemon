@@ -16,7 +16,7 @@ const Chats=(()=>{
   let selected='',detail,provisional,history=false,activeKey,generation=0,fetching=false,again=false,sending=false
   let following=true
   let turns=new Map(),older=false,filterOpen=false,picker=false,sendMode='auto',lastKey
-  const title=s=>agentLabel(s.agent)+' · '+labelOf(s.space ?? s.workspace)
+  const title=s=>agentLabel(s.agent)+(s.target?.tool?' · '+(s.target.tool.instance==='codex:managed'?'托管':'外部'):'')+' · '+labelOf(s.space ?? s.workspace)
   const status=s=>chip(statuses[s.status] || s.status,tone(s.status))
   const rows=()=>[...(provisional && !state.managedSessions.some(s=>s.id===provisional.id)?[provisional]:[]),...state.managedSessions]
   const matches=s=>(!filters.workspace || s.space===filters.workspace) && (!filters.agent || s.agent===filters.agent) &&
@@ -536,11 +536,13 @@ const Chats=(()=>{
     if (request!==choiceVersion || currentSheet?.kind!=='chatNew') return
     currentSheet.choices=choices
     const chosen=currentSheet.chosen
+    if (!chosen && s.output!=='text') for(const tool of localChoices(s))
+      choices.push({agent:tool.instance,available:true,label:AITools.title(tool)+' · '+tool.version})
     const list=choices.filter(a=>a.available || a.containerAvailable || a.copyAvailable)
     const best=list.find(a=>a.agent===(chosen?.agent || s.agent))
     $('#chatAgent').disabled=!list.length || !!chosen
     $('#chatAgent').innerHTML=(!best && list.length?'<option value="" selected disabled>请选择其他 Agent</option>':'')+choices.map(a=>`<option value="${esc(a.agent)}" ${a.available || a.containerAvailable || a.copyAvailable?'':'disabled'}
-      ${(best?.agent ?? (!list.length?s.agent:''))===a.agent?'selected':''}>${esc(agentLabel(a.agent)+(a.available?'':a.copyAvailable?' · 独立环境 '+s.environmentAgents[a.agent]:a.containerAvailable?' · 需托管容器':' · 单次任务'))}</option>`).join('')
+      ${(best?.agent ?? (!list.length?s.agent:''))===a.agent?'selected':''}>${esc(a.label || agentLabel(a.agent)+(a.available?'':a.copyAvailable?' · 独立环境 '+s.environmentAgents[a.agent]:a.containerAvailable?' · 需托管容器':' · 单次任务'))}</option>`).join('')
     syncEnvironment()
   }
   function syncEnvironment() {
@@ -587,7 +589,7 @@ const Chats=(()=>{
   }
   async function create() {
     if ($('#createChat').disabled) return
-    const data={space:val('chatSpace'),agent:val('chatAgent'),title:val('chatTitle'),text:val('chatFirst').trim(),
+    const data={space:val('chatSpace'),...AITools.selection(val('chatAgent')),title:val('chatTitle'),text:val('chatFirst').trim(),
       clientKey:currentSheet.key,environment:CopyChoice.value()}
     const result=await rpc('newSession',data)
     provisional=result

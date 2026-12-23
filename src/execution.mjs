@@ -12,6 +12,8 @@ import { TargetChanged } from './transport.mjs'
 import { authorizedPlan, claim, settle, beginDispatch, reviewTarget } from './jobs.mjs'
 import { contextFor, buildPrompt } from './memory.mjs'
 import { RunnerSync } from './runner-sync.mjs'
+import { prepareTool } from './tools.mjs'
+import { recordExecution } from './tool-registry.mjs'
 
 export { runProcess, ExecutionTimeout, childEnvironment } from './process.mjs'
 export { adapter, availability, launchSpec, advisorySpec } from './harness.mjs'
@@ -58,7 +60,7 @@ export class Workers {
       }
     }
     if (managed(job)) return runSessionJob(store,job,signal,events,save,this.remote)
-    let observation, result, failure, issue, evidence, sent = false, reviewed = false
+    let observation, result, failure, issue, evidence, sent = false, reviewed = false, tool, toolIssue
     try {
       signal.throwIfAborted()
       const {space, sources, payload} = store.read(() => {
@@ -70,11 +72,21 @@ export class Workers {
       const input = buildPrompt(job,space,payload)
       if (space.runner) return this.remote.start(job,space,prepared,sources,input,signal)
       check(!store.demo || this.runner!==runProcess,'演示禁止启动真实程序')
-      const spec = store.demo && job.environment ? {protocol:protocolFor(store.config,job.agent,space),simulatedCopy:true} :
+      let spec = store.demo && job.environment ? {protocol:protocolFor(store.config,job.agent,space),simulatedCopy:true} :
         space.environmentMode==='docker' && !store.demo ?
         (await (await import('./managed-docker.mjs')).managedLaunch(store,job,space,input,signal)).launch :
         launchSpec(store.config, space, job.agent, input)
       const simulated = this.runner !== runProcess
+      tool=JSON.parse(prepared).tool
+      const deadline=Date.now()+jobLimit(store,job)*1000
+      if (tool && !simulated) {
+        try {
+          spec=await prepareTool(store,tool,spec,AbortSignal.any([signal,AbortSignal.timeout(deadline-Date.now())]))
+          spec.onIssue=value=>{toolIssue=value}
+        } catch {
+          throw new TargetChanged('AI 工具、账号或模型未能重新核实。未发送任务，请在 AI 工具中检查后重新确认。')
+        }
+      }
       if (missionJob(job) && store.one("SELECT 1 FROM step_attempts WHERE job=? AND kind='test'",job.id)) {
         if (!simulated) spec.observeExit=(code,out)=>{ observation={exitCode:code,output:clean(redact(out),4000)} }
       }
@@ -98,7 +110,7 @@ export class Workers {
       if (store.demo && missionJob(job)) {
         const {runMissionDemo}=await import('./mission-demo.mjs')
         result=await runMissionDemo(store,job,signal,events.push,value=>{ observation=value })
-      } else result = await this.runner(spec, { agent:job.agent, timeoutMs:jobLimit(store,job) * 1000, signal,
+      } else result = await this.runner(spec, { agent:job.agent, timeoutMs:tool?Math.max(0,deadline-Date.now()):jobLimit(store,job) * 1000, signal,
         beforeSend:simulated ? undefined : beforeSend, onEvent:events.push })
       check(typeof result === 'string' && result.trim(), '未收到有效的执行结果')
     } catch (error) {
@@ -116,7 +128,13 @@ export class Workers {
       flush()
       if (observation) store.run('UPDATE step_attempts SET observation=? WHERE job=? AND run_id=?',
         JSON.stringify(observation),job.id,job.runId)
-      return settle(store, job.id, status, result, failure, issue, evidence)
+      const settled=settle(store, job.id, status, result, failure, issue, evidence)
+      if (tool && sent && this.runner===runProcess) {
+        const outcome=store.job(job.id).status
+        if (outcome==='succeeded' || outcome==='failed')
+          recordExecution(store,tool,outcome==='succeeded'?'verified':toolIssue || 'unknown','task')
+      }
+      return settled
     }))
   }
   async close() {

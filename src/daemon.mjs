@@ -12,6 +12,7 @@ import { bubbleGenerator } from './bubbles.mjs'
 import { listenFeishu } from './events.mjs'
 import { demoRunner } from './demo.mjs'
 import { attachDesktop, nativePath } from './desktop.mjs'
+import { toolsFor } from './tools.mjs'
 
 export { acquire }
 
@@ -166,7 +167,7 @@ function startLocked(store, options, release) {
     desktop?.close()
     stopFeed?.()
     try {
-      await Promise.all([workflows.close(),workers.close(),planner.close(),semanticRouter(store).close(),bubbleGenerator(store).close()])
+      await Promise.all([workflows.close(),workers.close(),planner.close(),semanticRouter(store).close(),bubbleGenerator(store).close(),toolsFor(store).close()])
       // The last task can finish after the user changed or revoked the
       // configured vault. Never write those changes to a stale location.
       if (!store.demo) {

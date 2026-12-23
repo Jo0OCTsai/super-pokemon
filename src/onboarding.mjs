@@ -3,6 +3,7 @@ import { realpathSync, statSync } from 'node:fs'
 import { check, folder, foldedPath, registeredRoot } from './common.mjs'
 import { inspectLocal, saveSpace, separateSpace } from './spaces.mjs'
 import { destination } from './targets.mjs'
+import { toolInstances } from './tool-registry.mjs'
 
 // Existing installations have a desktop service record even if the user
 // never added a project. Run this before replacing that record at startup.
@@ -11,9 +12,9 @@ export function prepareOnboarding(store) {
     store.set('onboarding','new')
 }
 
-// M2A can supply independently verified account and execution results here.
 // Finding a file never starts it, reads its history or grants permission.
-export function toolChoices(agents) {
+export function toolChoices(agents,store) {
+  if (store) return toolInstances(store,agents)
   return Object.entries(agents).map(([id,info])=>({
     id, custom:info.custom, path:info.path, detected:!!info.path,
     version:null, account:'unverified', execution:'unverified',
@@ -22,7 +23,7 @@ export function toolChoices(agents) {
 
 export function onboarding(store, agents, hasWork, hint) {
   const status = store.get('onboarding') || (store.services().desktop?'existing':'new')
-  const tools = toolChoices(agents)
+  const tools = toolChoices(agents,store)
   return { show:!store.demo && status==='new' && !hasWork,
     recommended:hint?'project':tools.some(t=>t.detected)?'tools':'learn', tools }
 }

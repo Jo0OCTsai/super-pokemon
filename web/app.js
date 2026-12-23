@@ -34,9 +34,14 @@ const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.ru
 const noteScopes = () => [['personal','个人'], ...spaceOptions()]
 const modes = { plan:'分析模式', work:'允许工作区改动' }
 const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key, agentLabel(key) + (info.custom ? ' · 自定义' : s?.kind === 'local' && !info.path ? ' · 未检测到' : '')])
-const draftAgents = s => s?.runner ? agentOptions(s).map(([id,name])=>[id,name+(id===s.agent?' · '+s.agentVersion:
+const localChoices = s => s?.kind==='local' && !state.demo?state.onboarding.tools.filter(t=>t.available):[]
+function localAgents(s) {
+  const extra=localChoices(s).map(t=>[t.instance,AITools.title(t)+' · '+t.version])
+  return [...agentOptions(s).map(([id,name])=>[id,id==='codex' && extra.length?name+' · 原工作区方式':name]),...extra]
+}
+const draftAgents = (s,copyOnly=false) => s?.runner ? agentOptions(s).map(([id,name])=>[id,name+(id===s.agent?' · '+s.agentVersion:
   s.environmentAgents?.[id]?' · 独立环境 '+s.environmentAgents[id]:' · 未授权')]) :
-  s ? agentOptions(s) : [['','按工作区推荐'],...agentOptions(s)]
+  s ? copyOnly?agentOptions(s):localAgents(s) : [['','按工作区推荐'],...agentOptions(s)]
 const draftChoices = (s,deferred) => deferred && s ? [['','选择 AI 工具'],...draftAgents(s)] : draftAgents(s)
 const quiet = () => state.quiet > Date.now()
 const sprite = (mood='idle') => `<div class="sprite" data-pose="${mood}"></div>`
@@ -52,7 +57,7 @@ function rpc(action,data={}) {
   return new Promise((resolve,reject) => {
     const id = String(++seq)
     const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) },
-      action === 'choose' || action==='artifactExport' ? 300000 : /^(environment|artifact|missionSave|handoffAction)/.test(action) ? 120000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
+      ['choose','artifactExport','toolStart'].includes(action) ? 300000 : /^(environment|artifact|missionSave|handoffAction)/.test(action) ? 120000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
     pending.set(id,{resolve,reject,wait})
     window.webkit.messageHandlers.superPokemon.postMessage({ id,action,data })
   })
@@ -494,7 +499,7 @@ function settingsPage() {
   const env=Object.entries(state.agents).map(([id,item])=>`<div class="card" title="${esc(item.path||'')}"><div class="group"><i class="dot ${item.path?'':'off'}"></i>${esc(agentLabel(id))}</div>
     ${hint(item.path?item.custom?'自定义程序':'找到程序':'未找到程序')}</div>`).join('')
   const status=(key, fallback)=>state.services[key]?.state || fallback
-  return (state.demo?'':`<section class="panel between"><h2>上手引导</h2>${action('guide/welcome','重新打开','ghost','leaf')}</section>`)+
+  return (state.demo?'':`<section class="panel between"><h2>上手引导</h2>${group(action('guide/tools','管理 AI 工具','ghost','layers'),action('guide/welcome','重新打开','ghost','leaf'))}</section>`)+
     `<section class="panel col"><div class="between"><h2>${esc(state.nickname)}的外观</h2>${group(action('rename','改名','small-btn','edit'),action('importSkin','导入外观','small-btn','plus'))}</div>
     <div class="avatar-list">${skinCards}</div>${hint('可导入单张 PNG、GIF 或含 idle.png / idle.gif 的外观文件夹。点击互动，拖动换位置，双击打开工作台。')}
     <div>${toggle('hidden','显示桌宠','隐藏后仍能从菜单栏的闪电尾巴图标打开工作台。',!state.hidden)}
@@ -615,6 +620,8 @@ function scopeSummary(s,agent,info=state.agents[agent]) {
     ${s.resource?hint('共享资源 · '+s.resource):''}
     <small>${s.personal?'将按相关性附带个人资料':'不附带个人资料'} · ${s.environment?'不读取原目录草稿':s.policy==='hybrid'?s.refs.length+' 条工作区引用':'仅工作区笔记'}</small>`
   const extra=[]
+  if(info?.instance) extra.push(AITools.title(info)+' '+info.version+' · '+(info.method==='apiKey'?'OpenAI API 按量计费':'ChatGPT 套餐额度')+
+    ' · '+(info.model || '默认模型')+(info.provider==='loopback'?'。可能读取项目并把资料发给本机配置的服务。':'。可能读取项目并把资料发给 OpenAI。'))
   if(info?.custom) extra.push('自定义程序自行决定权限。')
   if(info?.argv) extra.push('ZCode 的任务和上下文会短暂出现在目标机的进程参数中。')
   if(s.mode==='work') extra.push('允许目标 Agent 尝试修改工作区。')
@@ -659,8 +666,8 @@ async function updateDraft(recommend) {
     draft.routingScope=result.scope
     applySuggestion(result.route)
   }
-  const s=space(val('space')), agent=val('agent')
-  CopyChoice.mount(s,agent,draft.environment)
+  const s=space(val('space')), {agent,instance}=AITools.selection(val('agent'))
+  CopyChoice.mount(s,instance || agent,draft.environment)
   if (!CopyChoice.ready()) {
     $('#scopeSummary').innerHTML=''
     $('#preview').innerHTML=''
@@ -673,7 +680,7 @@ async function updateDraft(recommend) {
   if(s){
     let payload
     try {
-      payload=await rpc('context',{space:s.id,agent,prompt,environment:CopyChoice.value(),id:draft.id||null,direct:draft.direct,routeToken:draft.routeToken})
+      payload=await rpc('context',{space:s.id,agent,instance,prompt,environment:CopyChoice.value(),id:draft.id||null,direct:draft.direct,routeToken:draft.routeToken})
     } catch(error) {
       if(tick!==revision) return
       if(draft.routeToken) { resetRouting(); await updateDraft(true) }
@@ -689,12 +696,15 @@ async function updateDraft(recommend) {
     }
   }
 }
-function jobDraft(job={},target='',resume=null) {
+function jobDraft(job={},target='',resume=null,chosen) {
   resetRouting()
   const selected=resume?'':job.id?job.space||'':target||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
   const s=space(selected)
   const deferred=selected && !job.agent && job.route?.recommendation?.kind==='direct'
-  const choices=draftChoices(s,deferred)
+  const selectedTool=chosen ?? job.route?.instance ?? (deferred?'':job.agent||s?.agent)
+  const choices=job.environment?draftAgents(s,true):draftChoices(s,deferred)
+  if (selectedTool?.includes(':') && !choices.some(([id])=>id===selectedTool))
+    choices.push([selectedTool,selectedTool==='codex:managed'?'Codex · 托管 · 请检查':'Codex · 外部 · 请检查'])
   draft={...job,deferred,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:resume?.agent??(!selected && job.agent),
     suggestion:job.route?.followup||job.route?.recommendation}
   const prompt=area('任务内容','prompt',resume?.prompt??job.prompt,'描述要完成的事、交付物和验收标准…')
@@ -702,9 +712,10 @@ function jobDraft(job={},target='',resume=null) {
   const recheck=job.id && (job.route?.reviews||/配置.*变化|容器身份发生变化/.test(job.reason))?
     notice(esc(job.reason)+'。请重新核对目标、权限和资料。','shield','warm'):''
   sheet('draft',deferred?'查看任务草稿':job.id?'确认任务':'新建任务',`${deferred?'':details}${recheck}${planLink(job)}${prompt}
-    <div class="cols">${select(deferred?'项目':'工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select(deferred?'AI 工具':'执行 Agent','agent',choices,deferred?'':job.agent||s?.agent)}</div>
+    <div class="cols">${select(deferred?'项目':'工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select(deferred?'AI 工具':'执行 Agent','agent',choices,selectedTool)}</div>
     <div class="between"><small id="route" role="status">${esc(ruleText(draft.suggestion) || job.reason || (selected?'已选择工作区':'可以按工作区介绍、关键词和历史反馈推荐。'))}</small>
-      ${state.spaces.length?'':action('spaceNew','添加工作区','link','plus')}</div>
+      ${!state.spaces.length?action('spaceNew','添加工作区','link','plus'):
+        job.id && !job.environment && !state.demo && s?.kind==='local'?action('connectDraft','接入 AI 工具','link','layers'):''}</div>
     <div id="envPicker"></div><div class="col" id="scopeSummary"></div><div id="preview"></div>
     ${state.demo?notice('演示模式只模拟执行，不调用外部程序。','star'):''}`,
     (job.id?action('cancel/'+job.id,'取消任务','danger'):action('dismiss','取消'))+
@@ -716,7 +727,7 @@ function jobDraft(job={},target='',resume=null) {
 }
 async function saveDraft(send) {
   const current=draft
-  const values={environment:CopyChoice.value(),prompt:val('prompt'),space:val('space'),agent:val('agent')||null,direct:draft.direct,routeToken:draft.routeToken}
+  const values={environment:CopyChoice.value(),prompt:val('prompt'),space:val('space'),...AITools.selection(val('agent')),direct:draft.direct,routeToken:draft.routeToken}
   const inPlan=!!draft.item
   try {
     if(send) await rpc('dispatch',{id:draft.id||null,stamp:draft.stamp,...values})
@@ -882,6 +893,12 @@ async function handle(cmd) {
     case 'repeatPlan': return planSheet(await rpc('plan',{id}))
     case 'cancelPlan': await rpc('cancelPlan',{id});dismiss();toast('已请求取消拆分');break
     case 'newJob': return jobDraft({},arg)
+    case 'connectDraft': {
+      if (CopyChoice.current() && CopyChoice.current().mode!=='direct') throw new Error('请先明确选择使用原工作区，再接入本机工具。')
+      const saved={id:draft.id,prompt:val('prompt')},value=val('agent')
+      dismiss()
+      return Guide.connect(saved,value)
+    }
     case 'job': return showJob(id)
     case 'timelineOlder': return readTimeline(currentSheet.timeline,'older')
     case 'timelineLatest': return readTimeline(currentSheet.timeline,'latest')

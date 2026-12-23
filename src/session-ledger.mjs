@@ -8,6 +8,7 @@ import { sessionText, sessionAnswer, interactionLimit } from './session-interact
 import { object } from './session-wire.mjs'
 import { currentRun } from './activity.mjs'
 import { lastBinding } from './runner-checks.mjs'
+import { toolBinding, toolInstance } from './tool-registry.mjs'
 
 // These operations all run under the caller's SQLite transaction. They are
 // shared by the local supervisor and the verified Runner page importer.
@@ -15,6 +16,14 @@ export const managed = job => job?.origin==='session.turn'
 export const sessionRow = (store,id) => check(typeof id==='string' &&
   store.one('SELECT * FROM managed_sessions WHERE id=?',id),'找不到工作台管理的会话')
 export const jobTurn = (store,job) => store.one('SELECT * FROM session_turns WHERE job=?',job)
+export function sessionTarget(store,space,agent,instance) {
+  const tool=toolBinding(store,space,agent,instance)
+  if (tool) {
+    space.tool=tool
+    space.toolPath=toolInstance(store,instance).path
+  }
+  return JSON.stringify({...destination(space),tool})
+}
 export function checkScope(store,s,refresh=false) {
   if (refresh && !store.demo) store.config=configAt(store.home)
   check(store.config.parallel!=null,'配置无效，请先检查 config.json。仍可查看或停止会话')
@@ -23,7 +32,8 @@ export function checkScope(store,s,refresh=false) {
   try {
     const known=space.runner && lastBinding(store,space)
     valid=(!known || !s.binding || known===s.binding) && s.simulated===Number(!!store.demo) && s.mode===space.mode &&
-      s.target===JSON.stringify(destination(space)) && s.scope===sessionScope(store.config,space,s.agent,!!store.demo)
+      s.target===sessionTarget(store,space,s.agent,JSON.parse(s.target).tool?.instance) &&
+      s.scope===sessionScope(store.config,space,s.agent,!!store.demo)
   } catch { /* stopped or moved workspace */ }
   check(valid,'会话的执行目标、Agent 或权限已改变，请核对原环境。不会换目标或重发消息')
   return space
@@ -44,7 +54,7 @@ export function turnPlan(store,job,space) {
   const targetBinding=space.runner && (!job.plan || JSON.parse(job.plan).targetBinding) ?
     s.binding || lastBinding(store,space) : undefined
   return JSON.stringify({version:6,space:s.space,...destination(space),...bindingOf(space),mode:s.mode,agent:s.agent,
-    session:s.id,turn:t.id,position:t.position,scope:s.scope,targetBinding,input:hashOf(turnInput(store,job)),
+    session:s.id,turn:t.id,position:t.position,scope:s.scope,tool:JSON.parse(s.target).tool,targetBinding,input:hashOf(turnInput(store,job)),
     timeoutSeconds:store.config.timeoutSeconds})
 }
 export function runnerSession(store,job,space) {

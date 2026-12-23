@@ -86,7 +86,7 @@ try {
       CFBundleName:'Super Pokémon',CFBundleDisplayName:'Super Pokémon',CFBundleIdentifier:'super-pokemon',
       CFBundlePackageType:'APPL',CFBundleInfoDictionaryVersion:'6.0',CFBundleExecutable:'SuperPokemon',
       CFBundleVersion:meta.version,CFBundleShortVersionString:meta.version,CFBundleIconFile:'SuperPokemon',
-      SPMMilestone:'M1',
+      SPMMilestone:'M2A',
       CFBundleDevelopmentRegion:'zh_CN',NSPrincipalClass:'NSApplication',LSMinimumSystemVersion:runtime.minOS,
       SPMRuntimeSHA256:runtime.bundledSha256,SPMRuntimeVersion:runtime.version,
     }
