@@ -37,6 +37,7 @@ const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key
 const draftAgents = s => s?.runner ? agentOptions(s).map(([id,name])=>[id,name+(id===s.agent?' · '+s.agentVersion:
   s.environmentAgents?.[id]?' · 独立环境 '+s.environmentAgents[id]:' · 未授权')]) :
   s ? agentOptions(s) : [['','按工作区推荐'],...agentOptions(s)]
+const draftChoices = (s,deferred) => deferred && s ? [['','选择 AI 工具'],...draftAgents(s)] : draftAgents(s)
 const quiet = () => state.quiet > Date.now()
 const sprite = (mood='idle') => `<div class="sprite" data-pose="${mood}"></div>`
 const formatTime = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
@@ -90,6 +91,7 @@ window.receive = message => {
   } else if(message.type === 'state') {
     const before = state
     state = message.state
+    if (!before && state.onboarding.show) Guide.open()
     const monitor={...state.monitor,running:state.monitor.running.map(stableMonitorRow),
       unverified:state.monitor.unverified.map(stableMonitorRow),recent:state.monitor.recent.map(stableMonitorRow)}
     const key = JSON.stringify({...state,monitor,counts:{...state.counts,tools:undefined,issues:undefined},
@@ -123,13 +125,14 @@ window.receive = message => {
     updateActivities()
     updateRunnerTimes()
   } else if(message.type === 'boardClosed') {
+    Guide.boardClosed()
     stopBubbles()
     if (currentSheet?.kind==='space') currentSheet.scan=null
     if (currentSheet?.kind==='draft' && (draft?.routingRequest || draft?.routeToken)) {
       resetRouting()
       updateDraft(true).catch(report)
     }
-  } else if(message.type === 'latest' && !modal.open) {
+  } else if(message.type === 'latest' && !modal.open && !Guide.active()) {
     if(message.tip && !state.bubble) return
     const target = message.tip && state.bubble?.target
     if(target==='proposed') return navigate('home','','proposed')
@@ -170,6 +173,7 @@ function renderRail() {
   $('#top').innerHTML = `<div class="flex"><h1 class="ell">${esc(title)}</h1>
     ${page==='home'&&!focusSpace ? `<small class="date">${new Date().toLocaleDateString('zh-CN',{month:'short',day:'numeric',weekday:'short'})}</small>` : ''}</div>
     <div class="group">${state.demo?chip('演示模式'):''}
+    ${page==='home' && !state.demo?action('guide/welcome','上手引导','link','leaf'):''}
     ${page==='plans' && state.spaces.length ? action('mission/new','新建超级任务','btn','plus'):''}
     ${page==='sessions' && state.spaces.length ? action('chat/new','新建会话','btn','plus'):''}
     ${page==='environments'?action('copy/new','新建环境','btn','plus'):''}
@@ -177,7 +181,7 @@ function renderRail() {
     ${action('page/inbox',icon('bell',17)+(state.unread?'<i class="dot warm"></i>':''),'square','','title="查看消息" aria-label="查看消息"')}</div>`
 }
 function render() {
-  if(!state) return
+  if(!state || Guide.active()) return
   const selected = document.activeElement
   const preserveSearch=selected?.id==='search', start=selected?.selectionStart, end=selected?.selectionEnd
   if (composing && preserveSearch) return
@@ -231,7 +235,7 @@ function jobRow(j) {
     ${round(ic,tone)}
     <div class="grow"><div class="ell title">${esc(j.prompt)}</div>
       <div class="flex meta"><span class="ell">${icon(s?.kind || 'grid',13)}${esc(labelOf(j.space))}</span>
-      <span class="mid ell">${esc(agentLabel(j.agent))}</span>
+      <span class="mid ell">${esc(j.space && !j.agent?'AI 工具待选择':agentLabel(j.agent))}</span>
       <span class="mid ell">${esc(sourceLabel(j.origin))}</span></div>
     </div>${statusChip(j)}<span class="stamp sub">${relative(j.updated)}</span>${icon('next',14)}</button>`
 }
@@ -249,8 +253,11 @@ function jobsPane() {
   ]
   const list = jobs.filter(filters.find(row=>row[0]===category)[2])
   const filter = filters.map(([id,name,pred])=>filterTab('filter',id,name,id==='all'||id==='end'?null:jobs.filter(pred).length,category)).join('')
+  const project=space(focusSpace) || (state.spaces.length===1 && state.spaces[0])
+  const starter=!state.demo && !jobs.length && !search && category==='all' && project?.kind==='local'
+    ? action('guide/existing/'+project.id,'准备第一项任务','ghost','eye') : ''
   return `<section><div class="filters"><div class="tabbar">${filter}</div>${query('搜索任务')}</div>
-    <div class="rows" id="jobs">${list.map(jobRow).join('') || empty('这里暂时没有任务',search?'换一个关键词试试。':'分发任务后，可以在这里查看进度和结果。')}</div></section>`
+    <div class="rows" id="jobs">${list.map(jobRow).join('') || empty('这里暂时没有任务',search?'换一个关键词试试。':'可以先写下想做的事，预览后保存草稿。',starter)}</div></section>`
 }
 function directoryPrompt() {
   const dir=state.directoryHint
@@ -268,17 +275,16 @@ function homePage() {
   const counts=state.counts, todo=counts.proposed||0, busy=counts.running||0, dsh=state.sessions.length
   const first=!state.spaces.length
   const greeting=first?'欢迎使用超级精灵' : state.paused?'已暂停任务分发':todo?`有 ${todo} 个任务等你确认`:busy?`正在处理 ${busy} 个任务`:'超级精灵正在值守'
-  const subtitle=first?'添加工作区，预览第一项任务。':state.paused?'继续接收消息，恢复后再执行排队的任务。':
+  const subtitle=first?'从一个文件夹开始，先预览任务或保存草稿。':state.paused?'继续接收消息，恢复后再执行排队的任务。':
     `${state.spaces.length} 个工作区　·　${busy} 项执行中 · ${counts.queued||0} 项排队 · ${dsh} 个 dsh 会话　·　${counts.pending?counts.pending+' 条记忆待审核':counts.saved+' 条已确认笔记'}`
-  const primary=first?action('spaceNew','添加工作区','btn','plus'):action('newJob','新建任务','btn','plus')
-  const secondary=first?action('newNote','记录偏好','ghost','leaf'):counts.pending?action('page/notes','审核记忆','ghost','book'):state.spaces.length>1?action('planNew','拆分目标','ghost','branch'):''
+  const primary=first?state.demo?action('spaceNew','添加工作区','btn','plus'):action('guide/project','打开我的项目','btn','local'):action('newJob','新建任务','btn','plus')
+  const secondary=first?state.demo?'':action('guide/practice','先离线体验','ghost','play'):counts.pending?action('page/notes','审核记忆','ghost','book'):state.spaces.length>1?action('planNew','拆分目标','ghost','branch'):''
   const hero=`<section class="hero"><canvas aria-hidden="true" class="view"></canvas>
     <div class="hero-copy"><h1>${esc(greeting)}</h1><p>${esc(subtitle)}</p>${group(primary,secondary)}</div>
     ${action('pet', sprite(Date.now()<happyUntil?'happy':state.mood),'hero-pet','','aria-label="和桌宠互动" title="摸摸我"')}</section>`
-  const setup=`<section class="panel steps"><h2>开始值守</h2>
-    <button class="row" data-action="spaceNew"><span class="round good">1</span><div class="grow"><h3>选择常用目录</h3>${hint('预览说明文件，确认名称、用途和默认 Agent。')}</div>${icon('next')}</button>
-    <button class="row" data-action="newNote"><span class="round">2</span><div class="grow"><h3>记下一个偏好</h3>${hint('例如希望报告里附上验证命令。由你决定在哪些工作区使用。')}</div>${icon('next')}</button>
-    <button class="row" data-action="page/settings"><span class="round">3</span><div class="grow"><h3>检查值守环境</h3>${hint('查看本机 Agent、飞书和记忆库的连接情况。')}</div>${icon('next')}</button></section>`
+  const setup=`<section class="panel steps"><h2>更多起点</h2>
+    ${state.demo?'':`<button class="row" data-action="guide/tools">${round('layers','good')}<div class="grow"><h3>查看本机 AI 工具</h3>${hint('选择你熟悉的工具。实际运行前还需要你确认。')}</div>${icon('next')}</button>`}
+    <button class="row" data-action="spaceNew">${round('grid')}<div class="grow"><h3>添加工作区</h3>${hint('设置远程目录、容器或项目的高级选项。')}</div>${icon('next')}</button></section>`
   const attention=state.sessions.filter(item=>item.phase!=='busy').length
   const held=state.monitor.unverified.length
   const warning=held?`<button class="hold-link between" data-action="page/monitor">${icon('shield')}
@@ -460,7 +466,7 @@ function quickStart(s) {
     <div class="between">${hint('预览在本机完成，不会发起模型调用。')}${action('sources/'+s.id,'检索原文','link','search')}</div>
     <div class="sep"></div><h3>建议的第一个任务</h3><p class="reading">${esc(starterPrompt(s))}</p>
     ${notice('下一步会显示任务、目标和引用摘录。确认分发后才会调用 Agent。','shield')}`,
-    action('dismiss','稍后再说','ghost push')+action('startNote/'+s.id,'记个偏好','ghost','leaf')+action('starterJob/'+s.id,'预览首个任务','btn','eye'))
+    action('dismiss','稍后再说','ghost push')+action('starterJob/'+s.id,'预览首个任务','btn','eye'))
 }
 
 function notesPage() {
@@ -488,7 +494,8 @@ function settingsPage() {
   const env=Object.entries(state.agents).map(([id,item])=>`<div class="card" title="${esc(item.path||'')}"><div class="group"><i class="dot ${item.path?'':'off'}"></i>${esc(agentLabel(id))}</div>
     ${hint(item.path?item.custom?'自定义程序':'找到程序':'未找到程序')}</div>`).join('')
   const status=(key, fallback)=>state.services[key]?.state || fallback
-  return `<section class="panel col"><div class="between"><h2>${esc(state.nickname)}的外观</h2>${group(action('rename','改名','small-btn','edit'),action('importSkin','导入外观','small-btn','plus'))}</div>
+  return (state.demo?'':`<section class="panel between"><h2>上手引导</h2>${action('guide/welcome','重新打开','ghost','leaf')}</section>`)+
+    `<section class="panel col"><div class="between"><h2>${esc(state.nickname)}的外观</h2>${group(action('rename','改名','small-btn','edit'),action('importSkin','导入外观','small-btn','plus'))}</div>
     <div class="avatar-list">${skinCards}</div>${hint('可导入单张 PNG、GIF 或含 idle.png / idle.gif 的外观文件夹。点击互动，拖动换位置，双击打开工作台。')}
     <div>${toggle('hidden','显示桌宠','隐藏后仍能从菜单栏的闪电尾巴图标打开工作台。',!state.hidden)}
       ${toggle('compact','小号桌宠','缩小桌面上的浮窗。',state.compact)}
@@ -599,6 +606,7 @@ async function saveWorkspace() {
 
 function scopeSummary(s,agent,info=state.agents[agent]) {
   if (!s) return notice('输入任务内容，或从下方选择一个工作区。','branch')
+  if (!agent) return notice('可以先查看资料。关闭会保留原草稿，选择 AI 工具后才能分发。','leaf')
   const text=`<b>${esc(s.label)} · ${esc(agentLabel(agent))} · ${modes[s.mode]}</b>
     <small class="path">${esc(environment(s))} → ${esc(showRoot(s))}</small>
     ${s.runner?`<small class="path">实例 ${esc(s.runnerId)} · 固定版本 ${esc(s.agentVersion)} · 断线后可在节点继续运行</small>`:''}
@@ -626,7 +634,9 @@ function contextPreview(payload) {
 let updateTimer
 function draftReason(route,selected,agent) {
   if(!route) return draft.reason || '已选择工作区'
-  const changed=selected && (selected!==route.space || agent!==route.agent)
+  if(route.kind==='direct' && !route.agent && selected===route.space)
+    return agent?'本次选择 '+agentLabel(agent)+'，确认后才会分发。':route.reason
+  const changed=selected && (selected!==route.space || (agent||null)!==(route.agent||null))
   const target=route.space && changed?'原目标 '+routeTarget(route)+' · ':''
   const prefix=draft.id && !draft.routeToken && val('prompt')!==draft.prompt?'提交时的依据 · ':''
   const why=route.space || !selected || route.kind==='semantic'?ruleText(route):route.code==='tie'?'最高分并列':'原先未匹配工作区'
@@ -659,6 +669,7 @@ async function updateDraft(recommend) {
   $('#scopeSummary').innerHTML=CopyChoice.selected()?'':s?scopeSummary(s,agent):routingHelp()
   $('#preview').innerHTML=''
   if(save) save.disabled=!prompt.trim()
+  if(draft.deferred && s && s.kind!=='local' && !agent) return
   if(s){
     let payload
     try {
@@ -674,7 +685,7 @@ async function updateDraft(recommend) {
       showRouteText(route,draftReason(route,s.id,agent))
       $('#scopeSummary').innerHTML=scopeSummary(payload.space,agent,payload.agentInfo)
       $('#preview').innerHTML=contextPreview(payload)
-      $('#sendNow').disabled=!prompt.trim()||(!state.demo&&payload.space.kind==='local'&&!payload.agentInfo?.path)
+      $('#sendNow').disabled=!agent||!prompt.trim()||(!state.demo&&payload.space.kind==='local'&&!payload.agentInfo?.path)
     }
   }
 }
@@ -682,14 +693,16 @@ function jobDraft(job={},target='',resume=null) {
   resetRouting()
   const selected=resume?'':job.id?job.space||'':target||focusSpace||(state.spaces.length===1?state.spaces[0].id:'')
   const s=space(selected)
-  draft={...job,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:resume?.agent??(!selected && job.agent),
+  const deferred=selected && !job.agent && job.route?.recommendation?.kind==='direct'
+  const choices=draftChoices(s,deferred)
+  draft={...job,deferred,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:resume?.agent??(!selected && job.agent),
     suggestion:job.route?.followup||job.route?.recommendation}
   const prompt=area('任务内容','prompt',resume?.prompt??job.prompt,'描述要完成的事、交付物和验收标准…')
   const details=job.id?group(chip(sourceLabel(job.origin)),hint('任务 #'+job.id+(job.parent?' · 重试 #'+job.parent:''))):''
   const recheck=job.id && (job.route?.reviews||/配置.*变化|容器身份发生变化/.test(job.reason))?
     notice(esc(job.reason)+'。请重新核对目标、权限和资料。','shield','warm'):''
-  sheet('draft',job.id?'确认任务':'新建任务',`${details}${recheck}${planLink(job)}${prompt}
-    <div class="cols">${select('工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select('执行 Agent','agent',draftAgents(s),job.agent||s?.agent)}</div>
+  sheet('draft',deferred?'查看任务草稿':job.id?'确认任务':'新建任务',`${deferred?'':details}${recheck}${planLink(job)}${prompt}
+    <div class="cols">${select(deferred?'项目':'工作区','space',[['','按内容推荐'],...spaceOptions()],selected)}${select(deferred?'AI 工具':'执行 Agent','agent',choices,deferred?'':job.agent||s?.agent)}</div>
     <div class="between"><small id="route" role="status">${esc(ruleText(draft.suggestion) || job.reason || (selected?'已选择工作区':'可以按工作区介绍、关键词和历史反馈推荐。'))}</small>
       ${state.spaces.length?'':action('spaceNew','添加工作区','link','plus')}</div>
     <div id="envPicker"></div><div class="col" id="scopeSummary"></div><div id="preview"></div>
@@ -834,6 +847,8 @@ function dshSheet() {
 
 async function handle(cmd) {
   const [key,arg]=cmd.split('/'), id=Number(arg)
+  if(key==='guide' || key==='practice') return Guide.handle(cmd)
+  if(Guide.active() && key!=='pet') return
   if(modal.open) $('#inline-error')?.classList.remove('on')
   switch(key) {
     case 'mission':return Missions.handle(cmd)
@@ -904,7 +919,6 @@ async function handle(cmd) {
     case 'lookup': return refreshSources()
     case 'starter': return quickStart(space(arg))
     case 'starterJob': return jobDraft({prompt:starterPrompt(space(arg))},arg)
-    case 'startNote': return noteSheet({scope:arg})
     case 'newNote': return noteSheet()
     case 'extract': {
       const j=await rpc('job',{id})
@@ -1000,7 +1014,8 @@ document.addEventListener('change',event=>{
       draft.fixed=!!s
       if(!s) draft.direct=false
       else if(!draft.id && !val('prompt').trim()) draft.direct=true
-      $('#agent').innerHTML=options(draftAgents(s),draft.requestedAgent||s?.agent)
+      const deferred=draft.deferred && s && !draft.requestedAgent
+      $('#agent').innerHTML=options(draftChoices(s,deferred),deferred?'':draft.requestedAgent||s?.agent)
       $('#route').textContent=s?'已指定工作区':'按任务内容推荐'
     }
     updateDraft(!draft.fixed).catch(report)
@@ -1033,6 +1048,11 @@ modal.addEventListener('click',event=>{
   if((event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)&&!['draft','note','space','revise','planDraft','envNew','envCleanup','chatNew'].includes(currentSheet?.kind)) dismiss()
 })
 document.addEventListener('keydown',event=>{
+  if (Guide.active()) {
+    if (!event.isComposing && event.key==='Escape') { event.preventDefault(); void Guide.escape() }
+    if (!event.isComposing && event.key==='Enter' && event.target.id==='guidePath') void Guide.handle('guide/inspect')
+    return
+  }
   if(event.key==='Enter'&&!event.isComposing&&event.target.id==='lookupText'){event.preventDefault();refreshSources().catch(report)}
   if(event.metaKey&&event.key==='n'&&!modal.open) { event.preventDefault(); page==='sessions'?Chats.handle('chat/new').catch(report):jobDraft() }
   if(event.metaKey&&event.key==='f'&&!modal.open&&$('#search')) { event.preventDefault();$('#search').focus() }

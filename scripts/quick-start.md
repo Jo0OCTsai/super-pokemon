@@ -1,13 +1,18 @@
 # Super Pokémon（超级精灵）· 先从这里开始
 
-请把解压后的文件夹放在打算长期保留的位置。可以先运行演示，也可以直接安装插件。
+请把解压后的文件夹放在打算长期保留的位置，双击 **super-pokemon.app**。应用带有自己的运行时。首次练习无需安装 Node.js、Homebrew、Git、开发工具或插件，也不需要账号、网络、个人记忆或知识库。
 
 **从旧版升级前**，请先等任务和规划结束，检查中断过的远端进程，退出旧后台和 dsh，备份整个数据目录及外部笔记库。应用、CLI 和插件要一起更新。1.0.0 首次打开 v2–v7 库会自动升级为 v8，旧版无法再打开。详见[升级步骤](docs/upgrade-1.0.0.md)。
 
-1. **先体验**。双击「启动演示.command」。演示使用临时资料和模拟执行，不连接你的模型或飞书。右键桌宠选择「退出超级精灵与后台」后会清理演示数据。
-2. **日常使用**。打开「super-pokemon.app」。点击「添加工作区」，用一个熟悉的目录试试「预览首个任务」。实际分发和智能分工会使用你选择的 Agent 与账号。
-3. **接入 dsh**。第一次先运行一次 DeepSeek Harness，然后用 ⌘Q 完全退出。双击「安装到 dsh Desktop.command」。安装后保留同目录的 `super-pokemon-dsh` 插件包。重新打开 dsh 输入 `/spm status` 和 `/spm open`。
-4. **值守**。关掉工作台窗口后仍在后台运行。点击菜单栏的闪电尾巴图标可以重新打开或退出。在「设置」中可选登录时启动、飞书长连接、个人 Obsidian 库和外观。
+1. **第一次用 AI Agent**　选「我第一次使用 AI Agent」看介绍，或选「先离线体验」。发送预填的问题，点开文件依据，生成下周计划。先拒绝，要求补充验收方法，再允许本次修改并查看差异。确认或退出即清理练习文件。见[首次使用图解](docs/onboarding.md)。
+2. **试用自己的项目**　选「打开我的项目」，确认一个熟悉的文件夹，预览一句任务。未安装工具也可以保存到「待确认」。已使用过工作台的用户可点右上角「上手引导」重新开始。
+3. **使用已有工具**　选「接入我用过的工具」。找到程序后仍需自行核实登录和权限。真正分发前需要另行确认，可能产生模型费用。
+4. **按需接入 dsh**　第一次先运行一次 DeepSeek Harness，然后用 ⌘Q 完全退出。双击「安装到 dsh Desktop.command」。安装后保留同目录的 `super-pokemon-dsh` 插件包。重新打开 dsh 输入 `/spm status` 和 `/spm open`。
+5. **退出**　关闭工作台窗口后后台仍在运行。点击菜单栏的闪电尾巴图标可以重新打开，或选「退出超级精灵与后台」。
+
+## 进阶演示
+
+双击「启动演示.command」可在另一套临时数据中试用以下功能。演示不连接你的模型或飞书。退出演示后台即清理演示数据。
 
 **试用超级任务**。从「超级任务 → 新建超级任务」开始，保留批量归档案例。点「智能生成」，核实并保存版本，审核计划后单独启动。等待两路分析完成，核对要交给 Codex 的摘要。在第一版演示成果中查找漏掉的完成状态条件，确认交接、模拟断线、发起返工并查看交付报告。详见[逐步截图](docs/missions.md)和[真实项目授权范围](docs/handoffs.md)。
 
@@ -25,13 +30,14 @@
 
 任务一直在等时，点侧栏「执行监控」查看占用者。显示「待核实」时，先到目标环境检查 Agent 和相关子进程，核对文件变更。只在确认已停止写入后解除占用。解除不会停止进程或回滚文件，排队的任务可能马上开始。
 
-此包供 Apple Silicon Mac 本机使用，采用临时签名，未经公证。应用需要 Node.js 24+，支持常见安装位置和兼容的 DeepSeek Harness 运行时。默认形象为皮卡丘，也可导入有使用权限的本地 PNG / GIF。
+此包供 Apple Silicon Mac 本机使用，最低系统版本为 macOS 13.5，采用临时签名，未经 Apple 公证。内置 Node.js 24.24.0，随包附有[运行时许可和第三方声明](Node-LICENSE.txt)。默认形象为皮卡丘，也可导入有使用权限的本地 PNG / GIF。
 
-独立应用里的 CLI 入口为 `super-pokemon.app/Contents/Resources/bin/super-pokemon.mjs`。安装 Node 24 后，可在这个文件夹里运行以下命令。
+如需从终端查看状态，可以直接使用应用内的命令行入口，不需要修改系统设置。
 
 ```sh
-node "./super-pokemon.app/Contents/Resources/bin/super-pokemon.mjs" doctor
-node "./super-pokemon.app/Contents/Resources/bin/super-pokemon.mjs" monitor
+app="./super-pokemon.app/Contents"
+"$app/MacOS/spm-runtime" "$app/Resources/bin/super-pokemon.mjs" doctor
+"$app/MacOS/spm-runtime" "$app/Resources/bin/super-pokemon.mjs" monitor
 ```
 
 [使用手册](docs/guide.md)　[记忆设计](docs/memory.md)　[扩展与验证](docs/development.md)

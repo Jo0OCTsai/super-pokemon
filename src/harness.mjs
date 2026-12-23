@@ -1,7 +1,8 @@
-import { existsSync, statSync } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import { agentIds, check, which, folder } from './common.mjs'
 import { destination } from './targets.mjs'
 import { transportSpec, TargetChanged } from './transport.mjs'
+import { bundledRuntime } from './runtime.mjs'
 
 // These are the capabilities exposed by this adapter, not a claim about an
 // installed binary. Never probe a different node or replay a rejected command.
@@ -23,6 +24,12 @@ export function capabilities(protocol) {
 
 const zcodeBundle = '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs'
 const zcodeProviders = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json'
+function readable(path) {
+  try {
+    accessSync(path,constants.R_OK)
+    return statSync(path).isFile()
+  } catch { return false }
+}
 export function adapter(config, id, space = {}) {
   const { kind = 'local', mode = 'plan' } = space
   const editable = mode === 'work'
@@ -41,8 +48,9 @@ export function adapter(config, id, space = {}) {
   }
   let spec = Object.hasOwn(config.agents, id) ? { bin: config.agents[id].bin, args: [...config.agents[id].args], custom: true } : specs[id]
   check(spec?.bin, 'Agent 未注册')
-  if (id === 'zcode' && !spec.custom && local && !which('zcode') && existsSync(zcodeBundle)) {
-    const env = existsSync(zcodeProviders) && !process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
+  if (id === 'zcode' && !spec.custom && local && !which('zcode') && readable(zcodeBundle) &&
+      (!bundledRuntime || which('node'))) {
+    const env = readable(zcodeProviders) && !process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
       ? { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: zcodeProviders } : {}
     const bin = which('node') ?? process.execPath
     if (bin === process.execPath && process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'

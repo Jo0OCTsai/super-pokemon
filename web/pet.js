@@ -2,7 +2,9 @@
   const host = document.querySelector('.sprite')
   const badge = document.getElementById('badge')
   const speech = document.getElementById('bubble')
-  let state = { skin:'皮卡丘', mood:'idle', nickname:'皮卡丘' }, images, last, temporary, timer, showing
+  let state = { skin:'皮卡丘', mood:'idle', nickname:'皮卡丘' }, images, last, temporary, timer, showing, guided
+  const practiceTips = {findings:'练习 · 点开文件依据', permission:'练习 · 请核对改动',
+    review:'练习 · 差异已就绪',complete:'离线练习完成啦！'}
   const quiet = () => state.hidden || state.quiet > Date.now()
   const messages = { success:'任务已完成', error:'有一项工作未完成', message:'收到新消息', attention:'有件事需要你确认',
     goal:'新目标等待确认',proposal:'有新任务待确认', note:'有笔记待审核', plan:'分工已就绪',
@@ -13,6 +15,7 @@
     state.counts.questions?'会话等待补充信息':'会话等待审批':'') || messages[event.kind] || '工作台有新动态'
   function speak(text, duration = 3800, mood, eventId) {
     clearTimeout(timer)
+    guided = false
     showing = eventId
     temporary = mood
     speech.firstChild.textContent = text
@@ -27,12 +30,20 @@
     badge.textContent = !quiet() && state.unread ? Math.min(99,state.unread) : ''
   }
   window.receive = msg => {
+    if (msg.type === 'practice') {
+      if (guided) speak('')
+      const tip=practiceTips[msg.phase]
+      if (tip && !showing && !quiet() && state.practiceTips) {
+        speak(tip,4800,msg.phase==='complete'?'success':'waiting')
+        guided=true
+      }
+    }
     if (msg.type === 'skin') { images = msg.images; render() }
     if (msg.type === 'state') {
       const old = state
       state = msg.state
       const e = state.latest
-      if (quiet() || (showing && showing !== e?.id)) speak('')
+      if (quiet() || (guided && !state.practiceTips) || (showing && showing !== e?.id)) speak('')
       else if (showing) speech.firstChild.textContent = notice(e)
       else if (old.touchText !== state.touchText || old.hoverText !== state.hoverText) speak('')
       if (e && e.id !== last && !quiet() && (!last || e.id > last) &&

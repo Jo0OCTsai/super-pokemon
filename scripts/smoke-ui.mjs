@@ -129,6 +129,7 @@ if (process.argv.includes('--runner')) process.exit(0)
 const live=new Store(mkdtempSync(join(tmpdir(),'super-pokemon-bubbles-ui-')))
 const original={PATH:process.env.PATH,HOME:process.env.HOME}
 try {
+  live.set('onboarding','skipped')
   process.env.PATH=process.env.HOME=live.home
   // Allow for process startup during a concurrent test run. The timeout
   // fixture still sleeps well beyond this limit and the UI's 6s wait.

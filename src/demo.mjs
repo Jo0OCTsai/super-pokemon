@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { saveSpace } from './spaces.mjs'
@@ -7,6 +8,37 @@ import { receive } from './events.mjs'
 import { proposeNote, reviewNote, syncVault } from './memory.mjs'
 import { submit, approve, claim, beginDispatch, settle, feedback } from './jobs.mjs'
 import { activityBuffer } from './activity.mjs'
+import { Store } from './store.mjs'
+
+// Both entry points own a new private store. The caller can never supply an
+// existing home, a real workspace, a vault or a path to remove.
+export function temporaryDemo(practice = false) {
+  const home = mkdtempSync(join(tmpdir(),practice?'super-pokemon-practice-':'super-pokemon-demo-'))
+  let store, closed = false
+  function close() {
+    if (closed) return
+    try { store?.close() }
+    finally {
+      store = null
+      rmSync(home,{recursive:true,force:true,maxRetries:3})
+      closed = true
+    }
+  }
+  try {
+    store = new Store(home)
+    if (practice) markDemo(store)
+    else seedDemo(store)
+    return { store, close }
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+function markDemo(store) {
+  store.set('demo',true)
+  store.demo = true
+}
 
 // Synthetic activities stay in the explicitly marked, temporary demo store.
 function sampleSteps() {
@@ -27,8 +59,7 @@ function sampleSteps() {
 
 // An actual temporary store, with the model and event stream replaced. Never contacts an account.
 export function seedDemo(store) {
-  store.set('demo',true)
-  store.demo = true
+  markDemo(store)
   const api = join(store.home, 'sample', 'stream-api')
   mkdirSync(api, { recursive: true })
   writeFileSync(join(api, 'README.md'), '# 溪流 API\n\n用于移动端的内容服务，提供搜索、同步和健康检查。\n')

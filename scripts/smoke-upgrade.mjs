@@ -1,0 +1,76 @@
+// Rehearse an in-place 1.0.0 upgrade without reading the user's data.
+// Provide the two local application bundles explicitly. Only temporary
+// profiles and files are created, and both bundles are read-only inputs.
+import assert from 'node:assert/strict'
+import { spawnSync, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { pathToFileURL } from 'node:url'
+import { until } from '../test/fixture.mjs'
+import { isolation } from './smoke-onboarding.mjs'
+
+const [prior,updated]=process.argv.slice(2).map(p=>realpathSync(resolve(p)))
+assert.ok(prior && updated && prior!==updated,'请指定原 1.0.0 和 M1 应用的两个不同路径')
+const resources=bundle=>join(bundle,'Contents/Resources')
+const load=(bundle,module)=>import(pathToFileURL(join(resources(bundle),'src',module+'.mjs')))
+for(const bundle of [prior,updated]) {
+  execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',bundle])
+  assert.equal(JSON.parse(readFileSync(join(resources(bundle),'package.json'),'utf8')).version,'1.0.0')
+}
+assert.ok(!existsSync(join(resources(prior),'src/onboarding.mjs')) && existsSync(join(resources(updated),'src/onboarding.mjs')))
+const base=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-upgrade-')))
+const home=join(base,'profile'),project=join(base,'已有项目')
+const env={HOME:base,CFFIXED_USER_HOME:base,PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',SUPER_POKEMON_HOME:home,TMPDIR:base}
+const startup=join(updated,'Contents/MacOS/SuperPokemon')
+try {
+  const {Store:Baseline}=await load(prior,'store')
+  const {saveSpace}=await load(prior,'spaces')
+  const {submit}=await load(prior,'jobs')
+  const {proposeNote,reviewNote}=await load(prior,'memory')
+  mkdirSync(project)
+  writeFileSync(join(project,'README.md'),'# 订单查询')
+  const old=new Baseline(home)
+  const rows=store=>Object.fromEntries(['spaces','jobs','job_routes','notes','sessions','execution_records'].map(table=>
+    [table,store.many('SELECT * FROM '+table).map(row=>({...row}))]))
+  let expected
+  try {
+    saveSpace(old,{id:'api',label:'旧项目',agent:'pi',mode:'work',personal:true,root:project})
+    reviewNote(old,proposeNote(old,{scope:'personal',kind:'memory',body:'使用中文列出验收步骤。'}).id,'save')
+    submit(old,{space:'api',agent:'claude',prompt:'检查订单查询的分页处理。'})
+    old.set('nickname','风铃')
+    old.set('paused',true)
+    old.service('desktop','已停止')
+    expected=rows(old)
+  } finally { old.close() }
+
+  const {Store}=await load(updated,'store')
+  const {snapshot,perform}=await load(updated,'app')
+  // Start through the native launcher before opening the upgraded database.
+  const launch=spawnSync('/usr/bin/sandbox-exec',['-p',isolation,startup],{env,stdio:'ignore',cwd:base,timeout:15000})
+  assert.equal(launch.status,0)
+  const store=new Store(home)
+  try {
+    await until(()=>store.services().desktop?.state==='已就绪',20000)
+    assert.equal(store.one('PRAGMA user_version').user_version,8)
+    const state=snapshot(store)
+    assert.equal(state.onboarding.show,false)
+    assert.equal(state.nickname,'风铃')
+    assert.equal(state.paused,true)
+    assert.equal(state.spaces[0].agent,'pi')
+    const job=perform(store,'job',{id:1})
+    assert.equal(job.agent,'claude')
+    assert.equal(job.status,'proposed')
+    assert.equal(job.route.recommendation.agent,'claude')
+    assert.deepEqual(rows(store),expected)
+    assert.equal(readFileSync(join(project,'README.md'),'utf8'),'# 订单查询')
+    assert.equal(store.one('PRAGMA quick_check').quick_check,'ok')
+    console.log('✓ 原版 1.0.0 生成的资料库可直接启动 M1 工作台，项目、权限、个人笔记、草稿、路由、暂停和桌宠偏好保持不变')
+  } finally {
+    if(store.services().daemon?.owner) {
+      store.set('stopRequested',store.services().daemon.owner)
+      await until(()=>store.services().daemon?.state==='已停止',10000)
+    }
+    store.close()
+  }
+} finally { rmSync(base,{recursive:true,force:true}) }

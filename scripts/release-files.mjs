@@ -1,3 +1,18 @@
+import { join, resolve } from 'node:path'
+import { root } from '../src/common.mjs'
+
+// Keep the 1.0.0 acceptance kit intact while the milestone is in development.
+export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m1'))
+export const onboardingResources=[
+  'bin/super-pokemon.mjs','src/runtime.mjs','src/demo.mjs','src/desktop.mjs','src/app.mjs',
+  'src/onboarding.mjs','src/practice.mjs','src/jobs.mjs','src/spaces.mjs','src/login.mjs',
+  'web/index.html','web/app.js','web/onboarding.js','web/practice.js','web/onboarding.css',
+]
+export const onboardingGuides=[
+  'docs/onboarding-roadmap.md','docs/onboarding.md','docs/verification-m1.md',
+  ...['welcome','evidence','permission-small','diff-small','draft-small'].map(name=>'docs/screens/m1-'+name+'.png'),
+]
+
 export const missionResources=[
   'src/missions.mjs','src/mission-cli.mjs','src/mission-schema.mjs','src/mission-ledger.mjs','src/mission-planner.mjs',
   'src/mission-view.mjs','src/mission-report.mjs','src/mission-quality.mjs','src/mission-demo.mjs',

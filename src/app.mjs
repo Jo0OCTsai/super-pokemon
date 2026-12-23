@@ -20,6 +20,7 @@ import { probeSpace, runnerCheck, runnerStatus } from './runner-sync.mjs'
 import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planOf, jobView } from './jobs.mjs'
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability, capabilities, protocolFor } from './harness.mjs'
+import { addProject, inspectProject, onboarding, toolChoices } from './onboarding.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
 import { skins, addSkin, setFeishu, setSemanticRouting, switchVault, getSkin, currentSkin } from './settings.mjs'
@@ -57,6 +58,8 @@ function boardState(store) {
   counts.tools = monitor.running.reduce((n,row)=>n+(row.activity?.activeCount||0),0)
   counts.issues = monitor.running.filter(row=>['failed','warning'].includes(row.activity?.latest?.status)).length
   const hint=store.get('directoryHint')
+  const directoryHint=hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null
+  const agents=availability(store)
   const quiet = store.get('quiet', 0)
   const hidden = store.get('hidden', false)
   const smartBubbles = bubbleSettings(store)
@@ -67,8 +70,9 @@ function boardState(store) {
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
     spaces, jobs, plans, missions, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
-    directoryHint:hint?.until>now() && !spaces.some(s=>s.kind==='local'&&s.root===hint.path) ? hint:null,
-    agents: availability(store), services: store.services(), skins: skins(store), skin: currentSkin(store),
+    directoryHint, onboarding:onboarding(store,agents,spaces.length||jobs.length||plans.length||notes.length||events.length,directoryHint),
+    practiceTips:store.get('practiceTips',true),
+    agents, services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
     smartBubbles, bubbleTones:Object.entries(bubbleTones),
     bubble:petBubbles(smartBubbles, { events, counts, sessions, monitor, paused, quiet, hidden }),
@@ -97,20 +101,31 @@ function commitDraft(store, data, write) {
   if (data.routeToken) semanticRouter(store).discard(data.routeToken)
   return jobView(job)
 }
-function preview(store,data) {
+function preview(store,data,firstProject=false) {
   const job=data.id && store.job(data.id)
   const space=executionSpace(store,data.space,data.environment || job?.environment,data.agent || job?.agent)
   const prompt=clean(data.prompt ?? job?.prompt,6001)
   check(prompt.length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
-  const route=draftRoute(store,data,prompt)
+  const deferred=!data.agent && (firstProject ||
+    job?.space && !job.agent && routeRecord(store,job)?.recommendation.kind==='direct')
+  if (deferred) check(space.kind==='local' && !space.environment,'请先为这份草稿选择 AI 工具')
+  const route=firstProject && deferred ? {kind:'direct',space:space.id,agent:null,reason:'已选择项目，AI 工具待选择'}
+    : draftRoute(store,data,prompt)
   const prior=job && (!job.space || job.space===space.id) && job.agent
-  const agent=data.agent || (space.environment?space.agent:prior || (route?.space===space.id && route.agent) || space.agent)
-  check(store.agents.includes(agent),'请选择可用的 Agent')
+  const agent=deferred ? null : data.agent || (space.environment?space.agent:prior || (route?.space===space.id && route.agent) || space.agent)
+  check(deferred || store.agents.includes(agent),'请选择可用的 Agent')
   const payload=contextFor(store,space,prompt).payload
   const plan=planOf(store,space,agent,prompt,payload.items)
   const stamp=createHash('sha256').update(JSON.stringify([plan,data.id||null,route])).digest('hex')
+  if (deferred) return {...payload,stamp,space,route,agent,agentInfo:null}
   const protocol=protocolFor(store.config,agent,space)
   return {...payload,stamp,space,route,agent,agentInfo:{...availability(store)[agent],protocol,capabilities:capabilities(protocol)}}
+}
+
+function projectPreview(store,data) {
+  const input = {space:data.space,agent:data.agent || null,prompt:data.prompt,direct:true}
+  check(!store.demo && store.requireSpace(input.space).kind==='local','请选择自己的本地项目。')
+  return preview(store,input,true)
 }
 
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
@@ -118,6 +133,21 @@ export function perform(store, action, data = {}) {
   const id = data.id
   if (/^(mission|handoff)/.test(action)) return missionApi(store,action,data)
   switch (action) {
+    case 'onboarding':
+      check(['skipped','completed'].includes(data.status),'无效的引导状态')
+      return store.set('onboarding',data.status)
+    case 'practiceTips':
+      check(typeof data.on==='boolean','请选择是否开启提醒')
+      return store.set('practiceTips',data.on)
+    case 'localTools': return toolChoices(availability(store))
+    case 'inspectProject': return inspectProject(store,data.path)
+    case 'addProject': return addProject(store,data)
+    case 'projectPreview': return store.read(()=>projectPreview(store,data))
+    case 'projectDraft': return store.tx(()=>{
+      const current = projectPreview(store,data)
+      check(current.stamp===data.stamp,'项目资料或工具已变化，请重新预览。')
+      return jobView(submit(store,{space:current.space.id,agent:current.agent,prompt:data.prompt},current.route))
+    })
     case 'inspect': return inspectLocal(data.path)
     case 'dismissHint': return store.set('directoryHint',null)
     case 'space': {
@@ -180,6 +210,7 @@ export function perform(store, action, data = {}) {
       return commitDraft(store,data,()=>{
         if (!store.demo) store.config=configAt(store.home)
         const current=preview(store,data)
+        check(current.agent,'请先为这份草稿选择 AI 工具')
         check(data.stamp===current.stamp,'工作区、资料或程序配置有变化。请核对更新后的预览再确认。')
         const job=id?store.job(id):submit(store,{space:data.space,agent:current.agent,prompt:data.prompt},current.route)
         return approve(store,job.id,{...data,agent:current.agent},id ? current.route : null,current.items)

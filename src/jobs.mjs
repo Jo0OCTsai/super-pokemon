@@ -72,7 +72,9 @@ export function submit(store, input, recommendation = null) {
       '外部提议不能绑定独立执行环境')
     protectCopy(store,input.environment)
     const s = space ? executionSpace(store,space,input.environment,input.agent) : null
-    const agent = input.agent || (input.environment?s.agent:route.space === space && route.agent) || s?.agent || null
+    // A local first-use draft may intentionally leave the tool undecided.
+    const unassigned = origin==='manual' && !input.environment && !input.agent && route.kind==='direct' && route.agent===null
+    const agent = unassigned ? null : input.agent || (input.environment?s.agent:route.space === space && route.agent) || s?.agent || null
     if (agent) check(store.agents.includes(agent), 'Agent 未注册')
     const reason = routeReason(route, space, agent)
     const time = now()
@@ -95,6 +97,9 @@ export function approve(store, id, edits = {}, followup = null, previewItems) {
   return store.tx(() => {
     const job = store.job(id)
     check(job.status === 'proposed', '任务已处理，不能重复分发')
+    const route = routeRecord(store, job)
+    if (job.space && !job.agent && route?.recommendation.kind==='direct')
+      check(edits.agent,'请先为这份草稿选择 AI 工具')
     const environment=edits.environment || job.environment || null
     protectCopy(store,environment)
     const space = executionSpace(store,edits.space || job.space,environment,edits.agent || job.agent)
@@ -106,7 +111,6 @@ export function approve(store, id, edits = {}, followup = null, previewItems) {
     check(prompt && prompt.length <= 6000 && redact(prompt) === prompt, '请检查任务长度和敏感信息')
     check(!environment || agent===space.agent,'该环境已绑定其他 Agent')
     const plan = planOf(store, space, agent, prompt, previewItems)
-    const route = routeRecord(store, job)
     // A proposal from another client may have arrived without a target. Keep
     // the original recommendation intact when the reviewer asks for advice.
     if (followup && route) store.run('UPDATE job_routes SET recommendation=? WHERE job=?',

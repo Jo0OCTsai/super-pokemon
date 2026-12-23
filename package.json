@@ -89,6 +89,9 @@
     "test:qoder": "node scripts/smoke-qoder.mjs",
     "test:release": "node scripts/smoke-release.mjs",
     "test:desktop": "node scripts/smoke-desktop.mjs",
-    "test:syntax": "node scripts/syntax.mjs"
+    "test:syntax": "node scripts/syntax.mjs",
+    "test:ui-onboarding": "node scripts/smoke-onboarding.mjs",
+    "test:upgrade-onboarding": "node scripts/smoke-upgrade.mjs",
+    "test:onboarding": "node --test test/onboarding.test.mjs test/practice.test.mjs test/bundle-runtime.test.mjs"
   }
 }

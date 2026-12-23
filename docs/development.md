@@ -1,5 +1,38 @@
 # 开发与验证
 
+## 独立应用构建
+
+M1 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M1` 标记应用。本地默认写到 `dist/1.0.0-m1/`，保留 `dist/1.0.0/`。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
+
+```sh
+mkdir -p .build
+work="$(mktemp -d "$PWD/.build/verify-m1-XXXXXX")"
+export SPM_BUILD_DIR="$work/native" SPM_UI_SCREEN_DIR="$work/screens"
+export SPM_DIST_DIR="$work/kit"
+npm run build
+npm run test:syntax
+npm run test:onboarding
+npm test
+npm run test:ui-onboarding
+npm run pack:plugin
+npm run test:release
+```
+
+如需测试升级，另备可信的原版应用，执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。这些脚本使用临时目录和独立配置。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+
+### 运行时来源与校验
+
+- `scripts/bundle-runtime.mjs` 使用 [Node.js 24.24.0 LTS 官方发布记录和摘要](https://nodejs.org/en/blog/release/v24.24.0)。按架构固定 macOS 归档、未重签的可执行文件和许可证三份 SHA-256。首次构建通过 HTTPS 获取官方压缩包并缓存到 `.build/runtime/`。离线构建可设置 `SPM_NODE_ARCHIVE=/绝对路径/node-v24.24.0-darwin-arm64.tar.xz`。任何来源都先校验私有副本，再解压指定的两个文件。校验失败时停止，不改用本机可执行文件。
+- 验证原始签名的 Apple 信任链、标识 `node` 和团队 `HX7739G8FX`。用 `lipo`、`vtool`、`otool` 检查架构、最低版本及系统动态库。只打包 Node 可执行文件和[完整许可及第三方声明](https://raw.githubusercontent.com/nodejs/node/v24.24.0/LICENSE)，不带 npm、工具账号或用户配置。升级运行时时重新核实来源、签名团队、架构、最低系统版本与许可，并复跑离线验收。
+- 内部程序位于 `Contents/MacOS/spm-runtime`。复用现有 ES 模块、SQLite、工作线程和子进程模型，代价是更大的应用包。启动器、私有运行时和 dsh 预编译组件分别签名。仅运行时启用 JIT 权限，不继承原 Node 的调试等额外权限。先签嵌套代码，记录重签后的摘要，再签应用。深度校验只用于验签。参见 [Apple 对应用内代码位置的说明](https://developer.apple.com/documentation/xcode/embedding-nonstandard-code-structures-in-a-bundle)。
+- `Contents/Resources/runtime.json` 记录来源、上游摘要、内置摘要和实测 SQLite 版本。应用内和 ZIP 顶层都附有 `Node-LICENSE.txt`。打包后运行 `super-pokemon.app/Contents/MacOS/SuperPokemon --check-runtime`，无须启动后台即可验证 SHA-256、Node 版本及 SQLite。打包探针还实际读写中文、提交事务并创建工作线程。
+
+### 签名和后续公证
+
+默认本机构建为 ad hoc 签名，启用 Hardened Runtime。具备发布资格的构建机可用 `SPM_SIGN_IDENTITY` 传入完整的 Developer ID Application 证书名，脚本会请求安全时间戳。未提供身份时不会自行查找和使用个人证书。构建命令不会提交公证或对外发布。
+
+公开分发前需要在证书环境核对团队、时间戳、嵌套程序及权限，按 [Apple 公证流程](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) 单独提交并检查结果，装订并验证票据。重新制作含已装订应用的 ZIP，更新校验和。使用带下载隔离标记的真实下载件，在全新账号和最低受支持系统验收 Gatekeeper、首次打开、离线重启和插件。还需单独审查插件压缩包中的预编译程序。当前验证情况见 [M1 记录](verification-m1.md)。
+
 ## 1.0.0 开发入口
 
 先看[编排决策与数据模型](superagent-design.md)、[源码分工](architecture.md#100-可恢复的工作流)和[计划约束](workflows.md)。只用临时项目、独立 HOME 和本机测试服务。涉及分发或模型的手工操作要核实目标和费用。新增自动化检查不需要生产服务器或付费模型。Node.js 24，Git 2.40+。原生界面与受限模型联调使用 macOS。SSH 测试使用开发依赖中的私有对端，Docker 测试需要本机已有的受信 Alpine 镜像。
@@ -31,12 +64,15 @@ npm run test:desktop
 npm run test:release
 ```
 
-构建写入 `dist/1.0.0/`。`scripts/release-files.mjs` 维护必需模块、手册与示例。`scripts/manual-links.mjs` 检查本地链接。ZIP 中的实现链接指向应用内源码。修改手册或截图后也要重新打包及解包核实。实际结果见[1.0.0 验证记录](verification-1.0.0.md)。
+`scripts/release-files.mjs` 维护输出位置、必需模块、手册与示例。`scripts/manual-links.mjs` 检查本地链接。ZIP 中的实现链接指向应用内源码。修改手册或截图后也要重新打包及解包核实。基线结果见[1.0.0 验证记录](verification-1.0.0.md)。
 
 ## 各层职责
 
 | 入口 | 责任 |
 | --- | --- |
+| `src/onboarding.mjs`、`web/onboarding.js`、`web/onboarding.css` | 首帧判断、工具状态、选定目录与确认、任务草稿 |
+| `src/demo.mjs`、`src/practice.mjs`、`web/practice.js` | 独立临时库、固定来源与版本、拒绝和一次性写入、清理 |
+| `scripts/bundle-runtime.mjs`、`scripts/check-bundle.mjs` | 上游校验、嵌套签名、解压复核和损坏样本 |
 | `cordis.patch.yml`、`src/plugin.mjs` | dsh bundle、全局会话观察、斜杠命令、工作区工具 |
 | `src/events.mjs` | 接收通知、飞书白名单和去重、dsh 状态、可扩展的提议入口 |
 | `src/store.mjs`、`src/jobs.mjs` | SQLite WAL、状态迁移、原子认领、授权、反馈 |

@@ -83,7 +83,7 @@ export function syncVault(store) {
     lines.push('', '## 近期任务', '')
     for (const j of store.many("SELECT id,prompt,status,agent,feedback,plan IS NOT NULL AS approved FROM jobs WHERE space=? AND origin NOT IN ('session.turn','mission.step') ORDER BY id DESC LIMIT 40", space)) {
       const title = j.approved ? safeMd(j.prompt) : '未确认，正文仅在本机显示'
-      lines.push('- #' + j.id + ' · ' + j.status + ' · ' + j.agent + ' · ' + title + (j.feedback ? ' · ' + j.feedback : ''))
+      lines.push('- #' + j.id + ' · ' + j.status + ' · ' + (j.agent || '待选择') + ' · ' + title + (j.feedback ? ' · ' + j.feedback : ''))
     }
     generated(store, join(dir, '概览.md'), lines.join('\n'))
     store.run('DELETE FROM dirty WHERE space=? AND revision=?', space, revision)

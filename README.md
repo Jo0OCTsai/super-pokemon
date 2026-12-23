@@ -1,12 +1,27 @@
 # Super Pokémon（超级精灵）
 
-**1.0.0 · 本地优先的个人 Superagent 工作台**。在 Mac 上写下目标和验收条件，安排不同 Agent 在本机、获准的 Runner 和独立环境协作。你决定哪些步骤可以自动推进、哪一份成果可以交给谁、何时返工和是否接受最终交付。
+**M1 本地体验版 · 基于 1.0.0**。在 Mac 上用自己的话描述任务，核对 AI 引用的文件，决定是否允许修改。第一次可以只用示例文件。已有工具和项目的用户可以直接进入原工作台。
 
-[上手案例](docs/missions.md) · [计划格式与模板](docs/workflows.md) · [成果交接](docs/handoffs.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [验证结果和限制](docs/verification-1.0.0.md) · [变更记录](CHANGELOG.md)
+[首次使用图解](docs/onboarding.md) · [使用手册](docs/guide.md) · [M1 验收记录](docs/verification-m1.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [变更记录](CHANGELOG.md)
 
-![macOS 工作台里的超级任务，两路分析汇入同一个开发步骤，隔离演示数据](docs/screens/mission-parallel.png)
+## 第一次打开
+
+在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m1/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+
+![无工具时的四个入口，优先推荐新手介绍](docs/screens/m1-welcome.png)
+
+- **我第一次使用 AI Agent**　先了解如何描述任务、核对来源和决定权限。
+- **打开我的项目**　选一个文件夹，确认名称，再预览任务。没有工具也能保存到「待确认」。不用配置个人记忆或知识库。
+- **接入我用过的工具**　查看本机找到的程序，选一个准备任务。账号和调用能力仍需核实，选择不会执行任务。
+- **先离线体验**　用「周末漫游」的需求和开发计划练习。点开一处依据，拒绝第一次改动，加上验收要求，允许写入临时文件，查看差异并确认。随时可退出或重练。
+
+已有资料的用户可在工作台右上角点「上手引导」，或在「设置」中重新打开。与原版共用资料库时，请在旧任务结束后先退出原后台。M1 不改变 1.0.0 的数据库版本。
 
 ## 从目标到可验收的版本
+
+[超级任务案例](docs/missions.md) · [计划格式与模板](docs/workflows.md) · [成果交接](docs/handoffs.md) · [1.0.0 验收记录](docs/verification-1.0.0.md)
+
+![macOS 工作台里的超级任务，两路分析汇入同一个开发步骤，隔离演示数据](docs/screens/mission-parallel.png)
 
 以「给待办应用加上批量归档，保留未完成事项」为例。
 
@@ -24,16 +39,14 @@
 | 管理不同机器与环境 | [Runner](docs/runner.md) · [工作树、源码副本和托管 Docker](docs/environments.md) · [授权策略示例](examples/runner-handoff.json) |
 | 了解实现与信任边界 | [产品验收](docs/product.md) · [架构](docs/architecture.md) · [调研与设计](docs/superagent-design.md) · [记忆范围](docs/memory.md) |
 
-## 先用 30 秒体验
+## 进阶演示与源码启动
 
-- **使用整套 ZIP** 时，解压后保留整个目录。里面有「开始使用.md」、应用、演示入口、dsh 插件和安装脚本。双击「启动演示.command」即可在临时库中试用。
-- **已有同版本构建产物** 时，打开 `dist/1.0.0/super-pokemon.app`。可先登记目录，预览首个任务。打开工作台本身不需要模型账号。
-- **只想试用** 时，在仓库根目录执行 `npm run demo`。打开「超级任务 → 新建超级任务」，保留默认案例，点「智能生成」。跟随[图文流程](docs/missions.md#先用隔离演示走一遍)体验并行、交接、断线、失败返工和验收。不会连接真实模型、SSH、Docker 或飞书。退出后自动清理临时资料。
+- **进阶演示**　双击 ZIP 内的「启动演示.command」，或在仓库根目录执行 `npm run demo`。打开「超级任务 → 新建超级任务」，保留默认案例，点「智能生成」。跟随[图文流程](docs/missions.md#先用隔离演示走一遍)体验并行、交接、断线、失败返工和验收。不会连接真实模型、SSH、Docker 或飞书。退出演示后台后清理临时资料。
 - **从源码启动** 时，使用 Node.js 24 或更高版本，执行 `npm start -- --show`。macOS 首次运行源码需要 Swift 编译器和 Command Line Tools。核心、命令行和插件没有生产 npm 依赖。
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
-从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0/`。仅做本机临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
+从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m1/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
 
 ## 先试两个 Agent 修改同一项目
 
@@ -113,23 +126,23 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 ## 安装到 dsh Desktop
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
-2. 保留 `dist/1.0.0` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
+2. 保留 `dist/1.0.0-m1` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
 3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开超级精灵。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0/super-pokemon-dsh-1.0.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m1/super-pokemon-dsh-1.0.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m1/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。单独启动桌宠不会读取未安装插件的 dsh 历史。
 
-本机构建面向 macOS 13+ 与 Apple Silicon，使用本机临时签名，未做开发者公证。分发包包含原生桌宠组件。其他 Mac 可在源码目录执行 `npm run pack:plugin` 重新编译。独立应用会查找 Homebrew、NVM 等常见位置的 Node 24+，也能尝试使用兼容的 Desktop 内置运行时。无图形界面时可用 `node bin/super-pokemon.mjs start --headless`。
+插件继续使用宿主或外部兼容运行时，随包提供对应架构的预编译桌宠。独立应用使用私有的 Node.js 24.24.0，启动时验证文件摘要。它不会把内部程序加入外部工具的搜索路径。无图形界面的源码环境可用 `node bin/super-pokemon.mjs start --headless`。
 
 ## 冷启动建议
 
-第一次只登记**一个你熟悉、容易核对的项目**。在「工作区 → 添加工作区」选择目录，检查用途、关键词、文档路径和默认 Agent。默认使用分析模式，个人资料默认关闭。识别只读一小组常见说明文件的开头，不遍历主目录、聊天记录或整个 Obsidian 库。
+先用「上手引导 → 打开我的项目」选择**一个你熟悉、容易核对的文件夹**。默认使用分析模式，个人资料默认关闭。识别只读一小组常见说明文件的开头，不遍历主目录、聊天记录或整个 Obsidian 库。需要调整关键词、文档路径或默认工具时，使用「工作区」的详细设置。
 
 从尚未登记的目录执行 `/spm open` 时，工作台会提供 10 分钟有效的目录建议。点「预览并添加」才开始识别。忽略这条建议不会创建工作区。
 

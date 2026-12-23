@@ -2,30 +2,58 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
-import { root, line, redact, which } from './common.mjs'
+import { root, line, redact, which, check } from './common.mjs'
 import { getSkin } from './settings.mjs'
 import { perform, snapshot } from './app.mjs'
 import { semanticRouter } from './semantic.mjs'
 import { bubbleGenerator } from './bubbles.mjs'
 import { buildNative } from '../scripts/build-native.mjs'
+import { startPractice } from './practice.mjs'
+import { prepareOnboarding } from './onboarding.mjs'
+import { bundledRuntime, searchPath } from './runtime.mjs'
 
 export function nativePath(store) {
   const bundled = join(root, '../MacOS/SuperPokemon')
-  if (root.endsWith('.app/Contents/Resources/') && existsSync(bundled)) return bundled
+  if (root.endsWith('.app/Contents/Resources/')) {
+    check(existsSync(bundled),'应用的桌面组件缺失，请重新解压完整的应用。')
+    return bundled
+  }
   const helper = which(join(root,'native','SuperPokemon-'+process.platform+'-'+process.arch))
   if (helper) return helper
-  if (existsSync(join(root, 'scripts/smoke-ui.mjs'))) return buildNative(join(root, '.build'))
+  if (existsSync(join(root, 'scripts/smoke-ui.mjs'))) return buildNative()
   return buildNative(join(store.home, 'bin'))
 }
 
 export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, onExit }) {
+  prepareOnboarding(store)
   const args = ['--bridge', join(root, 'web')]
   if (show) args.push('--show')
   if (testDir) args.push('--test', testDir)
   const child = spawn(binary || nativePath(store), args, { stdio: ['pipe', 'pipe', 'inherit'], cwd: store.home })
-  let stopped = false, activeSkin, ready = false
+  let stopped = false, activeSkin, ready = false, practice
   function send(message) {
     if (!stopped && !child.stdin.destroyed) child.stdin.write(JSON.stringify(message) + '\n')
+  }
+  function endPractice() {
+    if (!practice) return
+    practice.close()
+    practice = null
+    send({type:'practice',phase:null})
+  }
+  function exercise(data) {
+    if (data.action==='exit') return endPractice()
+    let view
+    if (data.action==='start') {
+      check(!practice,'请先退出当前练习。')
+      practice = startPractice()
+      view = practice.view
+    } else {
+      check(practice,'练习已结束，请重新开始。')
+      view = practice.next(data)
+    }
+    const tips=store.get('practiceTips',true) && !(view.phase==='findings' && view.source)
+    send({type:'practice',phase:view.phase,tips})
+    return view
   }
   function update() {
     if (!ready || stopped) return
@@ -53,9 +81,21 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
         return
       }
       if (req.action === 'quit') return onQuit()
+      if (req.action === 'practice') {
+        const value = exercise(req.data)
+        if (id) send({type:'reply',id,value:value ?? null})
+        return
+      }
+      check(!practice || ['practiceTips','quiet','hidden','position'].includes(req.action),
+        '请先退出离线练习，再操作真实项目。')
+      // Recheck known installation directories created since Finder launch.
+      // This only updates the private daemon, never shell startup files.
+      if (req.action === 'localTools' && bundledRuntime) process.env.PATH=searchPath()
       const value = await perform(store, req.action, req.data)
       if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
+      if (req.action === 'localTools') return update()
+      if (['inspectProject','projectPreview'].includes(req.action)) return
       if (!['missions','mission','missionReport','missionDecisions','missionAttempt','missionTemplate','missionTemplates','handoffs','handoff','environmentDetail','environmentPreview','environmentTemplates','environmentCapabilities','environmentOrphans',
         'environments','artifacts','artifactSummary','artifactShow','artifactDiff','sessions','sessionOptions','session','approvals','approval','monitor', 'job', 'executionEvents', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
         'previewBubbles', 'generateBubbles', 'cancelBubbles', 'inspect'].includes(req.action)) onAction(req.action)
@@ -67,6 +107,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   child.once('error', e => console.error('桌宠进程启动失败', e.code))
   child.once('close', (code, signal) => {
     requests.close()
+    endPractice()
     if (!stopped) {
       stopped = true
       semanticRouter(store).invalidate()
@@ -76,6 +117,6 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   })
   return {
     update,
-    close() { stopped = true; child.stdin.end(); child.kill('SIGTERM') },
+    close() { stopped = true; endPractice(); child.stdin.end(); child.kill('SIGTERM') },
   }
 }

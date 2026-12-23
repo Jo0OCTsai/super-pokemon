@@ -52,7 +52,7 @@ export function inspectLocal(path) {
 
 // A direct registration must never turn a managed mount, a profile or the
 // database directory into a second path around its lifecycle and policies.
-function separateSpace(store,place) {
+export function separateSpace(store,place) {
   if (store.demo) return
   const roots=new Set()
   if (place.kind==='local') {

@@ -1,7 +1,7 @@
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, realpathSync, writeFileSync, readdirSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, realpathSync, writeFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -10,15 +10,17 @@ import { root, cli } from '../src/common.mjs'
 import { Store } from '../src/store.mjs'
 import { until } from '../test/fixture.mjs'
 import { kitText,checkManualLinks } from './manual-links.mjs'
-import { missionGuides, missionResources } from './release-files.mjs'
+import { missionGuides, missionResources, onboardingGuides, onboardingResources, releaseDirectory } from './release-files.mjs'
+import { verifyBundle } from './check-bundle.mjs'
+import { isolation, verifyOnboarding } from './smoke-onboarding.mjs'
 import { configWithFixtures, exerciseMission } from './release-mission.mjs'
 import { git } from '../test/environment-fixture.mjs'
 
 const dir=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-release 中文 ')))
 const home=join(dir,'private')
 const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
-const dist=join(root,'dist',meta.version)
-const env={HOME:dir,LANG:'en_US.UTF-8',PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh'),
+const dist=releaseDirectory(meta.version)
+const env={HOME:dir,CFFIXED_USER_HOME:dir,LANG:'en_US.UTF-8',PATH:process.env.PATH,SHELL:'/bin/sh',DSH_HOME:join(dir,'dsh'),
   DSH_TELEMETRY_MODE:'DISABLED',SUPER_POKEMON_HOME:home,TMPDIR:dir}
 const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
@@ -26,7 +28,7 @@ const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encodin
 
 // Exercise the extracted CLI and its own daemon in a fresh, non-demo store.
 // An offline stdin editor fails immediately if the copy contains local edits.
-async function verifyDeliveredTask(folder) {
+async function verifyDeliveredTask(folder,runtime) {
   const base=mkdtempSync(join(dir,'delivery-'))
   const state=join(base,'state'),source=join(base,'后端 API')
   for (const path of [state,source]) mkdirSync(path,{mode:0o700})
@@ -55,7 +57,7 @@ async function verifyDeliveredTask(folder) {
   const before=index()
   const entry=join(folder,'bin/super-pokemon.mjs')
   const options={cwd:base,env:{...env,SUPER_POKEMON_HOME:state}}
-  const call=(...args)=>JSON.parse(execFileSync(process.execPath,[entry,...args],{...options,encoding:'utf8',timeout:20000}))
+  const call=(...args)=>JSON.parse(execFileSync(runtime,[entry,...args],{...options,encoding:'utf8',timeout:20000}))
   call('space','add','api',source,'--agent','editor','--mode','work')
   const flags=['--space','api','--copy','worktree','--base','main','--report-path','tests.json']
   const p=call('env','preview',...flags)
@@ -64,7 +66,7 @@ async function verifyDeliveredTask(folder) {
   const e=call('env','create',...flags,'--confirm',p.stamp,'--env-key','release-task')
   const job=call('ask','--space','api','--environment',e.id,'--run','add-login')
   assert.equal(job.status,'queued')
-  const daemon=spawn(process.execPath,[entry,'start','--headless'],{...options,stdio:['ignore','ignore','inherit']})
+  const daemon=spawn(runtime,[entry,'start','--headless'],{...options,stdio:['ignore','ignore','inherit']})
   const exit=once(daemon,'exit')
   try {
     const a=await until(()=>call('artifacts','--environment',e.id)[0],20000)
@@ -97,10 +99,10 @@ async function verifyDeliveredTask(folder) {
     try { assert.deepEqual(await exit,[0,null]) } finally { clearTimeout(timer) }
   }
 }
-async function verifyWorkbench(folder) {
+async function verifyWorkbench(folder,runtime=process.execPath) {
   for (const bin of ['super-pokemon','spm-runner'])
-    assert.equal(quiet(process.execPath,[join(folder,'bin',bin+'.mjs'),'--version']).trim(),meta.version)
-  for(const file of [...missionResources,'src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
+    assert.equal(quiet(runtime,[join(folder,'bin',bin+'.mjs'),'--version']).trim(),meta.version)
+  for(const file of [...missionResources,...onboardingResources,'src/targets.mjs','src/transport.mjs','src/process.mjs','web/targets.js',
     'bin/spm-runner.mjs','src/runner-client.mjs','src/runner-contract.mjs','src/runner-wire.mjs',
     'src/runner-service.mjs','src/runner-store.mjs','src/runner-runtime.mjs','src/runner-worker.mjs','src/runner-sync.mjs',
     'src/sessions.mjs','src/runner-sessions.mjs','src/runner-checks.mjs','web/sessions.js','web/sessions.css',
@@ -205,12 +207,15 @@ async function verifyWorkbench(folder) {
     assert.equal(chat('session','clear',session.id,'--local-only').cleared,true)
     assert.deepEqual(chat('sessions'),[])
   } finally { store.close() }
-  await verifyDeliveredTask(folder)
+  await verifyDeliveredTask(folder,runtime)
 }
 try {
   quiet('shasum',['-a','256','-c','SHA256SUMS'],dist)
   quiet('tar',['-xzf',archive])
   const pkg=join(dir,'package')
+  assert.ok(!quiet('tar',['-tzf',archive]).split('\n').some(p=>/\/(spm-runtime|node|runtime.json)$/.test(p)))
+  if(process.platform==='darwin')
+    quiet('/usr/bin/codesign',['--verify','--strict',join(pkg,'native/SuperPokemon-darwin-'+process.arch)])
   console.log('✓ 解包插件内手册、源码、示例和截图链接',checkManualLinks(pkg))
   await verifyWorkbench(pkg)
   assert.match(quiet(process.execPath,[join(pkg,'bin/super-pokemon.mjs'),'--help']),/spm start/)
@@ -246,10 +251,13 @@ try {
     }
     console.log('✓ 解压 ZIP 内手册、源码、示例和截图链接',checkManualLinks(dir,true))
     const bundle=join(dir,'super-pokemon.app')
-    await verifyWorkbench(join(bundle,'Contents/Resources'))
+    const runtime=verifyBundle(bundle,env)
+    assert.ok(readFileSync(join(dir,'Node-LICENSE.txt')).equals(readFileSync(join(bundle,'Contents/Resources/Node-LICENSE.txt'))))
+    await verifyWorkbench(join(bundle,'Contents/Resources'),runtime)
+    verifyOnboarding(bundle)
     for (const key of ['CFBundleShortVersionString','CFBundleVersion'])
       assert.equal(quiet('/usr/bin/plutil',['-extract',key,'raw',join(bundle,'Contents/Info.plist')]).trim(),meta.version)
-    for(const file of [...missionGuides,'README.md','docs/environments.md','docs/artifacts.md','docs/environment-design.md','docs/verification-0.9.0.md',
+    for(const file of [...missionGuides,...onboardingGuides,'README.md','docs/environments.md','docs/artifacts.md','docs/environment-design.md','docs/verification-0.9.0.md',
       'examples/environment-config.json','examples/runner-environments.json',
       ...readdirSync(join(root,'docs','screens')).filter(p=>p.startsWith('env-')).map(p=>'docs/screens/'+p),
       'docs/sessions.md','docs/approvals.md','docs/screens/session-approval.png','docs/screens/approvals.png',
@@ -264,7 +272,6 @@ try {
       assert.ok(readFileSync(join(dir,file)).equals(expected),file)
     }
     quiet('/usr/bin/codesign',['--verify','--strict',bundle])
-    const exe=join(bundle,'Contents/MacOS/SuperPokemon')
     const uiOptions={env:{...env,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',CFFIXED_USER_HOME:dir},
       cwd:dir,stdio:'ignore',timeout:18000}
     if(existsSync(desktop)) {
@@ -281,7 +288,9 @@ try {
         console.log('✓ 安装脚本检测到使用中的 Desktop，未触碰任何配置')
       }
     }
-    assert.equal(spawnSync(join(dir,'启动演示.command'),[],uiOptions).status,0)
+    const offline=(file,policy=isolation)=>spawnSync('/usr/bin/sandbox-exec',['-p',policy,file],{...uiOptions,
+      env:{...uiOptions.env,PATH:'/usr/bin:/bin',NODE_OPTIONS:'--invalid-option-from-host',ELECTRON_RUN_AS_NODE:'1'}})
+    assert.equal(offline(join(dir,'启动演示.command')).status,0)
     const demoHome=await until(()=>{
       const folder=readdirSync(dir).find(name=>name.startsWith('super-pokemon-demo-'))
       if (folder && existsSync(join(dir,folder,'state.sqlite'))) return join(dir,folder)
@@ -291,7 +300,7 @@ try {
       await until(()=>demo.services().desktop?.state==='已就绪',15000)
       assert.equal(demo.services().feishu?.state,'演示数据')
       assert.equal(demo.spaces().length,3)
-      const demoCli=(...args)=>JSON.parse(quiet(process.execPath,[join(bundle,'Contents/Resources/bin/super-pokemon.mjs'),...args,'--home',demoHome]))
+      const demoCli=(...args)=>JSON.parse(quiet(runtime,[join(bundle,'Contents/Resources/bin/super-pokemon.mjs'),...args,'--home',demoHome]))
       const load=demoCli('monitor')
       assert.equal(load.online,true)
       assert.deepEqual(load.recent.map(r=>r.id),[2,1])
@@ -323,9 +332,14 @@ try {
     }
     assert.equal(existsSync(join(home,'state.sqlite')),false)
     console.log('✓ 演示脚本在独立临时资料库运行，退出后清理完毕')
+    const parent=mkdtempSync(join(dir,'只有应用 '))
+    const relocated=join(parent,'超级精灵 M1.app')
+    cpSync(bundle,relocated,{recursive:true})
+    const sealed=isolation+'\n(deny file-write* (subpath '+JSON.stringify(relocated)+'))\n(deny file-read* '+
+      [root,bundle,pkg].map(p=>'(subpath '+JSON.stringify(realpathSync(p))+')').join(' ')+')'
     const store=new Store(home)
     try {
-      const launch=()=>spawnSync(exe,[],uiOptions)
+      const launch=()=>offline(join(relocated,'Contents/MacOS/SuperPokemon'),sealed)
       assert.equal(launch().status,0)
       await until(()=>store.services().desktop?.state==='已就绪',15000)
       const first=store.services().daemon.owner
@@ -333,7 +347,11 @@ try {
       assert.equal(launch().status,0)
       await until(()=>store.get('openRequested',0)>0,10000)
       assert.equal(store.services().daemon.owner,first)
-      console.log('✓ ZIP 内应用签名、精简 PATH 下的启动、双窗口就绪、重复启动只有一个值守进程')
+      assert.equal(store.get('onboarding'),'new')
+      assert.ok(!existsSync(join(dir,'Library','LaunchAgents','super-pokemon.plist')))
+      assert.deepEqual(readdirSync(parent),['超级精灵 M1.app'])
+      quiet('/usr/bin/codesign',['--verify','--deep','--strict',relocated])
+      console.log('✓ 单独搬移应用，禁网、禁止改写包、读取源码和原包，双窗口就绪，重复启动只有一个值守进程')
     } finally {
       if(store.services().daemon?.owner) {
         quiet(process.execPath,[cli,'stop'])

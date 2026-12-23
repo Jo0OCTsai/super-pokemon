@@ -1,10 +1,12 @@
 import AppKit
+import CryptoKit
 import WebKit
 import UniformTypeIdentifiers
 
 // The only IPC is a pair of pipes to the parent. No server, screen recording or global key hooks.
 func post(_ message: [String: Any]) {
-    guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+    guard JSONSerialization.isValidJSONObject(message),
+          var data = try? JSONSerialization.data(withJSONObject: message) else { return }
     data.append(10)
     FileHandle.standardOutput.write(data)
 }
@@ -80,6 +82,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     var openTime: Double = 0
     var small = false
     var testing = false
+    var practicing = false
 
     init(_ root: String, _ show: Bool, _ test: String?) {
         webRoot = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
@@ -173,6 +176,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         if loaded.count == 2 { post(["action":"ready"]) }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === main { endPractice() }
         loaded.remove(ObjectIdentifier(webView))
         webView.reload()
     }
@@ -183,6 +187,14 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         }
     }
     func receive(_ message: [String:Any]) {
+        if message["type"] as? String == "practice" {
+            let phase = message["phase"] as? String
+            practicing = phase != nil
+            item?.menu = menu()
+            let tip = (message["tips"] as? Bool == true) ? (phase ?? "") : ""
+            send(["type":"practice","phase":tip],to:pet)
+            return
+        }
         if let data = message["state"] as? [String:Any] {
             state = data
             let compact = data["compact"] as? Bool ?? false
@@ -206,7 +218,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             item?.button?.title = n > 0 && !quiet ? " \(min(n,99))" : ""
             item?.menu = menu()
             first = false
-            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden"]
+            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden","practiceTips"]
             var reduced = data.filter { fields.contains($0.key) }
             let bubble = data["bubble"] as? [String:Any]
             reduced["touchText"] = bubble?["touch"] as? String
@@ -242,6 +254,11 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         guard msg.webView === main else { return }
         let id = req["id"] as? String ?? ""
         func answer(_ value: Any = NSNull()) { self.send(["type":"reply","id":id,"value":value], to:self.main) }
+        guard JSONSerialization.isValidJSONObject(req) else {
+            send(["type":"reply","id":id,"error":"请检查输入格式。"],to:main)
+            return
+        }
+        if practicing && ["choose","vault","showConfig"].contains(action) { answer(); return }
         switch action {
         case "choose":
             let picker = NSOpenPanel()
@@ -287,6 +304,12 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
                 board.center()
                 answer()
             }
+        case "testReopen":
+            if testFolder != nil {
+                closeBoard()
+                showBoard()
+                answer(board.isVisible)
+            }
         case "testDone":
             if testFolder != nil {
                 if let error = data["error"] as? String { logFailure(error); exit(3) }
@@ -326,6 +349,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         board.makeFirstResponder(main)
     }
     @objc func openVault() {
+        guard !practicing else { return }
         if let path = state["vault"] as? String { NSWorkspace.shared.open(URL(fileURLWithPath:path, isDirectory:true)) }
     }
     @objc func hidePet() { post(["action":"hidden","data":["on":!(state["hidden"] as? Bool ?? false)]]) }
@@ -334,8 +358,13 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     @objc func quietMode() { post(["action":"quiet","data":["on":!isQuiet()]]) }
     @objc func quit() { post(["action":"quit"]) }
     @objc func closeBoard() { board.performClose(nil) }
+    func endPractice() {
+        // A close immediately after starting can race the first reply.
+        post(["action":"practice","data":["action":"exit"]])
+    }
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow, window === board {
+            endPractice()
             send(["type":"boardClosed"], to:main)
         }
     }
@@ -347,11 +376,11 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             m.addItem(row)
         }
         add("打开超级精灵工作台", #selector(showBoard))
-        add("打开记忆库", #selector(openVault))
+        if !practicing { add("打开记忆库", #selector(openVault)) }
         m.addItem(.separator())
         add((state["hidden"] as? Bool ?? false) ? "显示桌宠" : "隐藏桌宠", #selector(hidePet))
         add(isQuiet() ? "恢复提醒" : "免打扰 1 小时", #selector(quietMode))
-        add((state["paused"] as? Bool ?? false) ? "恢复分发" : "暂停分发", #selector(pauseQueue))
+        if !practicing { add((state["paused"] as? Bool ?? false) ? "恢复分发" : "暂停分发", #selector(pauseQueue)) }
         m.addItem(.separator())
         add("退出超级精灵与后台", #selector(quit))
         return m
@@ -416,63 +445,60 @@ if args.count >= 3 && args[1] == "--bridge" {
     app.delegate = delegate
     app.run()
 } else {
-    // LaunchServices provides no login-shell PATH. Resolve an actual Node 24+
-    // without reading a shell profile or embedding machine-specific home paths.
-    let dir = Bundle.main.resourceURL!
-    let fm = FileManager.default
-    let home = fm.homeDirectoryForCurrentUser.path
-    let nvm = home + "/.nvm/versions/node"
-    var paths = [home + "/.volta/bin/node", home + "/.local/bin/node",
-                 "/opt/homebrew/opt/node@24/bin/node", "/usr/local/opt/node@24/bin/node",
-                 "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
-    let versions = ((try? fm.contentsOfDirectory(atPath: nvm)) ?? [])
-        .filter { $0.range(of: "^v[0-9]+\\.[0-9]+\\.[0-9]+$", options:.regularExpression) != nil }
-        .sorted { $0.compare($1,options:.numeric) == .orderedDescending }
-    paths += versions.map { nvm + "/" + $0 + "/bin/node" }
-    let harness = "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"
-    paths.append(harness)
-    func environment(_ path: String) -> [String:String] {
-        var env = ProcessInfo.processInfo.environment
-        env.removeValue(forKey:"NODE_OPTIONS")
-        env.removeValue(forKey:"ELECTRON_RUN_AS_NODE")
-        if path == harness { env["ELECTRON_RUN_AS_NODE"] = "1" }
-        return env
-    }
-    func usable(_ path: String) -> Bool {
-        guard fm.isExecutableFile(atPath:path) else { return false }
-        let check = Process()
-        check.executableURL = URL(fileURLWithPath:path)
-        check.environment = environment(path)
-        check.arguments = ["-e", "process.exit(parseInt(process.versions.node)>=24 && typeof require('node:sqlite').DatabaseSync==='function'?0:1)"]
-        check.standardOutput = FileHandle.nullDevice
-        check.standardError = FileHandle.nullDevice
-        do {
-            try check.run()
-            check.waitUntilExit()
-            return check.terminationStatus == 0
-        } catch { return false }
-    }
-    func failure(_ message: String) {
+    // Launch only the binary sealed with this app. A damaged installation must
+    // never fall back to a user's Node, login shell or third-party application.
+    let checkOnly = args.contains("--check-runtime")
+    func failure(_ message: String) -> Never {
         logFailure(message)
-        let app = NSApplication.shared
-        app.activate(ignoringOtherApps:true)
-        let alert = NSAlert()
-        alert.messageText = "超级精灵未能启动"
-        alert.informativeText = message
-        alert.runModal()
+        if !checkOnly {
+            let app = NSApplication.shared
+            app.activate(ignoringOtherApps:true)
+            let alert = NSAlert()
+            alert.messageText = "超级精灵未能启动"
+            alert.informativeText = message
+            alert.runModal()
+        }
+        exit(1)
     }
-    if let node = paths.first(where: usable) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath:node)
-        task.arguments = [dir.appendingPathComponent("bin/super-pokemon.mjs").path,
-                          args.contains("--demo") ? "demo" : "start", "--show"]
-        task.environment = environment(node)
-        task.currentDirectoryURL = fm.homeDirectoryForCurrentUser
-        task.standardInput = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
-        do { try task.run() }
-        catch { failure(error.localizedDescription) }
+    let damaged = "应用文件缺失或损坏。请重新解压完整的超级精灵应用，无需另装开发工具。"
+    guard let resources = Bundle.main.resourceURL,
+          let executable = Bundle.main.executableURL,
+          let expected = Bundle.main.object(forInfoDictionaryKey:"SPMRuntimeSHA256") as? String,
+          let version = Bundle.main.object(forInfoDictionaryKey:"SPMRuntimeVersion") as? String else { failure(damaged) }
+    let runtime = executable.deletingLastPathComponent().appendingPathComponent("spm-runtime")
+    let cli = resources.appendingPathComponent("bin/super-pokemon.mjs")
+    let fm = FileManager.default
+    guard fm.isExecutableFile(atPath:runtime.path), fm.isReadableFile(atPath:cli.path),
+          (try? runtime.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == false,
+          let bytes = try? Data(contentsOf:runtime,options:.mappedIfSafe),
+          SHA256.hash(data:bytes).map({String(format:"%02x",$0)}).joined() == expected
+          else { failure(damaged) }
+    var env = ProcessInfo.processInfo.environment
+    for key in env.keys where key.hasPrefix("NODE_") || key.hasPrefix("DYLD_") || key == "ELECTRON_RUN_AS_NODE" {
+        env.removeValue(forKey:key)
+    }
+    let task = Process()
+    task.executableURL = runtime
+    task.environment = env
+    task.standardInput = FileHandle.nullDevice
+    task.currentDirectoryURL = fm.homeDirectoryForCurrentUser
+    if checkOnly {
+        task.arguments = ["-e", """
+        const db = new (require('node:sqlite').DatabaseSync)(':memory:')
+        const sql = db.prepare('SELECT sqlite_version() AS version').get().version
+        db.close()
+        if (!sql || process.versions.node !== process.argv[1]) process.exit(1)
+        console.log(JSON.stringify({node:process.versions.node,sqlite:sql,arch:process.arch}))
+        """, version]
     } else {
-        failure("请安装 Node.js 24 或更高版本。支持 Homebrew、NVM 和 DeepSeek Harness 自带的兼容运行时。")
+        task.arguments = [cli.path, args.contains("--demo") ? "demo" : "start", "--show"]
+        task.standardOutput = FileHandle.nullDevice
     }
+    do {
+        try task.run()
+        if checkOnly {
+            task.waitUntilExit()
+            if task.terminationStatus != 0 { failure(damaged) }
+        }
+    } catch { failure(damaged) }
 }

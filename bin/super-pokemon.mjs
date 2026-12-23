@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { pipeline } from 'node:stream/promises'
@@ -23,7 +22,7 @@ import { sessionClientVersion } from '../src/session-spec.mjs'
 import { perform } from '../src/app.mjs'
 import { daemonOnline } from '../src/monitor.mjs'
 import { startDaemon } from '../src/daemon.mjs'
-import { seedDemo } from '../src/demo.mjs'
+import { temporaryDemo } from '../src/demo.mjs'
 import { service } from '../src/service.mjs'
 import { requestPlan, cancelPlan } from '../src/plans.mjs'
 import { addSkin, setSemanticRouting, switchVault, skins } from '../src/settings.mjs'
@@ -459,20 +458,20 @@ async function main() {
   if(args.stopped||args.reason!=null) check(action==='verify','核实选项只能用于 verify')
   if(action==='inspect') return print(inspectLocal(resolve(rest[0]||'.')))
   const demo=action==='demo'
-  const home=demo?mkdtempSync(join(tmpdir(),'super-pokemon-demo-')):args.home?resolve(args.home):defaultHome()
+  const sample=demo ? temporaryDemo() : null
+  const home=sample?.store.home ?? (args.home?resolve(args.home):defaultHome())
   // The daemon validates config before each dispatch. Let it start blocked
   // so an invalid config cannot strand an existing Runner or its cancellation.
   const recovery=(mission && ['show','pause','revoke','cancel','report'].includes(rest[0])) || (['environments','artifacts'].includes(action) || (action==='env' && ['show','inspect','stop','recover'].includes(rest[0])) ||
     (action==='artifact' && ['summary','show','diff'].includes(rest[0]))) || ['start','open','monitor','job','events','cancel','verify','stop','sessions','approvals'].includes(action) ||
     (action==='session' && ['show','interrupt','archive','close'].includes(rest[0])) ||
     (action==='approval' && rest[0]==='show')
-  const store=new Store(home,recovery?defaults():undefined)
+  const store=sample?.store ?? new Store(home,recovery?defaults():undefined)
   try {
     if(recovery) {
       try { store.config=configAt(store.home) }
       catch { store.config.parallel=null }
     }
-    if(demo) seedDemo(store)
     if(demo||action==='start'||action==='open') {
       if(!args.headless && process.platform!=='darwin') check(!demo,'桌宠演示需要 macOS')
       const daemon=startDaemon(store,{show:demo||action==='open'||args.show,headless:!!args.headless||process.platform!=='darwin'})
@@ -481,8 +480,8 @@ async function main() {
       process.exitCode=await daemon.done
     } else print(await command(store,action,rest,args))
   } finally {
-    store.close()
-    if(demo) rmSync(home,{recursive:true,force:true})
+    if(sample) sample.close()
+    else store.close()
   }
 }
 main().catch(error=>{console.error('超级精灵 · '+line(redact(error.message),500));process.exitCode=1})

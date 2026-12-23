@@ -7,6 +7,7 @@ import { root, which } from '../src/common.mjs'
 import { Store } from '../src/store.mjs'
 import { until } from '../test/fixture.mjs'
 import { saveSpace } from '../src/spaces.mjs'
+import { releaseDirectory } from './release-files.mjs'
 
 const dsh = process.env.DSH_CLI || which('dsh')
 assert.ok(dsh, '需要本机 dsh CLI')
@@ -14,7 +15,7 @@ const openWindow = process.platform === 'darwin' && process.argv.includes('--ope
 const base = mkdtempSync(join(tmpdir(), 'super-pokemon-dsh-'))
 const home = join(base, 'super-pokemon')
 const sample = join(base, 'sample')
-const env = { PATH: process.env.PATH, HOME: base, SHELL: '/bin/sh', SUPER_POKEMON_HOME: home, DSH_HOME: join(base, 'dsh'),
+const env = { PATH: process.env.PATH, HOME: base, CFFIXED_USER_HOME:base, SHELL: '/bin/sh', SUPER_POKEMON_HOME: home, DSH_HOME: join(base, 'dsh'),
   DSH_TELEMETRY_MODE: 'DISABLED', DSH_PRIMARY_RUNTIME: '', TMPDIR: base }
 const profile = join(env.DSH_HOME, 'profiles', 'super-pokemon-smoke')
 const modules = join(profile, 'node_modules')
@@ -30,7 +31,7 @@ try {
   let archive
   if(binary) {
     const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
-    archive=join(root,'dist',meta.version,meta.name+'-'+meta.version+'.tgz')
+    archive=join(releaseDirectory(meta.version),meta.name+'-'+meta.version+'.tgz')
   } else {
     const pack = spawnSync('npm',['pack','--ignore-scripts','--silent','--pack-destination',base],
       {cwd:root,env,encoding:'utf8',timeout:20000})
