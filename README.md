@@ -205,6 +205,7 @@ node bin/super-pokemon.mjs events
 - [Remote Runner 部署与恢复](docs/runner.md)包含[节点策略示例](examples/runner-policy.json)、连接核对、保留期限和双端核实流程。
 - [记忆设计与社区参考](docs/memory.md)说明冷启动、知识归属、如何让反馈参与推荐，以及如何验证反馈确实有用。
 - [开发、扩展与验证](docs/development.md)包含事件输入协议、Agent 适配、测试命令和已验证范围。
+- [首次上手与多项目协作路线图](docs/onboarding-roadmap.md)说明如何帮助新用户接入第一个 Agent、从常用工具找回分散项目，以及按任务选择执行者的计划与验收目标。
 - [Superagent 调研与路线图](docs/superagent-roadmap.md)记录跨 Agent、SSH 与 Docker 的设计取舍、1.0.0 的实测范围和后续里程碑，附[新会话开发提示词](docs/superagent-prompts.md)。
 - [示例配置](examples/config.json)不含密钥。数据默认保存在 `~/.super-pokemon`，可以用 `SUPER_POKEMON_HOME` 明确隔离不同环境。SQLite 和 Markdown 是本机明文，使用同步库前应检查同步范围。
 - 插件和应用图标采用指定的 [pikatail.png](https://raw.githubusercontent.com/Jo0OCTsai/pokemon-choose-you/refs/heads/main/public/pikatail.png)，dsh 清单使用同图的 256 像素版本。新配置默认使用用户提供的皮卡丘像素素材，随包包含七种状态动画和静态图。导入本地素材时请确认你具有使用权限。
