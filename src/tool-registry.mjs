@@ -8,6 +8,9 @@ export const managedId='codex:managed'
 export const externalId='codex:external'
 export const factKey=instance=>'tools.'+instance
 export const instanceId=(id,source='external')=>id+':'+source
+export const replies=['verified','localResponse','response']
+const replyState=facts=>facts.provider==='loopback'?'localResponse':
+  facts.provider==='openai' && facts.official===true?'verified':'response'
 
 function externalIdentity(path) {
   const file=realpathSync(path)
@@ -19,12 +22,13 @@ function row(store,id,info,source,build) {
   const managed=source==='managed'
   const path=managed && build?managedPath(store,build):info.path
   const connected=id==='codex' && !info.custom
+  const session=!info.custom && builtinSessions.includes(id)
   const tool={id,instance,source,path,custom:info.custom,environment:'local',detected:!!path,connected,
-    capabilities:{...info.capabilities,session:!info.custom && builtinSessions.includes(id),
+    capabilities:{...info.capabilities,session,version:session,
       account:connected,login:connected,verification:connected,install:managed && supported},
     version:build?.version ?? null,compatibility:'unknown',account:'unverified',execution:'unverified',
     state:path?'detected':'missing',available:false}
-  if (!connected || !path) return tool
+  if (!session || !path) return tool
   try {
     const identity=managed?installIdentity(store,build):externalIdentity(path)
     if (managed && build.identity!==identity) throw new Error()
@@ -33,8 +37,14 @@ function row(store,id,info,source,build) {
     if (facts?.identity===identity) {
       const {accountRef,...safe}=facts
       Object.assign(tool,safe)
-      tool.available=!!accountRef && tool.compatibility==='compatible' && tool.account==='signedIn' &&
-        ['verified','signedIn'].includes(tool.state)
+      // Older M2A builds could record a loopback response as verified.
+      if (replies.includes(tool.execution)) {
+        tool.execution=replyState(tool)
+        if (replies.includes(tool.state)) tool.state=tool.execution
+        if (tool.lastCheck) tool.lastCheck={...tool.lastCheck,state:tool.execution}
+      }
+      tool.available=connected && !!accountRef && tool.compatibility==='compatible' && tool.account==='signedIn' &&
+        [...replies,'signedIn'].includes(tool.state)
     }
   } catch (e) { tool.state=e.code==='EACCES'?'permission':'damaged' }
   return tool
@@ -90,6 +100,7 @@ export function recordExecution(store,binding,state,source) {
   const key=factKey(binding.instance)
   const last=store.get(key)
   if (last?.identity!==binding.identity || !sameAccount(binding,last)) return
-  store.set(key,{...last,state,execution:state==='verified'?'verified':'failed',
+  if (state==='verified') state=replyState(last)
+  store.set(key,{...last,state,execution:replies.includes(state)?state:'failed',
     lastCheck:{at:Date.now(),state,source}})
 }

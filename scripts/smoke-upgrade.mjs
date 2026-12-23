@@ -28,15 +28,30 @@ try {
   const {Store:Baseline}=await load(prior,'store')
   const {saveSpace}=await load(prior,'spaces')
   const {submit}=await load(prior,'jobs')
+  const {sessionEvent}=await load(prior,'events')
+  const {newSession}=await load(prior,'sessions')
+  const {createMission,saveWorkflow,missionAction}=await load(prior,'missions')
+  const {missionRow,versionRow}=await load(prior,'mission-ledger')
   const {proposeNote,reviewNote}=await load(prior,'memory')
+  Object.assign(process.env,env,{PATH:base+':'+env.PATH})
+  writeFileSync(join(base,'pi'),'#!/bin/sh\nexit 42\n',{mode:0o700})
   mkdirSync(project)
   writeFileSync(join(project,'README.md'),'# 订单查询')
   const old=new Baseline(home)
-  const rows=store=>Object.fromEntries(['spaces','jobs','job_routes','notes','sessions','execution_records'].map(table=>
+  const rows=store=>Object.fromEntries(['spaces','jobs','job_routes','notes','sessions','execution_records',
+    'managed_sessions','session_turns','session_requests','session_messages','runner_keys',
+    'missions','workflow_revisions','authorization_records'].map(table=>
     [table,store.many('SELECT * FROM '+table).map(row=>({...row}))]))
   let expected
   try {
     saveSpace(old,{id:'api',label:'旧项目',agent:'pi',mode:'work',personal:true,root:project})
+    sessionEvent(old,{id:'history',header:{cwd:project}},{seq:1,type:'turn/end',data:{reason:{kind:'completed'}}})
+    newSession(old,{space:'api',agent:'pi',title:'升级前绑定的会话'})
+    const {id}=createMission(old,{goal:'核对订单',acceptance:['人工确认'],scope:{spaces:['api'],agents:['pi']}})
+    await saveWorkflow(old,id,{generation:0,workflow:{title:'待确认',summary:'本机核对',steps:[
+      {kind:'approval',id:'review',title:'核对订单',dependsOn:[],prompt:'请核对',acceptance:['已确认']}]}})
+    const mission=missionRow(old,id)
+    missionAction(old,id,'approve',{generation:mission.generation,revision:mission.revision,seal:versionRow(old,mission).seal})
     reviewNote(old,proposeNote(old,{scope:'personal',kind:'memory',body:'使用中文列出验收步骤。'}).id,'save')
     submit(old,{space:'api',agent:'claude',prompt:'检查订单查询的分页处理。'})
     if (m1) {
@@ -49,6 +64,7 @@ try {
     old.set('paused',true)
     old.service('desktop','已停止')
     expected=rows(old)
+    for (const name of ['sessions','managed_sessions','authorization_records']) assert.equal(expected[name].length,1)
   } finally { old.close() }
 
   const {Store}=await load(updated,'store')
@@ -72,7 +88,7 @@ try {
     assert.deepEqual(rows(store),expected)
     assert.equal(readFileSync(join(project,'README.md'),'utf8'),'# 订单查询')
     assert.equal(store.one('PRAGMA quick_check').quick_check,'ok')
-    console.log('✓ '+(m1?'M1':'原版 1.0.0')+' 资料库可直接启动 M2A 工作台，项目、权限、个人笔记、草稿、路由、暂停和桌宠偏好保持不变')
+    console.log('✓ '+(m1?'M1':'原版 1.0.0')+' 资料库可直接启动 M2A 工作台，项目、会话、授权、个人笔记、草稿、路由、暂停和桌宠偏好保持不变')
   } finally {
     if(store.services().daemon?.owner) {
       store.set('stopRequested',store.services().daemon.owner)

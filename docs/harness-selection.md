@@ -42,6 +42,17 @@
 - **Pi**　[安装和依赖](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md)、[服务商与登录](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md)、[RPC](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)。不要把旧版认证命令当成 1.x 稳定契约，也不要请求导出凭据。
 - **Claude Code**　[安装](https://code.claude.com/docs/en/setup)、[命令参考](https://code.claude.com/docs/en/cli-reference)、[认证](https://code.claude.com/docs/en/authentication)、[费用](https://code.claude.com/docs/en/costs)、[地区](https://www.anthropic.com/legal/supported-regions)。Anthropic 对第三方产品提供 Claude.ai 登录及代用订阅凭据有明确限制。未将订阅登录嵌入工作台。
 
+### 发行与接口复查
+
+2026 年 12 月 23 日再次对照项目仓库、文档与 npm 发行标签。发行标签随时会变，表中的本机实测版本决定已有适配器的验证范围。
+
+- [Codex 正式包](https://registry.npmjs.org/@openai/codex/latest) 当次为 0.180.0。按[官方账号协议](https://developers.openai.com/codex/app-server/)用 `account/read` 且 `refreshToken=false` 读取状态。对等待中的 ChatGPT 浏览器授权，按 `loginId` 发 `account/login/cancel`。API Key 配置可能同步完成，终止等待不能撤销已存凭据。登录完成后重新读取账号，仍不把登录当作模型验证。
+- [dsh 的 npm 标签](https://registry.npmjs.org/-/package/@deepseek-ai/dsh/dist-tags) 当次为 latest 0.3.0-rc.4、next 0.3.0-rc.5，[上游发行页](https://github.com/deepseek-ai/deepseek-harness/releases) 还可见 0.4.0-alpha.1。[ACP 说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md) 中的认证方法直接回成功，无法据此判断服务商身份。对国内已有账号的用户，继续提供原工具入口，后续优先验证该工具的新版本。
+- [Pi 1.11.0](https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.11.0) 的[安装说明](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md) 要求 Node.js 22.19 及以上。安装器可以准备运行环境。登录与多服务适配有优势，但现有 0.x 协议实测不能覆盖 1.x，RPC 中断任务也不足以证明能取消指定登录。
+- [Claude Code 标签](https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags) 当次为 stable 2.1.352、latest 2.1.357。[官方第三方运行条款](https://code.claude.com/docs/en/legal-and-compliance) 涉及适用的商业条款、保持官方程序与认证选项完整、用户自行认证和结算。不能将 Claude.ai 登录嵌入自己的产品或代收订阅凭据。保留用户自装的外部入口，暂不托管。
+
+这些差异决定了首轮优先级。Codex 能沿用受管任务和多轮驱动，同时明确验证安装、授权和取消。地区限制仍须在安装前说明。对不符合条件的用户，优先选择其组织允许的现有工具，或保留草稿。
+
 ## 托管发行链
 
 对照 [Codex 官方启动脚本](https://github.com/openai/codex/blob/rust-v0.180.0/codex-cli/bin/codex.js) 与 [npm 主包的可选依赖](https://registry.npmjs.org/@openai/codex/0.180.0)，核实 Apple 芯片别名对应 `@openai/codex@版本-darwin-arm64`。本机直接取 GitHub 附件时出现超时与 HTTP/2 错误。采用同一官方 npm 命名空间的固定平台包，应用不会调用安装脚本，也不会自动换源。
@@ -52,6 +63,8 @@
 | [0.179.0](https://registry.npmjs.org/@openai/codex/0.179.0-darwin-arm64) | 146070789 | 进阶选择、升级和回退验收 |
 
 [安装器](../src/tool-install.mjs) 固定官方 URL、归档 SHA-512 和三个可执行文件的 SHA-256。拒绝重定向、非预期大小、非 arm64 文件和签名不符的内容。实测发行方为 OpenAI OpCo, LLC，团队 `2DC432GLL2`。只安装 `codex`、`codex-code-mode-host` 和 `rg`，用实际版本输出做最后核对。首轮针对本地文本任务与交互会话，未验证完整桌面、浏览器或计算机操作功能。
+
+两个包的三项程序均用 `vtool` 核实最低 macOS 版本为 11.0。工作台受内置运行时约束，仍要求 macOS 13.5。测试用全新托管目录和外部目录分别检查未登录、发起和取消官方授权。外部程序另外接通本机回环，完成单独探测、确认任务和同一会话的两轮消息。
 
 ## 实测能证明什么
 

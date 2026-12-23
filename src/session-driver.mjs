@@ -58,7 +58,8 @@ export function sessionDriver(session,target,text,hooks,timeout) {
         onRequest:(id,method,p)=>!complete && adapter.request(id,method,p),
         onError:fail,
       })
-      adapter=new Adapter({peer,flow,events,target,finish,guard,timeout})
+      adapter=new Adapter({peer,flow,events,target,finish,guard,timeout,
+        checkAccount:hooks.checkAccount,onIssue:hooks.onIssue})
       timer=setInterval(()=>flow.tick(adapter).catch(fail),100)
       Promise.resolve(adapter.run(text)).catch(fail)
     },

@@ -8,7 +8,7 @@ import { Store } from '../src/store.mjs'
 import { perform, snapshot } from '../src/app.mjs'
 import { Workers } from '../src/execution.mjs'
 import { browserLoginUrl } from '../src/tool-codex.mjs'
-import { toolsFor } from '../src/tools.mjs'
+import { toolsFor, recoverTools } from '../src/tools.mjs'
 import { ensureIdle, changeInstall, installation, installIdentity, managedPath, profilePath, release } from '../src/tool-install.mjs'
 import { toolInstance, managedId, externalId } from '../src/tool-registry.mjs'
 import { newSession, sendMessage, changeSession } from '../src/sessions.mjs'
@@ -72,6 +72,9 @@ test('工具 · 检测不运行，版本、账号和真实调用分开，检查�
   configure({version:'0.175.0'})
   assert.equal((await run('check')).state,'incompatible')
   assert.deepEqual(calls(),['version'])
+  configure({version:'0.180.0-'+secret})
+  assert.equal((await run('check')).state,'unknown')
+  clean(JSON.stringify(manager.status()))
   configure({broken:true})
   assert.equal((await run('check')).state,'unknown')
   configure({})
@@ -84,8 +87,8 @@ test('工具 · 检测不运行，版本、账号和真实调用分开，检查�
   assert.throws(()=>start('verify',{confirm:false}),/确认/)
   assert.throws(()=>start('verify',{stamp:catalog.stamp}),/已改变/)
   assert.equal(calls().includes('probe'),false)
-  assert.equal((await run('verify')).state,'verified')
-  assert.equal((await run('check')).state,'verified')
+  assert.equal((await run('verify')).state,'response')
+  assert.equal((await run('check')).state,'response')
   assert.equal(calls().filter(v=>v==='probe').length,1)
   assert.ok(!calls().some(v=>v.startsWith('thread/')))
   assert.equal(store.one('SELECT count(*) n FROM jobs').n,0)
@@ -121,6 +124,19 @@ test('工具 · 官方登录地址只允许 HTTPS、授权端点与本机回调'
     assert.throws(()=>browserLoginUrl(bad))
 })
 
+test('工具 · 账号接口失败只保留可信分类，不泄露原始错误或启动模型',async t=>{
+  const {configure,run,manager,home,calls}=setup(t)
+  for (const [accountError,state] of [['permission denied','permission'],['ENOTFOUND','network'],
+    ['unauthorized','authFailed'],['429','unknown']]) {
+    configure({accountError})
+    assert.equal((await run('check')).state,state)
+    assert.equal(manager.status().result.state,state)
+    clean(JSON.stringify(manager.status()))
+  }
+  assert.equal(calls().includes('probe'),false)
+  for (const name of readdirSync(home).filter(f=>f.startsWith('state.sqlite'))) clean(readFileSync(join(home,name)))
+})
+
 test('工具 · 托管与外部隔离，凭据和授权地址不进入 SQLite、诊断或任务，禁止重复配置',async t=>{
   const {manager,store,home,run,calls,start}=setup(t,managedId)
   const undo=process.env.OPENAI_API_KEY
@@ -128,9 +144,10 @@ test('工具 · 托管与外部隔离，凭据和授权地址不进入 SQLite、
   t.after(()=>{if (undo==null) delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=undo})
   assert.equal(manager.status().tools.filter(v=>v.id==='codex' && v.detected).length,2)
   assert.equal((await run('check')).account,'signedOut')
+  assert.throws(()=>start('key',{key:'invalid'}),/密钥格式/)
   assert.equal((await run('key',{key:secret})).method,'apiKey')
   assert.throws(()=>start('key',{key:secret}),/覆盖/)
-  assert.equal((await run('verify')).state,'verified')
+  assert.equal((await run('verify')).state,'response')
   assert.throws(()=>start('logout',{confirm:false}),/确认/)
   assert.equal((await run('logout')).state,'signedOut')
   assert.equal((await run('key',{key:secret})).state,'signedIn')
@@ -144,6 +161,7 @@ test('工具 · 默认模型变更须重新确认，主动指定模型不改写�
   assert.equal((await run('check')).model,'model-a')
   assert.throws(()=>start('logout'),/托管账号/)
   assert.throws(()=>start('check',{model:secret}),/凭据/)
+  assert.throws(()=>start('check',{model:'model-'+secret}),/凭据/)
   const job=dispatch()
   configure({actor:'tester',model:'model-b'})
   await finish()
@@ -167,7 +185,7 @@ test('工具 · 额度、限频、网络、权限、未知错误分类，不自�
   }
   assert.equal(calls().filter(a=>a==='probe').length,cases.length)
   configure({actor:'tester'})
-  assert.equal((await run('verify')).state,'verified')
+  assert.equal((await run('verify')).state,'response')
 })
 
 test('工具 · 保留 M1 草稿，确认绑定真实实例，首项任务完成验证且不改写项目',async t=>{
@@ -282,4 +300,111 @@ test('工具 · 拒绝演示、执行进程、同名自定义覆盖和托管目�
   delete store.config.agents.codex
   symlinkSync(root,join(home,'ai-tools'))
   await assert.rejects(changeInstall(store,'install','0.180.0',{}),/目录/)
+})
+
+test('工具 · 只在用户选中外部实例后检查版本，不推断认证或调用已通过',async t=>{
+  const {root,manager,start}=setup(t)
+  for (const [id,value,compatibility] of [['pi','1.11.0','incompatible'],['dsh','0.2.1-rc.3','compatible'],['claude','2.1.282 (Claude Code)','compatible']]) {
+    const instance=id+':external'
+    const row=()=>manager.status().tools.find(t=>t.instance===instance)
+    writeFileSync(join(root,id),'#!/bin/sh\n[ "$1" = "--version" ] && echo "'+value+'"\n',{mode:0o700})
+    assert.equal(row().state,'detected')
+    assert.throws(()=>start('version',{instance,confirm:false}),/确认/)
+    assert.throws(()=>start('verify',{instance}),/接入/)
+    start('version',{instance})
+    await manager.op.done
+    assert.equal(row().compatibility,compatibility)
+    assert.equal(row().version,value.split(' ')[0])
+    assert.equal(row().account,'unverified')
+    assert.equal(row().execution,'unverified')
+    assert.equal(row().available,false)
+  }
+})
+
+test('工具 · 登录信息重读不覆盖模型限额错误，回环和未核实的程序不能标记为云端验证',async t=>{
+  const {configure,run,store,calls}=setup(t)
+  configure({actor:'key',config:{openai_base_url:'http://127.0.0.1:12345/v1'}})
+  await run('check')
+  assert.equal((await run('verify')).state,'localResponse')
+  const key='tools.'+externalId
+  const prior=store.get(key)
+  store.set(key,{...prior,official:true,state:'verified',execution:'verified',lastCheck:{...prior.lastCheck,state:'verified'}})
+  assert.equal(toolInstance(store,externalId).lastCheck.state,'localResponse')
+  configure({actor:'key',failure:'insufficient_quota'})
+  await run('check')
+  assert.equal((await run('verify')).state,'quota')
+  const retry=await run('check')
+  assert.equal(retry.state,'quota')
+  assert.equal(retry.available,false)
+  assert.equal(calls().filter(v=>v==='probe').length,2)
+  configure({actor:'new',config:{chatgpt_base_url:'https://private.example'}})
+  assert.equal((await run('check')).state,'unknown')
+})
+
+test('工具 · 退出登录窗口和重启后台均不补发授权、验证或任务',async t=>{
+  const {store,manager,run,start,calls,home}=setup(t)
+  await run('check')
+  let open=false
+  start('login',{},()=>{open=true})
+  await until(()=>open)
+  await manager.close()
+  assert.equal(manager.status().result.state,'interrupted')
+  assert.ok(calls().includes('account/login/cancel'))
+  const history=calls()
+  const other=new Store(home)
+  try {
+    recoverTools(other)
+    assert.equal(toolsFor(other).status().result.action,'login')
+    assert.deepEqual(calls(),history)
+    assert.equal(toolInstance(other,externalId).available,false)
+    other.set('tools.last',{instance:externalId,action:'verify',state:'pending'})
+    recoverTools(other)
+    assert.equal(toolsFor(other).status().result.state,'interrupted')
+    assert.deepEqual(calls(),history)
+  } finally { other.close() }
+})
+
+test('工具 · 恢复只清理有登记的中断安装目录，保护原程序、回退目录、账号和相邻文件',t=>{
+  const {store,bin,home}=setup(t,managedId)
+  const slot=randomUUID(),root=dirname(profilePath(store))
+  const paths=['install-'+slot,'build-'+slot,'install-'+randomUUID(),'build-'+randomUUID()]
+  for (const name of paths) mkdirSync(join(root,name))
+  store.set('tools.codex.cleanup',[slot])
+  store.set('tools.last',{instance:managedId,action:'repair',version:'0.180.0',state:'pending'})
+  const reopened=new Store(home)
+  try {
+    recoverTools(reopened)
+    assert.deepEqual(paths.map(name=>existsSync(join(root,name))),[false,false,true,true])
+    assert.equal(toolsFor(reopened).status().result.version,'0.180.0')
+    assert.equal(toolsFor(reopened).status().result.state,'interrupted')
+    for (const replaced of [installation(store).current.slot,'../profile',randomUUID()]) {
+      if (replaced!==installation(store).current.slot && replaced!=='../profile')
+        symlinkSync(profilePath(store),join(root,'build-'+replaced))
+      reopened.set('tools.codex.cleanup',[replaced])
+      recoverTools(reopened)
+      assert.equal(toolsFor(reopened).status().result.state,'cleanup')
+      assert.ok(existsSync(bin) && existsSync(profilePath(store)))
+    }
+  } finally { reopened.close() }
+})
+
+test('工具 · 绑定会话在实际线程核对模型，失败时不沿用旧的调用成功标记',async t=>{
+  const {store,configure,run,input,finish,calls}=setup(t,managedId)
+  configure({actor:'tester',model:'chosen',actualModel:'other'})
+  await run('check')
+  newSession(store,{...input,text:'不应投递'})
+  await finish()
+  assert.equal(calls().includes('turn/start'),false)
+  configure({actor:'tester',model:'chosen',failure:'insufficient_quota'})
+  await run('verify')
+  configure({actor:'tester',model:'chosen'})
+  await run('verify')
+  configure({actor:'tester',model:'chosen',failure:'insufficient_quota'})
+  newSession(store,{...input,text:'报告额度不足'})
+  await finish()
+  const result=toolInstance(store,managedId)
+  assert.equal(result.state,'quota')
+  assert.equal(result.lastCheck.source,'session')
+  assert.equal(result.available,false)
+  clean(JSON.stringify(snapshot(store)))
 })

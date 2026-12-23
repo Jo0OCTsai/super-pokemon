@@ -11,6 +11,17 @@ import { check, contains, privateDir, root } from './common.mjs'
 import { uuid } from './targets.mjs'
 
 const run=promisify(execFile)
+const signature=['--verify','--strict','-R=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"']
+// A shell wrapper can relay a perfectly valid-looking protocol. Keep its
+// reply distinct from a call made by an identified OpenAI executable.
+export async function officialExecutable(path,signal) {
+  if (process.platform!=='darwin') return false
+  try {
+    await run('/usr/bin/codesign',[...signature,realpathSync(path)],{signal,timeout:15000,maxBuffer:8192,
+      env:{PATH:'/usr/bin:/bin'}})
+    return true
+  } catch { signal.throwIfAborted();return false }
+}
 const members=['bin/codex','bin/codex-code-mode-host','codex-path/rg']
 const pins={
   '0.180.0':{bytes:147801584, integrity:'19IG8fNGmwNPqdkP9EusfDJKCP1iexr+WqpgUMSBD5fSstK25p4G+g4w43G1Mlu286PI+nFEDWyA1bjVSTxAJA==',
@@ -57,12 +68,23 @@ export function installIdentity(store,build) {
   const profile=plain(profilePath(store)).split(':').slice(0,2)
   return createHash('sha256').update(JSON.stringify([profile,...members.map(name=>plain(join(path,name),false))])).digest('hex')
 }
-function discard(store,build) {
-  if (!build) return
-  const path=directory(store,build)
-  if (!lstatSync(path,{throwIfNoEntry:false})) return
-  plain(path)
-  rmSync(path,{recursive:true})
+// The daemon owns the installation lock. Only remove slots it explicitly
+// journaled, never discover candidates by listing the user's directories.
+const cleanupKey='tools.codex.cleanup'
+export function cleanInstall(store) {
+  const slots=store.get(cleanupKey,[])
+  if (!slots.length) return
+  const {current,previous}=installation(store)
+  for (const slot of slots) {
+    check(uuid(slot) && slot!==current?.slot && slot!==previous?.slot,'请检查托管目录。')
+    for (const prefix of ['install-','build-']) {
+      const path=join(toolRoot(store),prefix+slot)
+      if (!lstatSync(path,{throwIfNoEntry:false})) continue
+      plain(path)
+      rmSync(path,{recursive:true})
+    }
+  }
+  store.set(cleanupKey,[])
 }
 async function download(file,pin,signal,progress) {
   const {url,bytes}=pin
@@ -98,7 +120,7 @@ async function validate(dir,version,signal) {
     const hash=createHash('sha256')
     for await (const chunk of createReadStream(file,{signal})) hash.update(chunk)
     check(hash.digest('hex')===pins[version].files[index],'程序完整性校验失败。')
-    await run('/usr/bin/codesign',['--verify','--strict','-R=anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"',file],options)
+    check(await officialExecutable(file,signal),'官方签名核对失败。')
   }
   const {stdout}=await run(join(dir,members[0]),['--version'],options)
   check(stdout.trim()==='codex-cli '+version,'安装版本不符。')
@@ -157,8 +179,9 @@ export async function changeInstall(store,action,version,op) {
   if (rollback) check(previous,'没有可回退的版本。')
   ensureIdle(store)
   prepare(store)
+  cleanInstall(store)
   const next=remove?null:rollback?previous:{slot:randomUUID(),version:release(version).version}
-  let committed=false
+  if (next && !rollback) store.set(cleanupKey,[next.slot])
   try {
     if (rollback) {
       check(installIdentity(store,next)===next.identity,'回退文件已改变。')
@@ -174,11 +197,15 @@ export async function changeInstall(store,action,version,op) {
       ensureIdle(store)
       store.set('tools.codex.installation',next?{current:next,previous:repair?previous:current}:{})
       store.set('tools.codex:managed',null)
+      const obsolete=remove?[current,previous]:repair?[current]:rollback?[]:[previous]
+      store.set(cleanupKey,obsolete.filter(Boolean).map(b=>b.slot))
+      // If the process exits after switching, recovery must not offer to
+      // perform the same update or rollback a second time.
+      const record=store.get('tools.last')
+      if (op.id && record?.id===op.id) store.set('tools.last',{...record,state:'done',finishedAt:Date.now()})
     })
-    committed=true
-    if (remove || repair) discard(store,current)
-    if (remove || !repair && !rollback) discard(store,previous)
   } finally {
-    if (!committed && next && !rollback) discard(store,next)
+    try { cleanInstall(store) }
+    catch { throw new InstallError('cleanup','托管目录清理未完成，请检查权限。') }
   }
 }

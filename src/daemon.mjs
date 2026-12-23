@@ -12,7 +12,7 @@ import { bubbleGenerator } from './bubbles.mjs'
 import { listenFeishu } from './events.mjs'
 import { demoRunner } from './demo.mjs'
 import { attachDesktop, nativePath } from './desktop.mjs'
-import { toolsFor } from './tools.mjs'
+import { toolsFor, recoverTools } from './tools.mjs'
 
 export { acquire }
 
@@ -151,6 +151,7 @@ function startLocked(store, options, release) {
       if (options.testDir) setImmediate(() => close(1))
     }
   }
+  recoverTools(store)
   recover(store)
   tick(true)
   const interval = setInterval(tick, options.pollMs || 750)

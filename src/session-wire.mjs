@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { streamLimits } from './protocol.mjs'
+import { streamLimits, modelIssue } from './protocol.mjs'
 
 // The four transports use LF framing, but only ACP speaks literal JSON-RPC.
 // Never infer a protocol or a server request from agent text.
@@ -95,7 +95,7 @@ export class SessionPeer {
       {...(this.protocol==='acp'?{jsonrpc:'2.0'}:{}),id,error:{code:-32601,message:'Method not supported'}}
     this.send(frame)
   }
-  response(id,ok,result,method) {
+  response(id,ok,result,method,issue) {
     expect(validId(id))
     const pending = this.pending.get(id)
     if (!pending) return // Timeout, duplicate, or late reply.
@@ -103,7 +103,12 @@ export class SessionPeer {
     this.pending.delete(id)
     clearTimeout(pending.timer)
     if (ok) pending.resolve(result)
-    else pending.reject(new SessionError(pending.reason || pending.method+' 被拒绝，请检查版本、权限和登录状态'))
+    else {
+      const error=new SessionError(pending.reason || pending.method+' 被拒绝，请检查版本、权限和登录状态')
+      // A server error may quote private inputs. Retain only a known category.
+      if (issue) error.issue=issue
+      pending.reject(error)
+    }
   }
   request(id,method,params) {
     expect(validId(id) && typeof method==='string' && object(params))
@@ -141,7 +146,8 @@ export class SessionPeer {
       } else {
         const ok=Object.hasOwn(frame,'result')
         expect(ok!==Object.hasOwn(frame,'error'))
-        return this.response(frame.id,ok,frame.result)
+        return this.response(frame.id,ok,frame.result,undefined,
+          !ok && this.protocol==='codex'?modelIssue(frame.error?.message):undefined)
       }
     }
     this.onEvent?.(frame)

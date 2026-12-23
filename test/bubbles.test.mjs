@@ -291,4 +291,15 @@ test('桌宠沿用通知时限，更新语气不重播，已读、静音和隐�
   send(undefined,{unread:0})
   assert.equal(visible,false)
   assert.ok(messages.every(m=>m.action==='bubble' && typeof m.data.on==='boolean' && typeof m.data.tip==='boolean' && Object.keys(m.data).length===2))
+  send(undefined,{toolTips:true})
+  window.receive({type:'toolTip',phase:'waiting',account:'sensitive',url:'private'})
+  assert.equal(speech.firstChild.textContent,'请在浏览器登录')
+  assert.deepEqual({...messages.at(-1).data},{on:true,tip:true,tool:true})
+  send(undefined,{toolTips:false})
+  assert.equal(visible,false)
+  for (const edit of [{toolTips:false},{toolTips:true,quiet:Date.now()+60000},{toolTips:true,hidden:true}]) {
+    send(undefined,edit)
+    window.receive({type:'toolTip',phase:'verified'})
+    assert.equal(visible,false)
+  }
 })

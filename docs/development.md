@@ -2,13 +2,16 @@
 
 ## 独立应用构建
 
-M2A 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M2A` 标记应用。本地默认写到 `dist/1.0.0-m2a/`，保留 `dist/1.0.0/` 和 `dist/1.0.0-m1/`。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
+M2A 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M2A` 标记应用。本地默认写到 `dist/1.0.0-m2a-r2/`，保留 `dist/1.0.0/`、`dist/1.0.0-m1/` 和已有 `dist/1.0.0-m2a/`。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
 
 ```sh
 mkdir -p .build
 work="$(mktemp -d "$PWD/.build/verify-m2a-XXXXXX")"
 export SPM_BUILD_DIR="$work/native" SPM_UI_SCREEN_DIR="$work/screens"
 export SPM_DIST_DIR="$work/kit"
+mkdir -p "$work/home"
+export HOME="$work/home" CFFIXED_USER_HOME="$work/home"
+unset CODEX_HOME CODEX_API_KEY OPENAI_API_KEY OPENAI_BASE_URL SUPER_POKEMON_HOME
 npm run build
 npm run test:syntax
 npm run test:onboarding
@@ -25,7 +28,11 @@ npm run test:release
 ### 接入工具与更新发行清单
 
 - 窗口回归在无外网、无系统工具的独立 HOME 里模拟授权，能检查账号与调用分离、保留原草稿和显式分发。另用 M1 的应用路径运行一次升级测试，覆盖无 Agent 的原版草稿。
+- 外部工具和账号协议的测试使用独立目录。生产登录、系统钥匙串写入、真实授权页和模型账单由用户[单独验收](verification-m2a.md#尚需真实用户验收)。禁止将授权地址、密钥或授权码写入日志和截图。
 - 在 [Codex 平台包元数据](harness-selection.md#托管发行链) 中核对两个固定版本的 `dist.tarball` 与 `dist.integrity`。以 `0.179.0.tgz` 和 `0.180.0.tgz` 命名放在同一缓存目录，执行 `npm run test:tools-codex -- /缓存目录`。只在该测试进程内用缓存作为下载流，继续执行完整安装校验。限制网络为本机回环，使用全新外部 profile、临时虚构凭据和固定回答，不需要个人账号。
+- 原生窗口实测用 `npm run test:ui-managed-tool -- /缓存目录/0.180.0.tgz`。末尾另加 `"$SPM_DIST_DIR/super-pokemon.app"` 可切换到打包后端、内置运行时、原生程序和页面。脚本在临时目录注入窗口操作与下载流，依次退出、重启、确认安装、发起并取消官方登录、卸载。不会打开系统浏览器。通过 `SPM_UI_SCREEN_DIR` 收集图片，测试驱动不进入应用。
+- 可选的联网验收用 `npm run test:tools-download -- "$SPM_DIST_DIR/super-pokemon.app"`。使用打包后的私有 Node、正式下载 URL 和独立临时资料库，下载约 294 MB。安装、更新、回退、卸载后再验签应用。此检查不会登录或启动模型，不包含在默认测试中。
+- 接入相关变更还要跑 `npm run test:ui-sessions`、`npm run test:ui-codex`。后者需要已安装兼容的官方程序，使用临时配置和回环服务。全量用例若因主机负载出现超时，可用 `node --test --test-concurrency=2 test/*.test.mjs` 复查，保留原断言和时限。
 - 更新 [固定清单](../src/tool-install.mjs) 前核实官方主包的可选依赖、平台包大小、SHA-512、文件布局、每个 Mach-O 的 SHA-256、团队 ID、签名链及最低系统要求。逐版核对 App Server 类型、取消、工作区沙箱和会话恢复。保留可升级的旧版本记录。不可使用动态 latest、自动执行包脚本或关闭校验。
 
 ### 运行时来源与校验

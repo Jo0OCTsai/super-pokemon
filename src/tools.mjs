@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { check } from './common.mjs'
+import { check, redact } from './common.mjs'
 import { launchSpec } from './harness.mjs'
+import { compatibleVersion } from './session-spec.mjs'
+import { cliVersion } from './targets.mjs'
 import { runProcess } from './process.mjs'
 import { ToolFailure, codexAccount, codexVersion, codexLaunch, issueOf } from './tool-codex.mjs'
-import { changeInstall, supported, InstallError, ensureIdle } from './tool-install.mjs'
+import { changeInstall, cleanInstall, supported, InstallError, ensureIdle } from './tool-install.mjs'
 import { managedId, factKey, toolCatalog, toolInstance, sameAccount, recordExecution } from './tool-registry.mjs'
 
 const installations=['install','repair','update','rollback','uninstall']
@@ -17,7 +19,27 @@ const temporary=async fn=>{
 }
 
 function unchanged(store,tool) {
-  if (!tool.identity || toolInstance(store,tool.instance).identity!==tool.identity) throw new ToolFailure('damaged')
+  const current=toolCatalog(store).tools.find(t=>t.instance===tool.instance)
+  if (!tool.identity || current?.identity!==tool.identity) throw new ToolFailure('damaged')
+}
+
+// Other adapters expose a version gate for interactive sessions. Passing it
+// says nothing about login, model access or the success of a one-shot task.
+async function externalVersion(store,tool,signal,cwd) {
+  const facts={identity:tool.identity,checkedAt:Date.now()}
+  try {
+    unchanged(store,tool)
+    const output=await runProcess({bin:tool.path,args:['--version'],cwd,input:'',probe:true,
+      runtime:'custom',env:{SUPER_POKEMON_WORKER:'1'}},{agent:tool.id,signal,timeoutMs:8000})
+    unchanged(store,tool)
+    const version=/^v?(\S+?)(?: \(Claude Code\))?$/.exec(output.trim())?.[1]
+    if (!cliVersion(version)) throw new ToolFailure('unknown')
+    Object.assign(facts,{version,state:'versionChecked',
+      compatibility:compatibleVersion({bin:tool.id},version)?'compatible':'incompatible'})
+  } catch (error) {
+    facts.state=issueOf(error)
+    throw error
+  } finally { if (!signal.aborted) store.set(factKey(tool.instance),facts) }
 }
 
 // Recheck the selected account in the real working directory before sending
@@ -48,8 +70,8 @@ async function inspect(store,tool,op,cwd) {
   const last=store.get(key)
   const facts={identity:tool.identity,checkedAt:Date.now()}
   try {
-    const {version,compatible}=await codexVersion(store,tool,cwd,signal)
-    Object.assign(facts,{version,compatibility:compatible?'compatible':'incompatible'})
+    const {version,compatible,official}=await codexVersion(store,tool,cwd,signal)
+    Object.assign(facts,{version,official,compatibility:compatible?'compatible':'incompatible'})
     if (!compatible) throw new ToolFailure('incompatible')
     if (tool.source==='managed' && version!==tool.version) throw new ToolFailure('damaged')
     signal.throwIfAborted()
@@ -59,19 +81,22 @@ async function inspect(store,tool,op,cwd) {
     unchanged(store,tool)
     Object.assign(facts,info,{state:info.account})
     if (last?.identity===tool.identity && last.version===version && sameAccount(last,info) && last.lastCheck) {
-      facts.lastCheck=last.lastCheck
-      facts.execution=last.execution
-      if (last.execution==='verified') facts.state='verified'
+      facts.lastCheck=tool.lastCheck
+      facts.execution=tool.execution
+      // An account lookup cannot turn a failed model call into success.
+      if (action!=='verify' && tool.lastCheck.state!=='cancelled') facts.state=tool.lastCheck.state
     }
     if (action==='verify' && (!last?.accountRef || !sameAccount(last,info) || version!==last.version))
       throw new ToolFailure('unknown')
   } catch (e) {
-    facts.state=signal.aborted && ['login','key'].includes(action)?'loginCancelled':issueOf(e)
+    facts.state=signal.aborted?(['login','key'].includes(action)?'loginCancelled':'cancelled'):issueOf(e)
     store.set(key,facts)
     throw e
   }
-  store.set(key,facts)
-  if (action!=='verify') return
+  if (action!=='verify') {
+    store.set(key,facts)
+    return
+  }
   // Fixed, ephemeral read-only call. No project, workbench notes, transcripts
   // or verification output are stored. Only the terminal classification is kept.
   const launch=launchSpec(store.config,{kind:'local',root:cwd,mode:'plan'},'codex',
@@ -102,6 +127,20 @@ export function toolsFor(store) {
   if (!managers.has(store)) managers.set(store,new ToolManager(store))
   return managers.get(store)
 }
+
+// Only the daemon that acquired the data directory may recover operations.
+// Never restart a browser login or replay a model call on account of a crash.
+export function recoverTools(store) {
+  if (store.demo) return
+  const last=store.get('tools.last')
+  if (last?.state==='pending') store.tx(()=>{
+    if (['login','key','logout','verify'].includes(last.action)) store.set(factKey(last.instance),null)
+    store.set('tools.last',{...last,state:'interrupted',finishedAt:Date.now()})
+  })
+  try { cleanInstall(store) }
+  catch { store.set('tools.last',{instance:managedId,state:'cleanup',finishedAt:Date.now()}) }
+}
+
 export class ToolManager {
   constructor(store) { this.store=store }
   status() {
@@ -123,9 +162,11 @@ export class ToolManager {
     check(!this.op,'请等待当前操作完成或取消。')
     const catalog=toolCatalog(store)
     check(stamp===catalog.stamp,'工具状态已改变，请重新检测并确认。')
-    const tool=toolInstance(store,instance)
+    const tool=catalog.tools.find(t=>t.instance===instance)
+    check(tool?.connected || action==='version' && tool?.capabilities.version,'不支持此接入方式，请重新选择工具。')
     const installation=installations.includes(action)
-    check(installation || ['check','login','key','verify','logout'].includes(action),'不支持该操作。')
+    check(installation || ['check','login','key','verify','logout'].includes(action) ||
+      action==='version' && !tool.connected,'不支持该操作。')
     check(action==='check' || confirm===true,'请先确认来源、登录方式或调用费用。')
     if (installation) {
       check(instance===managedId && supported,'只能管理 Apple 芯片 Mac 上的托管版本。')
@@ -136,18 +177,21 @@ export class ToolManager {
       if (action==='login' || action==='key') {
         check(tool.account==='signedOut' && tool.provider==='openai' && (action==='login'?typeof open==='function':instance===managedId),
           '请重新检查登录状态。已有账号不会被覆盖。')
+        if (action==='key') check(typeof data.key==='string' && /^sk-[A-Za-z0-9_-]{16,500}$/.test(data.key),
+          '密钥格式不正确，请重新输入 OpenAI API Key。')
       }
       if (action==='logout') check(instance===managedId && tool.account==='signedIn','只能退出已登录的托管账号。')
       if (action==='verify') check(tool.account==='signedIn','请先检查登录状态。')
     }
     const model=data.model || null
     check(!model || action==='check' && typeof model==='string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(model) &&
-      !/^(sk-|gh[pousr]_|eyJ)/i.test(model),'模型名称无效，请勿输入凭据。')
+      redact(model)===model && !/^(sk-|gh[pousr]_|eyJ)/i.test(model),'模型名称无效，请勿输入凭据。')
     const controller=new AbortController()
     const op={instance,action,controller,signal:controller.signal,id:randomUUID(),open,
       model:action==='check'?model:tool.modelOverride,key:action==='key'?data.key:null,
-      phase:installation?'installing':action==='verify'?'verifying':action==='check'?'checking':action==='logout'?'loggingOut':'loggingIn'}
-    const record={instance,action,state:'pending',id:op.id}
+      phase:installation?'installing':action==='verify'?'verifying':['check','version'].includes(action)?'checking':action==='logout'?'loggingOut':'loggingIn'}
+    const record={instance,action,state:'pending',id:op.id,
+      ...(['install','repair','update'].includes(action)?{version}:{})}
     store.tx(()=>{
       if (action==='logout') {
         ensureIdle(store)
@@ -162,9 +206,9 @@ export class ToolManager {
       let state='done'
       try {
         if (installation) await changeInstall(store,action,version,op)
-        else await temporary(cwd=>inspect(store,tool,op,cwd))
+        else await temporary(cwd=>action==='version'?externalVersion(store,tool,op.signal,cwd):inspect(store,tool,op,cwd))
       } catch (error) {
-        state=op.signal.aborted?(['login','key'].includes(action)?'loginCancelled':'cancelled'):
+        state=op.closing?'interrupted':op.signal.aborted?(['login','key'].includes(action)?'loginCancelled':'cancelled'):
           error instanceof InstallError?error.state:
           installation?(issueOf(error)==='permission'?'permission':
             op.phase==='downloading' && ['TypeError','TimeoutError'].includes(error.name)?'network':'installFailed'):issueOf(error)
@@ -178,6 +222,7 @@ export class ToolManager {
     return this.status()
   }
   async close() {
+    if (this.op) this.op.closing=true
     this.op?.controller.abort()
     await this.op?.done
   }

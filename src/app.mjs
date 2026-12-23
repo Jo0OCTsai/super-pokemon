@@ -74,6 +74,7 @@ function boardState(store) {
     spaces, jobs, plans, missions, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint, onboarding:onboarding(store,agents,spaces.length||jobs.length||plans.length||notes.length||events.length,directoryHint),
     practiceTips:store.get('practiceTips',true),
+    toolTips:store.get('toolTips',true),
     agents, services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
     smartBubbles, bubbleTones:Object.entries(bubbleTones),
@@ -141,8 +142,9 @@ export function perform(store, action, data = {},openLogin) {
       check(['skipped','completed'].includes(data.status),'无效的引导状态')
       return store.set('onboarding',data.status)
     case 'practiceTips':
+    case 'toolTips':
       check(typeof data.on==='boolean','请选择是否开启提醒')
-      return store.set('practiceTips',data.on)
+      return store.set(action,data.on)
     case 'localTools': return toolChoices(availability(store))
     case 'toolStatus': return toolsFor(store).status()
     case 'toolStart': return toolsFor(store).start(data,openLogin)

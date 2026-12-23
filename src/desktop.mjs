@@ -10,6 +10,7 @@ import { bubbleGenerator } from './bubbles.mjs'
 import { buildNative } from '../scripts/build-native.mjs'
 import { startPractice } from './practice.mjs'
 import { prepareOnboarding } from './onboarding.mjs'
+import { toolsFor } from './tools.mjs'
 import { bundledRuntime, searchPath } from './runtime.mjs'
 
 export function nativePath(store) {
@@ -33,6 +34,21 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   let stopped = false, activeSkin, ready = false, practice
   function send(message) {
     if (!stopped && !child.stdin.destroyed) child.stdin.write(JSON.stringify(message) + '\n')
+  }
+  function toolTip(phase) {
+    if (!stopped && !practice && store.get('toolTips',true)) send({type:'toolTip',phase})
+  }
+  function watchTool(op) {
+    op.done.then(()=>{
+      if (stopped) return
+      update()
+      const last=store.get('tools.last')
+      if (last?.id!==op.id) return
+      if (last.state!=='done') return toolTip('')
+      if (['install','update','repair','rollback'].includes(op.action)) toolTip('installed')
+      if (['login','key'].includes(op.action)) toolTip('confirm')
+      if (op.action==='verify') toolTip(store.get('tools.'+op.instance)?.state==='verified'?'verified':'response')
+    }).catch(()=>{})
   }
   function endPractice() {
     if (!practice) return
@@ -91,7 +107,12 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       // Recheck known installation directories created since Finder launch.
       // This only updates the private daemon, never shell startup files.
       if (['localTools','toolStatus'].includes(req.action) && bundledRuntime) process.env.PATH=searchPath()
-      const value = await perform(store, req.action, req.data,url=>send({type:'officialLogin',url}))
+      const pending=perform(store,req.action,req.data,url=>{
+        send({type:'officialLogin',url})
+        toolTip('waiting')
+      })
+      if (req.action==='toolStart') watchTool(toolsFor(store).op)
+      const value = await pending
       if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
       if (req.action === 'localTools') return update()

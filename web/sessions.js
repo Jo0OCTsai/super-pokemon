@@ -520,7 +520,7 @@ const Chats=(()=>{
     if (envId && !chosen) throw new Error('执行环境状态已变化，请刷新列表')
     const initial=space(chosen?.space) || space(filters.workspace) || space(focusSpace) || (state.demo && space('stream')) || state.spaces[0]
     sheet('chatNew','新建会话',`<div class="cols">${select('工作区','chatSpace',spaceOptions(),initial.id)}
-      ${select('Agent','chatAgent',[],initial.agent)}</div><div id="envPicker"></div><div id="chatLimit"></div>
+      ${select('AI 工具','chatAgent',[],initial.agent)}</div><div id="envPicker"></div><div id="chatLimit"></div>
       ${field('会话名称','chatTitle','','例如，登录与授权','maxlength="80"')}
       ${area('第一条消息（可稍后发送）','chatFirst','',state.demo?'试试「帮我实现登录功能」':'描述目标和约束，避免输入凭据',12000)}
       ${hint(state.demo?'演示使用临时数据，不连接模型或远端。':'仅发送本轮消息。涉及的原生历史与工具权限由目标环境管理。')}`,
@@ -531,18 +531,20 @@ const Chats=(()=>{
   async function chooseAgent() {
     const s=space(val('chatSpace'))
     const request=++choiceVersion
-    $('#createChat').disabled=true
+    $('#createChat').disabled=$('#chatAgent').disabled=true
     const choices=await rpc('sessionOptions',{space:s.id})
     if (request!==choiceVersion || currentSheet?.kind!=='chatNew') return
     currentSheet.choices=choices
     const chosen=currentSheet.chosen
     if (!chosen && s.output!=='text') for(const tool of localChoices(s))
-      choices.push({agent:tool.instance,available:true,label:AITools.title(tool)+' · '+tool.version})
+      choices.push({agent:tool.instance,available:true,tool,label:AITools.title(tool)+' · '+tool.version})
     const list=choices.filter(a=>a.available || a.containerAvailable || a.copyAvailable)
-    const best=list.find(a=>a.agent===(chosen?.agent || s.agent))
+    const requested=currentSheet.requestedInstance
+    const best=list.find(a=>a.agent===(chosen?.agent || requested || s.agent))
+    const placeholder=requested?'此处无法使用原工具，请重新选择':'请选择其他工具'
     $('#chatAgent').disabled=!list.length || !!chosen
-    $('#chatAgent').innerHTML=(!best && list.length?'<option value="" selected disabled>请选择其他 Agent</option>':'')+choices.map(a=>`<option value="${esc(a.agent)}" ${a.available || a.containerAvailable || a.copyAvailable?'':'disabled'}
-      ${(best?.agent ?? (!list.length?s.agent:''))===a.agent?'selected':''}>${esc(a.label || agentLabel(a.agent)+(a.available?'':a.copyAvailable?' · 独立环境 '+s.environmentAgents[a.agent]:a.containerAvailable?' · 需托管容器':' · 单次任务'))}</option>`).join('')
+    $('#chatAgent').innerHTML=(!best && (requested || list.length)?'<option value="" selected disabled>'+placeholder+'</option>':'')+choices.map(a=>`<option value="${esc(a.agent)}" ${a.available || a.containerAvailable || a.copyAvailable?'':'disabled'}
+      ${(best?.agent ?? (!list.length && !requested?s.agent:''))===a.agent?'selected':''}>${esc(a.label || agentLabel(a.agent)+(a.available?'':a.copyAvailable?' · 独立环境 '+s.environmentAgents[a.agent]:a.containerAvailable?' · 需托管容器':' · 单次任务'))}</option>`).join('')
     syncEnvironment()
   }
   function syncEnvironment() {
@@ -566,6 +568,7 @@ const Chats=(()=>{
     $('#chatLimit').innerHTML=`<div class="chat-target"><div class="group">${icon(s.kind)}
         <b>${esc(environment(s))}</b>${chip(modes[s.mode])}</div>
         <div class="path">${esc(showRoot(s))}</div></div>`+
+      (primary?.tool?notice(esc(AITools.scope(primary.tool,s)+' · '+(primary.tool.model || '默认模型')),'shield','warm'):'')+
       (unavailable?notice(esc(agentLabel(s.agent)+' · '+unavailable.reason),'error','warm'):'')+
       (s.runner?`<div class="between">${hint(nodeInfo)}${action('chat/probe','检查节点','small-btn','retry')}</div>`:'')
   }
@@ -712,7 +715,10 @@ const Chats=(()=>{
   document.addEventListener('change',e=>{
     const el=e.target
     if(el.id==='chatSpace') chooseAgent().catch(report)
-    if(el.id==='chatAgent') syncEnvironment()
+    if(el.id==='chatAgent') {
+      currentSheet.requestedInstance=AITools.selection(el.value).instance
+      syncEnvironment()
+    }
     if(el.id==='chatMode') {sendMode=el.value;composer()}
     if(el.dataset.filter) {filters[el.dataset.filter]=el.value;render()}
   })

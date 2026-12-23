@@ -1,6 +1,7 @@
 import { sessionClientVersion, sessionCapabilities, nativeId, hashOf } from './session-spec.mjs'
 import { requestDetail, questionDetail } from './session-permissions.mjs'
 import { expect, object, SessionError, SessionDeclined } from './session-wire.mjs'
+import { modelIssue } from './protocol.mjs'
 
 const input = text => [{type:'text',text,text_elements:[]}]
 const items = {
@@ -39,6 +40,9 @@ export class CodexSession {
     const init=await peer.call('initialize',{clientInfo:{name:'super_pokemon',title:'Super Pokémon',version:sessionClientVersion}})
     expect(typeof init?.userAgent==='string' && init.userAgent.includes('/'+target.version+' '),'Codex App Server 版本不匹配')
     peer.notify('initialized',{})
+    // Recheck in the peer that will actually resume the thread. Do this
+    // before asking for any thread information or sending user input.
+    await this.checkAccount?.(peer)
     const prior=flow.state.nativeId
     if (prior) {
       const {thread}=await peer.call('thread/read',{threadId:prior,includeTurns:false},{reason:missing})
@@ -51,6 +55,10 @@ export class CodexSession {
       await peer.call('thread/resume',{threadId:prior,excludeTurns:true,...settings},{reason:missing}) :
       await peer.call('thread/start',{...settings,ephemeral:false})
     const {thread,sandbox}=result
+    if (target.tool) {
+      expect(result.modelProvider==='openai' && (!target.tool.model || result.model===target.tool.model),
+        '会话的模型或服务商与接入时不同，未发送本轮消息')
+    }
     expect(thread && !thread.ephemeral && thread.cwd===target.root && result.cwd===target.root &&
       !['active','systemError'].includes(thread.status?.type) && result.approvalPolicy===settings.approvalPolicy &&
       result.approvalsReviewer==='user' && sandbox?.type===(work?'workspaceWrite':'readOnly') &&
@@ -111,6 +119,7 @@ export class CodexSession {
     if (method==='turn/completed') {
       this.finished=true
       if (p.turn.status!=='completed' || p.turn.error || events.failure) {
+        if (p.turn.status==='failed') this.onIssue?.(modelIssue(p.turn.error?.message) || 'unknown')
         events.end(false)
         if (p.turn.status==='interrupted' && flow.state.requests.some(a=>a.detail.onDeny==='interrupt' &&
           a.decision==='deny' && ['written','resolved'].includes(a.delivery))) return this.finish(null,new SessionDeclined())

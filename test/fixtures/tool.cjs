@@ -44,10 +44,11 @@ if (args.includes('--version')) {
     switch(method) {
       case 'initialize':return reply({userAgent:'codex_cli_rs/0.180.0 (test)'})
       case 'initialized':return
-      case 'config/read':return reply({config:{model:args.find(a=>a.startsWith('model="'))?.slice(7,-1) || mode.model || null,
+      case 'config/read':return reply({config:{...mode.config,model:args.find(a=>a.startsWith('model="'))?.slice(7,-1) || mode.model || null,
         model_provider:mode.provider || null,cli_auth_credentials_store:'keyring'}})
       case 'account/read': {
         if (params.refreshToken!==false) process.exit(51)
+        if (mode.accountError) return send({id,error:{code:-32603,message:mode.accountError+' sk-thisisatestsecretvalue'}})
         if (mode.broken) return reply({})
         const actor=read().actor
         return reply({account:actor?actor==='key'?{type:'apiKey'}:{type:'chatgpt',email:actor+'@private.example'}:null,
@@ -73,9 +74,12 @@ if (args.includes('--version')) {
         fs.writeFileSync(path.join(root,'fixture'),JSON.stringify({...mode,actor:null}))
         return reply({})
       case 'thread/read': return reply({thread})
-      case 'thread/start':case 'thread/resume':return reply({thread,cwd,sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'on-request',approvalsReviewer:'user'})
+      case 'thread/start':case 'thread/resume':return reply({thread,cwd,modelProvider:mode.actualProvider || 'openai',model:mode.actualModel || mode.model,
+        sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'on-request',approvalsReviewer:'user'})
       case 'turn/start':
         reply({turn:{id:'turn',status:'inProgress'}})
+        if (mode.failure) return send({method:'turn/completed',params:{threadId:thread.id,
+          turn:{id:'turn',status:'failed',error:{message:mode.failure+' sk-thisisatestsecretvalue'}}}})
         send({method:'item/completed',params:{threadId:thread.id,turnId:'turn',item:{id:'final',type:'agentMessage',phase:'final_answer',text:'OK'}}})
         return send({method:'turn/completed',params:{threadId:thread.id,turn:{id:'turn',status:'completed'}}})
       default:process.exit(56)

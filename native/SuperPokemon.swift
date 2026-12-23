@@ -83,6 +83,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     var small = false
     var testing = false
     var practicing = false
+    var toolBubble = false
 
     init(_ root: String, _ show: Bool, _ test: String?) {
         webRoot = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
@@ -197,6 +198,13 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             }
             return
         }
+        if message["type"] as? String == "toolTip" {
+            if !practicing, let phase = message["phase"] as? String,
+               ["", "waiting", "confirm", "installed", "verified", "response"].contains(phase) {
+                send(["type":"toolTip","phase":phase],to:pet)
+            }
+            return
+        }
         if message["type"] as? String == "practice" {
             let phase = message["phase"] as? String
             practicing = phase != nil
@@ -228,7 +236,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             item?.button?.title = n > 0 && !quiet ? " \(min(n,99))" : ""
             item?.menu = menu()
             first = false
-            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden","practiceTips"]
+            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden","practiceTips","toolTips"]
             var reduced = data.filter { fields.contains($0.key) }
             let bubble = data["bubble"] as? [String:Any]
             reduced["touchText"] = bubble?["touch"] as? String
@@ -258,6 +266,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             if action == "bubble" {
                 hit.bubble = data["on"] as? Bool ?? false
                 hit.bubbleTip = data["tip"] as? Bool ?? false
+                toolBubble = data["tool"] as? Bool ?? false
             }
             return
         }
@@ -272,7 +281,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         switch action {
         case "officialPage":
             let pages = ["signup":"https://chatgpt.com/", "pricing":"https://developers.openai.com/codex/pricing/",
-                         "regions":"https://help.openai.com/en/articles/7947663-chatgpt-supported-countries",
+                         "regions":"https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories",
                          "keys":"https://platform.openai.com/api-keys"]
             if testFolder == nil, let page = pages[data["page"] as? String ?? ""], let url = URL(string:page) {
                 NSWorkspace.shared.open(url)
@@ -371,7 +380,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     }
     func hover(_ on: Bool) { send(["type":"hover", "on":on], to:pet) }
     func touch(open: Bool) {
-        if open { showBoard(); send(["type":"latest","tip":hit.bubbleTip],to:main) }
+        if open { showBoard(); send(["type":"latest","tip":hit.bubbleTip,"tool":toolBubble],to:main) }
         else { send(["type":"touch"], to:pet) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

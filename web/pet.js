@@ -5,6 +5,8 @@
   let state = { skin:'皮卡丘', mood:'idle', nickname:'皮卡丘' }, images, last, temporary, timer, showing, guided
   const practiceTips = {findings:'练习 · 点开文件依据', permission:'练习 · 请核对改动',
     review:'练习 · 差异已就绪',complete:'离线练习完成啦！'}
+  const toolTips={installed:'AI 工具已安装',waiting:'请在浏览器登录',confirm:'请选择验证方式',
+    verified:'AI 连接已验证',response:'工具已响应，请核对'}
   const quiet = () => state.hidden || state.quiet > Date.now()
   const messages = { success:'任务已完成', error:'有一项工作未完成', message:'收到新消息', attention:'有件事需要你确认',
     goal:'新目标等待确认',proposal:'有新任务待确认', note:'有笔记待审核', plan:'分工已就绪',
@@ -13,15 +15,15 @@
     mission_final:'等待最终验收',mission_done:'超级任务已完成' }
   const notice = event => event.text || (event.kind==='attention' && state.counts?.requests ?
     state.counts.questions?'会话等待补充信息':'会话等待审批':'') || messages[event.kind] || '工作台有新动态'
-  function speak(text, duration = 3800, mood, eventId) {
+  function speak(text, duration = 3800, mood, eventId, tool=false) {
     clearTimeout(timer)
-    guided = false
+    guided = tool?'tool':false
     showing = eventId
     temporary = mood
     speech.firstChild.textContent = text
     speech.classList.toggle('on', !!text)
     const tip = !!text && !eventId && !!state.touchText
-    window.webkit?.messageHandlers.superPokemon.postMessage({action:'bubble',data:{on:!!text,tip}})
+    window.webkit?.messageHandlers.superPokemon.postMessage({action:'bubble',data:{on:!!text,tip,...(tool?{tool:true}:{})}})
     render()
     if (text) timer = setTimeout(() => speak(''),duration)
   }
@@ -30,6 +32,12 @@
     badge.textContent = !quiet() && state.unread ? Math.min(99,state.unread) : ''
   }
   window.receive = msg => {
+    if (msg.type === 'toolTip') {
+      if (guided==='tool') speak('')
+      const text=toolTips[msg.phase]
+      if (text && !showing && !quiet() && state.toolTips)
+        speak(text,4800,['verified','installed'].includes(msg.phase)?'success':'waiting',null,true)
+    }
     if (msg.type === 'practice') {
       if (guided) speak('')
       const tip=practiceTips[msg.phase]
@@ -43,7 +51,7 @@
       const old = state
       state = msg.state
       const e = state.latest
-      if (quiet() || (guided && !state.practiceTips) || (showing && showing !== e?.id)) speak('')
+      if (quiet() || (guided && !(guided==='tool'?state.toolTips:state.practiceTips)) || (showing && showing !== e?.id)) speak('')
       else if (showing) speech.firstChild.textContent = notice(e)
       else if (old.touchText !== state.touchText || old.hoverText !== state.hoverText) speak('')
       if (e && e.id !== last && !quiet() && (!last || e.id > last) &&

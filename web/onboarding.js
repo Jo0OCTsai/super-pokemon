@@ -4,21 +4,31 @@ window.Guide = (() => {
   const host = document.getElementById('guide')
   let screen, tools, agent, project, scan, prompt, preview, practice, practicePrompt, serial=0, busy=false
   let catalog,focus,confirmation,poll,returnDraft,service='unsure'
-  const detected = () => tools.filter(t=>t.detected && (!t.connected || t.available || t.source==='external' && t.state==='detected'))
+  const detected = () => tools.filter(AITools.canChoose)
   const focused=()=>tools.find(t=>t.instance===focus)
   function applyCatalog(data) {
     catalog=data
     tools=data.tools
+    state.onboarding.tools=tools
   }
   async function refreshOperation() {
     const view=screen,token=serial
     try {
       const data=await rpc('toolStatus')
       if (token!==serial || screen!==view || busy) return
-      if (catalog.operation?.id!==data.operation?.id || catalog.operation?.phase!==data.operation?.phase ||
-          catalog.operation?.percent!==data.operation?.percent) {
+      if (catalog.operation?.id!==data.operation?.id || catalog.operation?.phase!==data.operation?.phase) {
         applyCatalog(data)
-        return show(view)
+        return show(view==='manage' && !focused()?'tools':view)
+      }
+      // A long transfer must not reset scrolling or take keyboard focus
+      // away from the cancel button on every percentage point.
+      if (catalog.operation?.percent!==data.operation?.percent) {
+        catalog.operation=data.operation
+        const progress=host.querySelector('#toolProgress')
+        if (progress) {
+          progress.value=data.operation.percent
+          host.querySelector('#toolPercent').textContent=data.operation.percent+'%'
+        }
       }
     } catch (error) { if (token===serial) reportError(error) }
     finally { if (token===serial && view===screen && catalog?.operation) schedule() }
@@ -235,9 +245,12 @@ window.Guide = (() => {
         }
         case 'manage':
           focus=arg
-          if (!focused()?.connected) throw new Error('请重新检测工具。')
+          if (!focused()) throw new Error('请重新检测工具。')
           return show('manage')
         case 'site': return await rpc('officialPage',{page:arg})
+        case 'retryInstall':
+          confirmation={action:catalog.result.action,version:catalog.result.version}
+          return show('confirm')
         case 'confirm':
           confirmation={action:arg,version:arg==='repair'?catalog.installed:val('toolVersion') || catalog.releases[0].version}
           return show('confirm')
@@ -252,7 +265,7 @@ window.Guide = (() => {
         case 'select':
           if (detected().includes(tools[arg])) return await useTool(tools[arg])
           return
-        case 'useTool': if (focused()?.available) return await useTool(focused());return
+        case 'useTool': if (detected().includes(focused())) return await useTool(focused());return
         case 'resume': return await resumeDraft(Number(arg))
         case 'changeProject': return show('project')
         case 'project': if(returnDraft) return await resumeDraft(returnDraft.id)
@@ -300,10 +313,16 @@ window.Guide = (() => {
     if (practice) {
       practice=practicePrompt=null
       show('welcome')
+    } else if (['tools','manage','confirm'].includes(screen)) {
+      // A start reply can race window closure. Reattach to the daemon's
+      // operation instead of leaving a stale confirmation on screen.
+      if (screen==='confirm') show('manage')
+      void refreshOperation()
     }
   }
   host.addEventListener('change',event=>{
     if(event.target.id==='toolService') { service=val('toolService');show('tools') }
+    if(event.target.id==='toolTips') rpc('toolTips',{on:event.target.checked}).catch(reportError)
     if(event.target.id==='practiceTips') rpc('practiceTips',{on:event.target.checked}).catch(reportError)
   })
   function connect(job,value) {

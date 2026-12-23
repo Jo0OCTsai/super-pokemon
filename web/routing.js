@@ -86,7 +86,7 @@ function resetRouting() {
 function applySuggestion(route) {
   draft.suggestion=route
   $('#space').value=route.space||''
-  $('#agent').innerHTML=options(draftAgents(space(route.space)),draft.requestedAgent||route.agent)
+  $('#agent').innerHTML=draftOptions(space(route.space),route.agent)
   // Refresh eligible cards without replacing a saved explanation or treating
   // the old model reply as a new recommendation.
   const saved=draft.route?.recommendation

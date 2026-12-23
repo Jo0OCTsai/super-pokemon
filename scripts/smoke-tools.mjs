@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Store } from '../src/store.mjs'
 import { perform } from '../src/app.mjs'
 import { Workers } from '../src/execution.mjs'
+import { newSession, sendMessage } from '../src/sessions.mjs'
 import { toolsFor } from '../src/tools.mjs'
 import { toolInstance, managedId, externalId } from '../src/tool-registry.mjs'
 import { release, profilePath, supported, versions } from '../src/tool-install.mjs'
@@ -29,7 +30,7 @@ if (process.argv[2]!=='--child') {
   const home=process.cwd()
   assert.match(home,/\/spm-codex-test-[a-zA-Z0-9]{6}$/)
   assert.equal(home,process.env.HOME)
-  const store=new Store(join(home,'profile'))
+  const store=new Store(join(home,'中文 资料库'))
   const manager=toolsFor(store)
   const calls=[]
   const server=createServer(async(req,res)=>{
@@ -38,7 +39,8 @@ if (process.argv[2]!=='--child') {
     // The current CLI tries a WebSocket upgrade before falling back to SSE.
     if (req.method==='GET') {res.writeHead(426);res.end();return}
     if (!req.url.endsWith('/responses')) {res.writeHead(404);res.end();return}
-    calls.push(body.includes('Reply only with OK')?'probe':body.includes('检查天气')?'task':'unexpected')
+    calls.push(body.includes('Reply only with OK')?'probe':body.includes('检查天气')?'task':body.includes('下一轮')?'resume':
+      body.includes('会话测试')?'session':'unexpected')
     res.writeHead(200,{'Content-Type':'text/event-stream'})
     const stream=(type,data)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n')
     const response={id:'resp_spm',object:'response',status:'in_progress',output:[],model:'gpt-5'}
@@ -61,6 +63,24 @@ if (process.argv[2]!=='--child') {
     assert.ok(pin)
     return {url,status:200,body:createReadStream(join(process.argv[3],pin+'.tgz'))}
   }
+  const loginAndCancel=async instance=>{
+    const check=()=>run('check',null,instance)
+    const initial=await check()
+    assert.equal(initial.state,'signedOut')
+    assert.equal(initial.official,true)
+    let opened=false
+    const {operation}=manager.start({action:'login',instance,stamp:manager.status().stamp,confirm:true},url=>{
+      opened=new URL(url).origin==='https://auth.openai.com'
+    })
+    const done=manager.op.done
+    for(let n=0;n<200 && manager.op && !opened;n++) await delay(50)
+    assert.ok(opened)
+    manager.cancel(operation.id)
+    await done
+    assert.equal(manager.status().result.state,'loginCancelled')
+    assert.equal((await check()).state,'signedOut')
+    console.log('✓ '+instance+' · 官方账号接口、授权地址和取消，未打开浏览器')
+  }
   try {
     const [next,previous]=versions
     assert.equal((await run('install',previous)).version,previous)
@@ -74,6 +94,9 @@ if (process.argv[2]!=='--child') {
     assert.equal(repaired.version,next)
     const bin=join(home,'codex')
     copyFileSync(repaired.path,bin)
+    assert.equal(manager.status().tools.filter(t=>t.id==='codex' && t.detected).length,2)
+    await loginAndCancel(managedId)
+    assert.ok(!existsSync(join(profilePath(store),'auth.json')))
     assert.equal((await run('uninstall')).detected,false)
     assert.ok(existsSync(bin) && existsSync(profilePath(store)))
     console.log('✓ 两个官方包经完整校验，升级、双向回退、损坏检测、修复与卸载，保留外部程序和独立资料')
@@ -84,26 +107,14 @@ if (process.argv[2]!=='--child') {
     const config=['cli_auth_credentials_store = "file"','model = "gpt-5"']
     writeFileSync(join(dir,'config.toml'),config.join('\n'))
     const check=()=>run('check',null,externalId)
-    assert.equal((await check()).state,'signedOut')
-    let opened=false
-    const {operation}=manager.start({action:'login',instance:externalId,stamp:manager.status().stamp,confirm:true},url=>{
-      opened=new URL(url).origin==='https://auth.openai.com'
-    })
-    const done=manager.op.done
-    for(let n=0;n<200 && manager.op && !opened;n++) await delay(50)
-    assert.ok(opened)
-    manager.cancel(operation.id)
-    await done
-    assert.equal(manager.status().result.state,'loginCancelled')
-    assert.equal((await check()).state,'signedOut')
-    console.log('✓ 真实 App Server 未登录、启动浏览器授权流程、取消后重读，未打开浏览器')
+    await loginAndCancel(externalId)
     writeFileSync(join(dir,'config.toml'),[...config,'openai_base_url = "http://127.0.0.1:'+server.address().port+'/v1"'].join('\n'))
     const login=spawnSync(bin,['login','--with-api-key'],{input:'sk-fixture-only-local\n',timeout:10000})
     assert.equal(login.status,0)
     assert.equal((await check()).state,'signedIn')
     assert.deepEqual(calls,[])
-    assert.equal((await run('verify',null,externalId)).state,'verified')
-    const path=join(home,'weather')
+    assert.equal((await run('verify',null,externalId)).state,'localResponse')
+    const path=join(home,'城市 天气')
     mkdirSync(path)
     const project=perform(store,'addProject',{path,stamp:perform(store,'inspectProject',{path}).stamp})
     const input={space:project.id,agent:'codex',instance:externalId,prompt:'检查天气'}
@@ -111,14 +122,26 @@ if (process.argv[2]!=='--child') {
     assert.deepEqual(calls,['probe'])
     const edits={...input,id:draft.id}
     perform(store,'dispatch',{...edits,stamp:perform(store,'context',edits).stamp})
-    const workers=new Workers(store)
-    workers.tick()
-    await Promise.all([...workers.active.values()].map(w=>w.task))
-    await workers.close()
+    const drain=async()=>{
+      const workers=new Workers(store)
+      workers.tick()
+      await Promise.all([...workers.active.values()].map(w=>w.task))
+      await workers.close()
+    }
+    await drain()
     assert.equal(store.job(draft.id).status,'succeeded')
     assert.deepEqual(calls,['probe','task'])
     assert.equal(toolInstance(store,externalId).lastCheck.source,'task')
-    console.log('✓ 真实 Codex 使用隔离测试凭据经本地回环完成单次验证和已确认任务，未访问云端模型')
+    assert.equal(toolInstance(store,externalId).execution,'localResponse')
+    const session=newSession(store,{...input,text:'会话测试'})
+    await drain()
+    assert.equal(perform(store,'session',{id:session.id}).turns[0].status,'succeeded')
+    sendMessage(store,{id:session.id,text:'下一轮'})
+    await drain()
+    assert.deepEqual(calls,['probe','task','session','resume'])
+    assert.equal(toolInstance(store,externalId).lastCheck.source,'session')
+    assert.equal(toolInstance(store,externalId).execution,'localResponse')
+    console.log('✓ 真实 Codex 使用隔离测试凭据经本机回环完成探针、已确认任务和两轮会话。未验证云端模型')
   } finally {
     await manager.close()
     server.closeAllConnections()

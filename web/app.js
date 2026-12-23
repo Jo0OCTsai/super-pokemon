@@ -43,6 +43,13 @@ const draftAgents = (s,copyOnly=false) => s?.runner ? agentOptions(s).map(([id,n
   s.environmentAgents?.[id]?' · 独立环境 '+s.environmentAgents[id]:' · 未授权')]) :
   s ? copyOnly?agentOptions(s):localAgents(s) : [['','按工作区推荐'],...agentOptions(s)]
 const draftChoices = (s,deferred) => deferred && s ? [['','选择 AI 工具'],...draftAgents(s)] : draftAgents(s)
+function draftOptions(s,agent) {
+  const choices=draftChoices(s,draft.deferred && !draft.requestedAgent)
+  // The browser otherwise selects the first option for a missing instance.
+  if (AITools.selection(draft.requestedAgent).instance && !choices.some(([id])=>id===draft.requestedAgent))
+    return '<option value="" disabled selected>此处无法使用原工具，请重新选择</option>'+options(choices)
+  return options(choices,draft.requestedAgent || (draft.deferred?'':agent))
+}
 const quiet = () => state.quiet > Date.now()
 const sprite = (mood='idle') => `<div class="sprite" data-pose="${mood}"></div>`
 const formatTime = t => new Date(t).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
@@ -138,6 +145,7 @@ window.receive = message => {
       updateDraft(true).catch(report)
     }
   } else if(message.type === 'latest' && !modal.open && !Guide.active()) {
+    if(message.tool && !state.demo) return Guide.handle('guide/tools')
     if(message.tip && !state.bubble) return
     const target = message.tip && state.bubble?.target
     if(target==='proposed') return navigate('home','','proposed')
@@ -178,7 +186,7 @@ function renderRail() {
   $('#top').innerHTML = `<div class="flex"><h1 class="ell">${esc(title)}</h1>
     ${page==='home'&&!focusSpace ? `<small class="date">${new Date().toLocaleDateString('zh-CN',{month:'short',day:'numeric',weekday:'short'})}</small>` : ''}</div>
     <div class="group">${state.demo?chip('演示模式'):''}
-    ${page==='home' && !state.demo?action('guide/welcome','上手引导','link','leaf'):''}
+    ${page==='home' && !state.demo?group(action('guide/tools','AI 工具','link','layers'),action('guide/welcome','上手引导','link','leaf')):''}
     ${page==='plans' && state.spaces.length ? action('mission/new','新建超级任务','btn','plus'):''}
     ${page==='sessions' && state.spaces.length ? action('chat/new','新建会话','btn','plus'):''}
     ${page==='environments'?action('copy/new','新建环境','btn','plus'):''}
@@ -612,16 +620,15 @@ async function saveWorkspace() {
 function scopeSummary(s,agent,info=state.agents[agent]) {
   if (!s) return notice('输入任务内容，或从下方选择一个工作区。','branch')
   if (!agent) return notice('可以先查看资料。关闭会保留原草稿，选择 AI 工具后才能分发。','leaf')
-  const text=`<b>${esc(s.label)} · ${esc(agentLabel(agent))} · ${modes[s.mode]}</b>
+  const text=`<b>${esc(s.label)} · ${esc(info?.instance?AITools.title(info):agentLabel(agent))} · ${modes[s.mode]}</b>
+    ${info?.instance?`<small><strong>${esc(AITools.scope(info,s))}</strong></small>${hint(info.version+' · '+(info.model || '默认模型'))}`:''}
     <small class="path">${esc(environment(s))} → ${esc(showRoot(s))}</small>
     ${s.runner?`<small class="path">实例 ${esc(s.runnerId)} · 固定版本 ${esc(s.agentVersion)} · 断线后可在节点继续运行</small>`:''}
-    <small>执行输出 · ${info?.protocol==='text'||s.output==='text'?'文本模式，仅记录执行状态':'结构化活动，需目标 CLI 支持'}</small>
+    <small>执行输出 · ${info?.protocol==='text'||s.output==='text'?'文本模式，仅记录执行状态':'活动详情取决于工具支持'}</small>
     ${s.containerId?'<small class="path">容器 ID　<span class="mono container-id">'+esc(s.containerId)+'</span></small>':''}
     ${s.resource?hint('共享资源 · '+s.resource):''}
     <small>${s.personal?'将按相关性附带个人资料':'不附带个人资料'} · ${s.environment?'不读取原目录草稿':s.policy==='hybrid'?s.refs.length+' 条工作区引用':'仅工作区笔记'}</small>`
   const extra=[]
-  if(info?.instance) extra.push(AITools.title(info)+' '+info.version+' · '+(info.method==='apiKey'?'OpenAI API 按量计费':'ChatGPT 套餐额度')+
-    ' · '+(info.model || '默认模型')+(info.provider==='loopback'?'。可能读取项目并把资料发给本机配置的服务。':'。可能读取项目并把资料发给 OpenAI。'))
   if(info?.custom) extra.push('自定义程序自行决定权限。')
   if(info?.argv) extra.push('ZCode 的任务和上下文会短暂出现在目标机的进程参数中。')
   if(s.mode==='work') extra.push('允许目标 Agent 尝试修改工作区。')
@@ -667,6 +674,11 @@ async function updateDraft(recommend) {
     applySuggestion(result.route)
   }
   const s=space(val('space')), {agent,instance}=AITools.selection(val('agent'))
+  if(!agent && AITools.selection(draft.requestedAgent).instance) {
+    $('#scopeSummary').innerHTML=notice('原工具在当前环境不可用，请重新选择项目或工具。','shield','warm')
+    $('#preview').innerHTML=$('#envPicker').innerHTML=''
+    return
+  }
   CopyChoice.mount(s,instance || agent,draft.environment)
   if (!CopyChoice.ready()) {
     $('#scopeSummary').innerHTML=''
@@ -705,7 +717,8 @@ function jobDraft(job={},target='',resume=null,chosen) {
   const choices=job.environment?draftAgents(s,true):draftChoices(s,deferred)
   if (selectedTool?.includes(':') && !choices.some(([id])=>id===selectedTool))
     choices.push([selectedTool,selectedTool==='codex:managed'?'Codex · 托管 · 请检查':'Codex · 外部 · 请检查'])
-  draft={...job,deferred,fixed:!!selected,direct:!!selected && !job.id,requestedAgent:resume?.agent??(!selected && job.agent),
+  draft={...job,deferred,fixed:!!selected,direct:!!selected && !job.id,
+    requestedAgent:AITools.selection(selectedTool).instance || chosen || resume?.agent || (selected?null:job.agent),
     suggestion:job.route?.followup||job.route?.recommendation}
   const prompt=area('任务内容','prompt',resume?.prompt??job.prompt,'描述要完成的事、交付物和验收标准…')
   const details=job.id?group(chip(sourceLabel(job.origin)),hint('任务 #'+job.id+(job.parent?' · 重试 #'+job.parent:''))):''
@@ -1031,8 +1044,7 @@ document.addEventListener('change',event=>{
       draft.fixed=!!s
       if(!s) draft.direct=false
       else if(!draft.id && !val('prompt').trim()) draft.direct=true
-      const deferred=draft.deferred && s && !draft.requestedAgent
-      $('#agent').innerHTML=options(draftChoices(s,deferred),deferred?'':draft.requestedAgent||s?.agent)
+      $('#agent').innerHTML=draftOptions(s,s?.agent)
       $('#route').textContent=s?'已指定工作区':'按任务内容推荐'
     }
     updateDraft(!draft.fixed).catch(report)
