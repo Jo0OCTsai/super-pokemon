@@ -187,11 +187,28 @@ async function updateDraft(recommend) {
   if (save) save.disabled=true
   draft.stamp=null
   const tick=++revision,prompt=val('prompt'),active=()=>tick===revision && currentSheet?.kind==='draft'
+  const reroute=(recommend || draft.routedPrompt!==prompt) && !draft.fixed && !draft.routeToken
+  // Invalidate the previous scope synchronously. It must not be possible to
+  // submit/reopen an old routing grant while intent resolution is in flight.
+  if (reroute) $('#scopeSummary').replaceChildren()
+  // A lookup has no execution target. Resolve it before recommendations,
+  // document retrieval, semantic routing or program inspection.
+  const local=!draft.id && !draft.parent && !draft.environment && !draft.routeToken && prompt.trim() && draft.asTask!==prompt?
+    await rpc('progressIntent',{prompt,batch:draft.batch,space:draft.fixed?val('space'):undefined}):null
+  if (!active()) return
+  draft.intent=local
+  $('#taskIntent').innerHTML=local?Progress.intent(local):''
+  for (const element of [$('#taskIdeas'),$('.task-fields'),$('#scopeSummary'),$('#preview'),$('#harnessDetails'),$('#sendNow'),save])
+    if (element) element.hidden=!!local
+  if (local) {
+    draft.intentPrompt=prompt
+    $('#taskAdvanced').hidden=true
+    return
+  }
   // A snapshot may arrive between compositionend and the project reply.
   // Never replace that pending lookup with a tool-only preview for an old
   // prompt or for an empty project.
-  if ((recommend || draft.routedPrompt!==prompt) && !draft.fixed && !draft.routeToken) {
-    $('#scopeSummary').innerHTML=''
+  if (reroute) {
     const id=!draft.space && !draft.parent?draft.id:null
     let result
     if (!prompt.trim()) result={route:{reason:draft.batch?'仅在本批已登记的项目内推荐。':'可以先描述任务，也可以直接选择项目。'}}
@@ -222,7 +239,11 @@ async function updateDraft(recommend) {
     $('#scopeSummary').innerHTML=''
     return
   }
+  // A tool-only refresh may finish after the user opened the route preview.
+  // Prompt changes clear the preview before any asynchronous lookup starts.
+  const expanded=$('#routingScope')?.open
   $('#scopeSummary').innerHTML=s?'':draft.batch?hint('仅在本批 '+draft.batch.length+' 个项目中按已确认资料匹配。'):routingHelp()
+  if (expanded && $('#routingScope')) $('#routingScope').open=true
   if (!s) {
     if (save) save.disabled=!prompt.trim() || !!draft.parent
     return
@@ -290,6 +311,7 @@ function jobDraft(job={},target='',resume=null,chosen) {
     `${job.id && job.origin!=='manual'?group(chip(sourceLabel(job.origin)),hint(details)):job.parent?hint(details):''}
     ${recheck}${planLink(job)}
     <section class="task-input">${prompt}<div class="tags" id="taskIdeas"></div></section>
+    <div id="taskIntent" role="status"></div>
     <section class="task-fields">
       <div class="cols">
         <div>${select(label,'space',[['','按内容推荐'],...all],selected)}
@@ -399,6 +421,7 @@ async function taskAction(key,arg) {
 }
 async function saveDraft(send) {
   const current=draft, values=draftValues()
+  if (current.intent) throw Error('请先选择查看记录或按普通任务准备。')
   if (current.busy) return
   if (values.space && !current.stamp) throw new Error('请等待本机预览完成。')
   current.busy=true

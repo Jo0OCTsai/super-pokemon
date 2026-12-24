@@ -14,6 +14,8 @@ import { environmentRow } from '../src/environment-ledger.mjs'
 import { missionReport } from '../src/mission-report.mjs'
 import { resourceLock, sha } from '../src/environment-fs.mjs'
 import { handoffAction, incoming } from '../src/handoffs.mjs'
+import { progressReader } from '../src/progress-reader.mjs'
+import { progressQuery } from '../src/progress.mjs'
 
 const username=process.env.SPM_TEST_PRIVATE_SSH==='1'
 const dev="require('fs').writeFileSync('file.txt','verified\\n');require('fs').writeFileSync('data.bin',require('crypto').randomBytes(280000));console.log('done')"
@@ -102,6 +104,23 @@ test('v4 本机 → Runner，多块数据中断和发布回执丢失，核对后
   assert.equal(f.launched().length,1)
   assert.equal(readFileSync(join(f.root,'file.txt'),'utf8'),'uncommitted')
   assert.equal(readFileSync(join(f.repo,'file.txt'),'utf8'),'local dirty')
+  // The desktop's isolated reader can verify the Runner receipt without
+  // contacting the node or fetching any remote attachments.
+  const messages=f.messages.length
+  const reader=progressReader(db)
+  try {
+    const view=await reader.read('progressQuery',{view:'current'})
+    const item=view.items.find(i=>i.id===f.id)
+    assert.equal(item.state,'confirm')
+    assert.equal(item.needsVerify,false)
+    assert.equal(item.needsReview,false)
+    assert.equal(item.facts.find(r=>r.kind==='testPass').job,b.job)
+    assert.equal(item.facts.find(r=>r.kind==='reviewPass').inputs[0],a.artifact)
+    const text=await reader.read('progressReport',{share:true})
+    assert.match(text.markdown,/受控测试通过/)
+    assert.doesNotMatch(JSON.stringify(text),/confirmed 280000|data\.bin|file\.txt|remote|runner_exit/)
+    assert.equal(f.messages.length,messages)
+  } finally { await reader.close() }
 })
 test('v4 交接锁占用时等待原副本，发布答复指向其他请求时只允许核实同一次交付',async t=>{
   const f=await across(t)
@@ -128,12 +147,24 @@ test('v4 交接锁占用时等待原副本，发布答复指向其他请求时�
     assert.equal(f.messages.filter(x=>x.method==='block').length,0)
     assert.equal(f.cursor('test').status,'delivering')
   } finally { release() }
-  const c=await f.waitFor('test','unverified',30000)
+  let c
+  try { c=await f.waitFor('test','unverified',30000) }
+  catch (error) {
+    t.diagnostic(JSON.stringify({now:Date.now(),effect:db.one("SELECT due,claimed,status,retries FROM effect_queue WHERE attempt=? AND kind='deliver'",a.id),
+      methods:f.messages.filter(m=>m.op==='handoff').map(m=>m.method).slice(-15)}))
+    throw error
+  }
   assert.equal(effect().status,'unknown')
   assert.equal(incoming(db,a.id)[0].status,'unverified')
   assert.equal(f.attempt('test').job,null)
   assert.equal(node.one('SELECT count(*) n FROM runs').n,0)
   assert.ok(environmentRow(node,a.environment).resources.receipt)
+  const messages=f.messages.length
+  const attention=progressQuery(db,{view:'current',filter:'unverified'})
+  assert.equal(attention.items[0]?.id,f.id)
+  assert.equal(attention.items[0].step,'test')
+  assert.equal(attention.counts.completed,0)
+  assert.equal(f.messages.length,messages)
   const action={step:'test',stepGeneration:c.generation,seal:f.version().seal}
   assert.throws(()=>f.act('retry',action),/失败或阻塞/)
   f.act('reconcile',action)

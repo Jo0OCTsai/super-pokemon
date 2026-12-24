@@ -71,7 +71,8 @@ void (async () => {
     await waitFor(ready,'取消生成')
     await click('bubbleTone/lively')
     scene('success')
-    assert($('#bubbleExample').textContent.includes('收工啦'),'切换语气和场景')
+    assert($('#bubbleExample').textContent.includes('来看看结果吧！') &&
+      !$('#bubbleExample').textContent.includes('已完成'),'切换语气，结果返回不宣称已交付')
     await click('generateBubbles')
     await click('dismiss')
     await delay(800)

@@ -43,6 +43,10 @@ function insert(db,m,a,up,kind,e,report) {
   const source=endpoint(origin,up)
   const target=endpoint(e,a)
   const scope={id,mission:m.id,revision:m.revision,source,target,kind,purpose:a.step}
+  // An upstream answer is a local candidate only. For multi-project
+  // comparison require a separate, explicit selection before any grant.
+  if (kind==='summary' && up.kind!=='approval' && (source.workspace && source.workspace!==target.workspace ||
+    a.kind==='summary' && m.spec.scope.spaces.length>1)) scope.selection='required'
   let content=null,artifact=null
   if (kind==='patch') {
     const r=artifactRow(db,up.artifact)
@@ -230,6 +234,7 @@ export function handoffAction(db,id,action,data) {
         check(h.kind==='summary','只允许编辑交接摘要')
         const content=safeText(data.content,'授权摘要',2000)
         const scope={...h.scope,sha256:sha(content),bytes:Buffer.byteLength(content)}
+        if (scope.selection) scope.selection='selected'
         for (const k of scopes) revoke(db,m,k,id)
         db.run("UPDATE handoffs SET scope=?,content=?,seal=?,generation=generation+1,status='requested',updated=? WHERE id=?",
           JSON.stringify(scope),content,stamp(scope),t,id)
@@ -238,6 +243,7 @@ export function handoffAction(db,id,action,data) {
         check(action==='approve' && Array.isArray(data.grants) && data.grants.length>0 && data.grants.length<=scopes.length &&
           data.grants.every(k=>scopes.includes(k)),'请分别选择读取、传输及作为输入')
         check(h.kind!=='report' || h.content && granted(db,m,'read',id,h.seal),'请先单独授权读取并核对指定报告')
+        check(h.scope.selection!=='required','请先选择本次允许交接的摘要，再确认接收方和权限')
         check(h.kind==='patch' || safeText(h.content,'交接内容',8000),'缺少交接内容')
         for (const k of data.grants) grant(db,m,k,id,h.seal)
         const complete=handoffRow(db,id).grants.length===scopes.length

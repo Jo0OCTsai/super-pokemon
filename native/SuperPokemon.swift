@@ -2,6 +2,30 @@ import AppKit
 import CryptoKit
 import WebKit
 import UniformTypeIdentifiers
+import Darwin
+
+// The web view can supply reviewed Markdown, never a destination path.
+// An exclusive 0600 open also refuses existing files and symbolic links.
+private func saveLocalReport(_ markdown: String, to url: URL) -> Bool {
+    guard url.isFileURL, url.pathExtension.lowercased() == "md",
+          let info = try? url.deletingLastPathComponent().resourceValues(forKeys: [.volumeIsLocalKey]),
+          info.volumeIsLocal == true else { return false }
+    let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return false }
+    let saved = Data(markdown.utf8).withUnsafeBytes { raw -> Bool in
+        guard let bytes = raw.baseAddress else { return false }
+        var offset = 0
+        while offset < raw.count {
+            let n = Darwin.write(fd, bytes.advanced(by: offset), raw.count - offset)
+            if n == -1 && errno == EINTR { continue }
+            guard n > 0 else { return false }
+            offset += n
+        }
+        return Darwin.fsync(fd) == 0
+    }
+    let closed = Darwin.close(fd)
+    return saved && closed == 0
+}
 
 // The only IPC is a pair of pipes to the parent. No server, screen recording or global key hooks.
 func post(_ message: [String: Any]) {
@@ -129,6 +153,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     var testing = false
     var practicing = false
     var toolBubble = false
+    var progressBubble: Int?
 
     init(_ root: String, _ show: Bool, _ test: String?) {
         webRoot = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
@@ -305,6 +330,10 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
                 ($0["seen"] as? Int) == 0 && (taskTips || !($0["job"] is Int) || $0["kind"] as? String == "attention")
             }) {
                 var latest = e.filter { ["id","kind","created"].contains($0.key) }
+                if let progress = data["progressNotice"] as? [String:Any],
+                   let id = e["id"] as? Int, progress["id"] as? Int == id {
+                    latest["progress"] = progress.filter { ["scene","count","show"].contains($0.key) }
+                }
                 if let id = e["id"] as? Int, id == bubble?["id"] as? Int {
                     latest["text"] = bubble?["text"] as? String
                 }
@@ -334,6 +363,13 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
                 hit.bubble = data["on"] as? Bool ?? false
                 hit.bubbleTip = data["tip"] as? Bool ?? false
                 toolBubble = data["tool"] as? Bool ?? false
+                progressBubble = nil
+                if let id = data["progress"] as? Int,
+                   let notice = state["progressNotice"] as? [String:Any],
+                   notice["id"] as? Int == id, notice["show"] as? Bool == true {
+                    progressBubble = id
+                    post(["action":"progressNotified","data":["id":id]])
+                }
             }
             return
         }
@@ -344,7 +380,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             send(["type":"reply","id":id,"error":"请检查输入格式。"],to:main)
             return
         }
-        if practicing && ["choose","vault","showConfig","toolStart","officialPage"].contains(action) { answer(); return }
+        if practicing && ["choose","saveProgressReport","vault","showConfig","toolStart","officialPage"].contains(action) { answer(); return }
         switch action {
         case "officialPage":
             let pages = ["signup":"https://chatgpt.com/", "pricing":"https://developers.openai.com/codex/pricing/",
@@ -382,6 +418,22 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
                 board.writeObjects(paths.map { NSURL(fileURLWithPath:$0, isDirectory:true) })
                 answer((main as? ProjectView)?.takeProjects(board) == true)
             }
+        case "saveProgressReport":
+            guard let text = data["text"] as? String, !text.isEmpty, text.utf8.count <= 2_000_000,
+                  data["confirmed"] as? Bool == true else { answer(false); return }
+            if let folder = testFolder {
+                answer(saveLocalReport(text, to: folder.appendingPathComponent("progress-test.md")))
+                return
+            }
+            let picker = NSSavePanel()
+            picker.nameFieldStringValue = "工作报告.md"
+            picker.allowedContentTypes = [UTType(filenameExtension:"md") ?? .plainText]
+            picker.canCreateDirectories = true
+            picker.message = "请选择本机的新文件名。不会覆盖已有文件。"
+            picker.beginSheetModal(for: board) { result in
+                guard result == .OK, let file = picker.url else { answer(); return }
+                answer(saveLocalReport(text, to: file))
+            }
         case "choose":
             let picker = NSOpenPanel()
             picker.canChooseFiles = data["images"] as? Bool == true
@@ -398,10 +450,17 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             if let path = state["configPath"] as? String { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:path)]) }
             answer()
         case "copy":
-            let paste = NSPasteboard.general
+            guard let text = data["text"] as? String else { answer(false); return }
+            // UI tests use a private pasteboard. Never read, replace or
+            // restore the user's clipboard while exercising this action.
+            let paste = testFolder == nil ? NSPasteboard.general : NSPasteboard.withUniqueName()
             paste.clearContents()
-            paste.setString(data["text"] as? String ?? "", forType:.string)
-            answer()
+            let ok = paste.setString(text, forType:.string)
+            if testFolder != nil {
+                let matches = ok && paste.string(forType:.string) == text
+                paste.releaseGlobally()
+                answer(matches)
+            } else { answer(ok) }
         case "capture":
             if testFolder != nil { capture(data["name"] as? String ?? "", id) }
         case "testPet":
@@ -461,7 +520,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
     }
     func hover(_ on: Bool) { send(["type":"hover", "on":on], to:pet) }
     func touch(open: Bool) {
-        if open { showBoard(); send(["type":"latest","tip":hit.bubbleTip,"tool":toolBubble],to:main) }
+        if open { showBoard(); send(["type":"latest","tip":hit.bubbleTip,"tool":toolBubble,"progress":progressBubble ?? 0],to:main) }
         else { send(["type":"touch"], to:pet) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

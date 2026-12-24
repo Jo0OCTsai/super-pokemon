@@ -2,7 +2,7 @@ import { join, resolve } from 'node:path'
 import { root } from '../src/common.mjs'
 
 // Keep the 1.0.0 acceptance kit intact while the milestone is in development.
-export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m4'))
+export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m5'))
 export const onboardingResources=[
   'bin/super-pokemon.mjs','src/runtime.mjs','src/demo.mjs','src/desktop.mjs','src/app.mjs',
   'src/onboarding.mjs','src/practice.mjs','src/jobs.mjs','src/spaces.mjs','src/login.mjs',
@@ -13,6 +13,10 @@ export const onboardingResources=[
   'src/project-files.mjs','src/project-match.mjs','src/router.mjs','web/discovery.js','web/discovery-view.js','web/discovery.css',
   'src/harness-policy.mjs','src/harness-capabilities.mjs','src/harness-selection.mjs','src/task-transfer.mjs','web/harness.js',
   'src/task-flow.mjs','src/evidence.mjs','src/memory.mjs','web/task.js','web/result.js','web/task.css',
+  'src/progress.mjs','src/progress-schema.mjs','src/progress-time.mjs','src/progress-activity.mjs',
+  'src/progress-evidence.mjs','src/progress-workflows.mjs','src/progress-report.mjs','src/progress-reader.mjs',
+  'src/progress-git.mjs','src/progress-git-worker.mjs','src/progress-tips.mjs','src/progress-demo.mjs','src/collaboration.mjs',
+  'web/progress.js','web/progress.css','web/collaboration.js',
 ]
 export const onboardingGuides=[
   'examples/移动端/README.md','examples/移动端/Package.swift',
@@ -21,6 +25,14 @@ export const onboardingGuides=[
   'docs/harness-selection.md','docs/verification-m2a.md',
   'docs/project-discovery.md','docs/discovery-guide.md','docs/verification-m2b.md',
   'docs/p0-review-m4.md','docs/m4-design.md','docs/harness-capabilities.md','docs/harness-guide.md','docs/verification-m4.md',
+  'docs/m5-design.md','docs/progress-guide.md','docs/verification-m5.md','examples/m5-collaboration.md',
+  'examples/m5-orders/verification.json',
+  ...['backend','console','mobile'].flatMap(project=>['order.json','order.mjs','check-order.mjs']
+    .map(file=>'examples/m5-orders/'+project+'/'+file)),
+  'docs/screens/pet-m5-verify.png',
+  ...['home','cold','cold-small','git-small','query-small','overview','overview-small','picker-small',
+    'evidence-small','check-small','continue-small','report','share-small','scope','contract-plan','excerpt',
+    'grants-small','comparison','delivery-plan','final-proof','final-small','practice-start','practice-comparison'].map(name=>'docs/screens/m5-'+name+'.png'),
   'docs/first-task.md','docs/verification-m3.md','docs/screens/pet-m3-result.png',
   ...['before-m1-welcome-small','before-m3-no-tools','before-m3-preview','before-m3-failure-small',
     'after-welcome','after-welcome-small','after-preview','after-failure-small','after-no-tools','after-docs-small',

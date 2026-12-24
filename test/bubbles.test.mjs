@@ -108,7 +108,7 @@ test('会话、消息与任务只影响状态文案，不传标题、正文、�
   assert.equal(bubble().touch,'1 项工作进行中\n'+lines.busy)
   settle(store,job.id,'succeeded','执行内容，不公开')
   assert.equal(bubble().target,'latest')
-  assert.equal(bubble().text,'任务已完成\n'+lines.success)
+  assert.equal(bubble().text,'结果已返回\n'+lines.success)
   assert.equal(snapshot(store).jobs.length,1)
   for(const action of ['quiet','hidden']) {
     perform(store,action,{on:true})

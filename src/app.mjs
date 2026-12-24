@@ -1,6 +1,15 @@
 import { proposalInfo } from './mission-proposals.mjs'
+import { progressChoice, progressHome, progressQuery } from './progress.mjs'
+import { progressIntent } from './progress-time.mjs'
+import { confirmProgress, resultCheckStatus } from './progress-evidence.mjs'
+import { progressReport } from './progress-report.mjs'
+import { previewGit, inspectGit } from './progress-git.mjs'
+import { trusted } from './environment-ledger.mjs'
+import { collaborationOptions, collaborationPreview } from './collaboration.mjs'
+import { intervals, progressNotice, recordNotice, reminderSettings } from './progress-tips.mjs'
+import { loadOrderExercise } from './demo.mjs'
 import { missionApi, missionBoard } from './mission-view.mjs'
-import { sessionList, sessionOptions, sessionChoices, sessionDetail, newSession, sendMessage, changeSession,
+import { sessionList, sessionWindow, sessionOptions, sessionChoices, sessionDetail, newSession, sendMessage, changeSession,
   requestList, requestInfo, answerRequest } from './sessions.mjs'
 import { environmentBoard, environmentHistory, environmentList, environmentTemplates, capabilitiesFor, environmentAction, artifactAction,
   artifactList, orphans, previewEnvironment, createEnvironment } from './environments.mjs'
@@ -45,7 +54,7 @@ function boardState(store) {
   const notes = recentNotes(store)
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
   const sessions = store.many("SELECT * FROM sessions WHERE phase<>'idle' AND touched>? ORDER BY touched DESC", now() - 3600_000)
-  const managedSessions=sessionList(store)
+  const {items:managedSessions,next:olderSessions}=sessionWindow(store)
   const {environments,environmentHistory}=environmentBoard(store)
   const missions=missionBoard(store)
   const requests=requestList(store)
@@ -73,16 +82,17 @@ function boardState(store) {
   const hidden = store.get('hidden', false)
   const smartBubbles = bubbleSettings(store)
   const taskTips=store.get('taskTips',true)
+  const reminder=progressNotice(store,events.find(e=>!e.seen && (taskTips || !e.job || e.kind==='attention')))
   counts.missions=missions.pending.length+missions.requests.length
   const waiting = counts.missions || counts.requests || counts.unverified || sessions.some(s => s.phase !== 'busy')
   const activity = monitor.running.length || sessions.length
   const mood = quiet > now() ? 'sleep' : waiting ? 'waiting' : activity ? 'busy' :
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
-    spaces, jobs, plans, missions, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
+    spaces, jobs, plans, missions, notes, events, sessions, managedSessions, olderSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     harnessPreference:globalPreference(store),directoryHint, onboarding:onboarding(store,agents,spaces.length||jobs.length||plans.length||notes.length||events.length,directoryHint),
     practiceTips:store.get('practiceTips',true),
-    toolTips:store.get('toolTips',true),taskTips,
+    toolTips:store.get('toolTips',true),taskTips,...reminderSettings(store),progressNotice:reminder,
     agents, services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
     smartBubbles, bubbleTones:Object.entries(bubbleTones),
@@ -101,9 +111,29 @@ export function perform(store, action, data = {},openLogin) {
   if (/^discovery/.test(action)) return discoveryApi(store,action,data)
   if (/^(mission|handoff)/.test(action)) return missionApi(store,action,data)
   switch (action) {
+    case 'progressIntent': trusted(); return store.read(()=>progressIntent(store,data))
+    case 'progressDemo': trusted(); return loadOrderExercise(store)
+    case 'progressHome': return progressHome(store)
+    case 'progressQuery': return progressQuery(store,data)
+    case 'progressChoice': return progressChoice(store,data)
+    case 'progressConfirm': return confirmProgress(store,data)
+    case 'progressReport': return progressReport(store,data)
+    case 'progressGitPreview': return previewGit(store,data)
+    case 'progressGitInspect': return inspectGit(store,data)
+    case 'progressCollaboration': return store.read(()=>collaborationOptions(store,data))
+    case 'progressPlan': return store.read(()=>collaborationPreview(store,data))
+    case 'progressNotified': return recordNotice(store,id)
+    case 'progressInterval':
+      trusted()
+      check(intervals.includes(data.minutes),'请核对提醒间隔')
+      return store.set(action,data.minutes)
     case 'onboarding':
       check(['skipped','completed'].includes(data.status),'无效的引导状态')
       return store.set('onboarding',data.status)
+    case 'progressTips':
+      trusted()
+      check(typeof data.on==='boolean','请选择是否开启提醒')
+      return store.set(action,data.on)
     case 'practiceTips':
     case 'taskTips':
     case 'toolTips':
@@ -161,7 +191,7 @@ export function perform(store, action, data = {},openLogin) {
     case 'artifacts': return artifactList(store,data.environment)
     case 'artifactSummary': case 'artifactShow': case 'artifactDiff': case 'artifactExport': case 'artifactAccept':
       return artifactAction(store,action,data)
-    case 'sessions': return sessionList(store,data)
+    case 'sessions': return data.window===true?sessionWindow(store,data):sessionList(store,data)
     case 'sessionOptions': return data.detailed?store.read(()=>sessionChoices(store,data.space,data)):sessionOptions(store,data.space)
     case 'session': return sessionDetail(store,data)
     case 'newSession': return newSession(store,data)
@@ -204,6 +234,7 @@ export function perform(store, action, data = {},openLogin) {
       const step=job.environment && store.one('SELECT mission,step FROM step_attempts WHERE job=?',id)
       const review=!sessionId && !step && job.status==='succeeded'?{
         ...resultFacts(store,{...job,plan}),
+        userCheck:resultCheckStatus(store,id),
         notes:store.many("SELECT * FROM notes WHERE job=? AND scope=? AND status IN ('pending','saved') ORDER BY id DESC LIMIT 25",job.id,job.space)
           .map(n=>({...readNote(store,n),evidence:noteSource(store,n)})),
       }:null

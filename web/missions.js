@@ -89,8 +89,9 @@ const Missions=(()=>{
   function demoBar(m) {
     if (!m.demoOptions || m.terminal) return ''
     const {offline,fast,firstPass}=m.demoOptions
-    const canFail=!m.history.some(h=>h.kind==='implementation')
-    return `<div class="mc-demo">${chip('隔离演示','sky')}<span class="grow">${offline?'模拟断线 · 仍跟随原执行':'批量归档 · 全部为模拟数据'}</span>
+    const order=m.spec.scope.spaces.some(s=>['backend','console','mobile'].includes(s))
+    const canFail=!order && !m.history.some(h=>h.kind==='implementation')
+    return `<div class="mc-demo">${chip('隔离演示','sky')}<span class="grow">${offline?'模拟断线 · 仍跟随原执行':order?'订单接口 · 全部为模拟数据':'批量归档 · 全部为模拟数据'}</span>
       ${canFail?btn('demo/firstPass',firstPass?'改为首次失败':'改为一次通过','link'):''}
       ${m.spec.scope.nodes.includes('demo-lab')?btn('demo/offline',offline?'恢复连接':'模拟断线','link'):''}
       ${btn('demo/fast',fast?'恢复常速':'加速演示','link')}</div>`
@@ -114,6 +115,8 @@ const Missions=(()=>{
     if (m.source?.shared) actions.push(btn('unshare','停止共享进度','link'))
     if (m.history.some(a=>a.environment)) actions.push(btn('resources','环境与成果','ghost','layers'))
     if (m.plan) actions.push(btn('report',m.reportDigest?'交付报告':'阶段报告',m.reportDigest?'btn':'ghost','document'))
+    if (m.steps.some(s=>s.status==='succeeded' && s.current?.kind==='summary' && !s.current.stale))
+      actions.push(btn('delivery','安排后续开发','ghost','branch'))
     const count=k=>m.steps.filter(s=>k.includes(s.status)).length
     const measured=m.steps.filter(s=>s.current?.usage).length
     const stats=m.steps.length?`<div class="mc-stats">
@@ -397,24 +400,28 @@ const Missions=(()=>{
     const pending=step && ['paused','running'].includes(shown.status) && !step.current?.stale
     const editable=pending && step.status==='waiting_handoff' && h.status==='requested'
     const readFirst=h.kind==='report' && !h.content
+    const selectFirst=h.scope.selection==='required'
     const permit=readFirst?notice('读取后会将这份文本报告保存在控制端供你核对。传给目标节点需要另行授权。报告内容由项目程序生成，不能替代实测依据。','shield'):editable?['read','transfer','input'].map((k,i)=>h.grants.includes(k)?hint('已授权 '+['读取','传输','用作输入'][i]):
       permission(k,['读取来源内容','传到指定副本','供下游使用'][i],
         ['只读取此版本与视图。','交付给目标 '+t.node+'，已传输的内容无法收回。','允许步骤 '+t.step+' 在核对接收回执后使用。'][i])).join(''):''
-    const title=h.scope.source.instance!==t.instance || s.node!==t.node?'跨节点交接':'成果交接'
+    const title=s.workspace!==t.workspace?'跨项目交接':h.scope.source.instance!==t.instance || s.node!==t.node?'跨节点交接':'成果交接'
     sheet('handoff',title+' · '+labels[h.kind],
       `<div class="mc-route">${note('来源',route(s))}${note('目标',route(t))}${note('传输量',Env.size(h.scope.bytes))}
         ${h.kind==='report'?note('报告',h.scope.report)+note('成果',h.artifact):h.artifact?note('成果',h.artifact)+note('变更',h.scope.files+' 个文件 · +'+h.scope.added+' / −'+h.scope.removed)+
         note('结果树',h.scope.tree):''}${note('SHA-256',h.scope.sha256)}</div>
-        ${h.kind==='summary' && editable?area('仅交接以下文字','mExcerpt',h.content,'',2000)+btn('excerpt','更新选段并清除旧授权','link'):
+        ${notice('从 '+esc(labelOf(s.workspace))+' 交给 '+esc(labelOf(t.workspace))+' 的 '+esc(agentLabel(t.agent))+'。用于'+esc(shown?.plan?.workflow.steps[step?.position]?.title || t.step)+'。'+
+          (state.demo?'本次仅模拟交接，不产生费用。真实工具可能按用量计费。':'接收工具可能调用模型服务并按用量计费。'),'shield')}
+        ${selectFirst?'<details><summary>查看本机候选，仅供摘录</summary><div class="reading">'+esc(h.content)+'</div></details>'+hint('请摘录可交接的依据，去掉账号、路径、无关内容和私有标识。保存选段后再逐项授权。'):''}
+        ${h.kind==='summary' && editable?area('仅交接以下文字','mExcerpt',selectFirst?'':h.content,'',2000)+btn('excerpt',selectFirst?'保存本次选段':'更新选段并清除旧授权','link'):
           h.content?`<div class="reading">${esc(h.content)}</div>`:''}
         ${h.receipt?note('已收到',h.receipt.batch)+note('目标快照',h.receipt.snapshot):''}
         <details><summary>核对来源与接收身份</summary>${note('计划版本','v'+h.revision)}${note('上游尝试',s.attempt)}${note('下游尝试',t.attempt)}${note('来源实例',s.instance || '本机用户')}${note('来源副本',s.physical || '无')}
           ${note('目标实例',t.instance)}${note('目标副本',t.physical)}${note('基线',t.revision || t.baseline)}
           ${h.kind==='patch'?note('清单摘要',h.scope.manifest):''}</details>
-        ${permit}${h.reason?hint(h.reason):''}`,
+        ${selectFirst?'':permit}${h.reason?hint(h.reason):''}`,
       (pending && (!step.current.job || step.current.activity?.status==='queued') && ['requested','approved','transferring','received'].includes(h.status) && h.grants.length?btn('revokeInput','撤销交接','danger'):'')+
       close()+(editable && readFirst && shown.status==='running'?btn('readReport','授权读取到本机','btn','shield'):
-        editable && !readFirst?btn('confirmInput','确认勾选项','btn','shield'):''),{h})
+        editable && !readFirst && !selectFirst?btn('confirmInput','确认勾选项','btn','shield'):''),{h})
   }
   async function act(m,key,extra={}) {
     const data={id:m.id,generation:m.generation,revision:m.revision,action:key,seal:m.plan?.seal,...extra}
@@ -446,6 +453,7 @@ const Missions=(()=>{
     if (key==='recent' && archive?.pages.length) return listPage(archive.pages.slice(0,-1))
     if (key==='edit') return MissionEditor.handle(arg,more)
     const m=shown
+    if (key==='delivery') return Collaboration.continueFrom(m)
     if (key==='discard') {
       const op=m.discards.find(x=>x.id===arg)
       return sheet('missionDiscard','重试清理交接暂存',note('步骤',op.step)+note('副本',op.environment)+

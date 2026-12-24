@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { root, line, redact, which, check } from './common.mjs'
 import { getSkin } from './settings.mjs'
 import { perform, snapshot } from './app.mjs'
+import { backgroundRead, progressReader } from './progress-reader.mjs'
 import { semanticRouter } from './semantic.mjs'
 import { bubbleGenerator } from './bubbles.mjs'
 import { buildNative } from '../scripts/build-native.mjs'
@@ -32,6 +33,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   if (show) args.push('--show')
   if (testDir) args.push('--test', testDir)
   const child = spawn(binary || nativePath(store), args, { stdio: ['pipe', 'pipe', 'inherit'], cwd: store.home })
+  const progress=progressReader(store)
   let stopped = false, activeSkin, ready = false, practice
   function send(message) {
     if (!stopped && !child.stdin.destroyed) child.stdin.write(JSON.stringify(message) + '\n')
@@ -109,15 +111,21 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       // Recheck known installation directories created since Finder launch.
       // This only updates the private daemon, never shell startup files.
       if (['localTools','toolStatus','discoveryOpen','discoveryRefresh'].includes(req.action) && bundledRuntime) process.env.PATH=searchPath()
-      const pending=perform(store,req.action,req.data,url=>{
+      const pending=backgroundRead(req.action)?progress.read(req.action,req.data):perform(store,req.action,req.data,url=>{
         send({type:'officialLogin',url})
         toolTip('waiting')
       })
       if (req.action==='toolStart') watchTool(toolsFor(store).op)
       const value = await pending
       if (stopped) return
+      if (req.action==='progressDemo') update()
       if (id) send({ type: 'reply', id, value: value ?? null })
       if (req.action === 'localTools') return update()
+      // Local progress reads and display preferences must not advance the scheduler.
+      if (req.action.startsWith('progress')) {
+        if (['progressChoice','progressTips','progressInterval'].includes(req.action) || req.action==='progressConfirm' && req.data?.decision) update()
+        return
+      }
       if ((req.action.startsWith('discovery') && req.action!=='discoveryCommit') ||
         ['inspectProject','projectPreview','projectRecommend','taskIdeas','jobEvidence','jobMaterials','getNote','toolStatus','toolStart','toolCancel'].includes(req.action)) return
       if (!['missions','mission','missionReport','missionDecisions','missionAttempt','missionTemplate','missionTemplates','handoffs','handoff','environmentDetail','environmentPreview','environmentTemplates','environmentCapabilities','environmentOrphans',
@@ -130,6 +138,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   child.stdin.on('error', () => {})
   child.once('error', e => console.error('桌宠进程启动失败', e.code))
   child.once('close', (code, signal) => {
+    void progress.close()
     requests.close()
     void stopDiscovery(store)
     endPractice()

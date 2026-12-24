@@ -27,7 +27,7 @@ let state, frames, page='home', category='all', focusSpace='', search='', noteSc
 let seq = 0, currentSheet, toastTimer, composing=false, revision=0, viewKey='', draft=null
 let happyUntil=0, moodTimer
 const pending = new Map()
-const tabs = {home:'工作台', sessions:'交互会话', approvals:'审批中心', inbox:'消息', plans:'超级任务', monitor:'执行监控', environments:'执行环境', spaces:'工作区', notes:'记忆库', settings:'设置'}
+const tabs = {home:'工作台', progress:'工作概览', sessions:'交互会话', approvals:'审批中心', inbox:'消息', plans:'超级任务', monitor:'执行监控', environments:'执行环境', spaces:'工作区', notes:'记忆库', settings:'设置'}
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
 const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.runner?'Runner '+s.runner:kindLabel(s.kind))])
@@ -56,7 +56,7 @@ function rpc(action,data={}) {
   return new Promise((resolve,reject) => {
     const id = String(++seq)
     const wait = setTimeout(() => { pending.delete(id); reject(new Error('值守进程未响应，请确认后台状态')) },
-      ['choose','artifactExport','toolStart'].includes(action) ? 300000 : /^(environment|artifact|missionSave|handoffAction)/.test(action) ? 120000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
+      ['choose','artifactExport','toolStart','saveProgressReport'].includes(action) ? 300000 : /^(environment|artifact|missionSave|handoffAction|progressGitInspect)/.test(action) ? 120000 : ['semanticSuggest','generateBubbles','runnerProbe'].includes(action) ? 40000 : 20000)
     pending.set(id,{resolve,reject,wait})
     window.webkit.messageHandlers.superPokemon.postMessage({ id,action,data })
   })
@@ -147,6 +147,11 @@ window.receive = message => {
       updateDraft(true).catch(report)
     }
   } else if(message.type === 'latest' && !modal.open && !Guide.active()) {
+    if (message.progress) {
+      const p=state.progressNotice
+      if (p?.scene && p.id===message.progress) Progress.start({view:'current',filter:p.scene==='testFailed'?'blocked':p.scene,sort:'priority'})
+      return
+    }
     if(message.tool && !state.demo) return Guide.handle('guide/tools')
     if(message.tip && !state.bubble) return
     const target = message.tip && state.bubble?.target
@@ -168,6 +173,7 @@ function renderRail() {
   $('#rail').innerHTML = `<div class="brand"><img src="pikatail.png" alt=""><div><h2>超级精灵</h2><small>Super Pokémon</small></div></div>
     <nav class="nav">
       ${navRow('home','home','工作台')}
+      ${navRow('progress','activity','工作概览')}
       ${navRow('sessions','chat','交互会话')}
       ${navRow('approvals','shield','审批中心',state.counts.requests+(state.counts.missions||0))}
       ${navRow('inbox','inbox','消息',state.unread)}
@@ -190,6 +196,7 @@ function renderRail() {
     <div class="group">${state.demo?chip('演示模式'):''}
     ${page==='home' && !state.demo?group(action('guide/discover','发现项目','link','search'),action('guide/tools','AI 工具','link','layers'),action('guide/welcome','上手引导','link','leaf')):''}
     ${page==='plans' && state.spaces.length ? action('mission/new','新建超级任务','btn','plus'):''}
+    ${page==='progress'?group(action('progress/report','工作报告','ghost','document'),action('collab/start','组织任务','btn','branch')):''}
     ${page==='sessions' && state.spaces.length ? action('chat/new','新建会话','btn','plus'):''}
     ${page==='environments'?action('copy/new','新建环境','btn','plus'):''}
     ${square('quiet','moon',quiet()?'恢复提醒':'免打扰 1 小时',quiet()?'active':'')}
@@ -206,8 +213,10 @@ function render() {
   if(page==='sessions' || page==='approvals') return Chats.render()
   if(page==='environments') return Env.render()
   if(page==='plans') return Missions.render()
+  if(page==='progress') return Progress.render()
   $('#page').innerHTML = ({home:homePage,inbox:inboxPage,plans:plansPage,monitor:monitorPage,spaces:spacePage,notes:notesPage,settings:settingsPage})[page]()
   drawArt($('#page'))
+  if(page==='home' && !focusSpace && (state.spaces.length || state.jobs.length)) Progress.home()
   refreshClocks()
   $('#main').scrollTop = scroll
   if(preserveSearch && $('#search')) { $('#search').focus(); $('#search').setSelectionRange(start,end) }
@@ -232,11 +241,11 @@ function empty(title,desc,button='') {
 }
 function jobTheme(job) {
   if(job.origin==='mission.step' && job.status==='succeeded') return ['done','good','执行成功']
-  if(job.status==='succeeded' && !job.feedback) return ['done','sky','待验收']
+  if(job.status==='succeeded' && !job.feedback) return ['done','sky','已返回']
   if(job.feedback==='revise') return ['retry','warm','需改进']
   return ({
     proposed:['wait','warm','待确认'], queued:['wait','','排队中'], running:['busy','good',job.stop?'取消中':'执行中'],
-    unverified:['shield','warm','待核实'], failed:['error','bad','失败'], interrupted:['error','bad','已中断'], cancelled:['stop','','已取消'], succeeded:['done','good','已验收'],
+    unverified:['shield','warm','待核实'], failed:['error','bad','失败'], interrupted:['error','bad','已中断'], cancelled:['stop','','已取消'], succeeded:['done','good','有帮助'],
   })[job.status]
 }
 function statusChip(job) {
@@ -263,7 +272,7 @@ function jobsPane() {
   const filters = [
     ['all','全部',()=>true],['proposed','待确认',j=>j.status==='proposed'],
     ['live','执行中',j=>['running','queued'].includes(j.status)],
-    ['verify','待验收',j=>j.status==='succeeded'&&!j.feedback],
+    ['verify','待评价',j=>j.status==='succeeded'&&!j.feedback],
     ['end','已结束',j=>!!j.feedback||['failed','interrupted','cancelled'].includes(j.status)],
   ]
   const list = jobs.filter(filters.find(row=>row[0]===category)[2])
@@ -308,14 +317,14 @@ function homePage() {
   const requests=counts.requests || counts.missions?`<button class="hold-link between" data-action="page/approvals">${icon('shield')}
     <span class="grow">${counts.requests+(counts.missions||0)} 项请求与任务等待处理</span>去审批中心${icon('next',14)}</button>`:''
   return hero + requests + warning + directoryPrompt() + (attention?notice(`有 ${attention} 个外部 dsh 会话需要回应。这里只观察状态，请回到原会话处理。`,'bell','warm'):'')+
-    (first && !todo ? '' : jobsPane()) + (first ? setup : '')
+    (first && !todo ? '' : '<div id="workOverview"></div>'+jobsPane()) + (first ? setup : '')
 }
 
 
 const planTheme = p => ({
   queued:['wait','排队中',''],
   running:['busy','正在拆分','good'],
-  ready:['branch',p.total && p.accepted===p.total?'全部验收':'待跟进',p.total && p.accepted===p.total?'good':'sky'],
+  ready:['branch',p.total && p.accepted===p.total?'均有帮助':'待跟进',p.total && p.accepted===p.total?'good':'sky'],
   cancelled:['stop','已取消',''],
   failed:['error','拆分失败','bad'],
 })[p.status]
@@ -326,7 +335,7 @@ function plansPage() {
     return `<button class="row" data-action="plan/${p.id}">
       ${round(ic,tone)}<div class="grow"><div class="title ell">${esc(p.goal)}</div>
       <div class="flex meta"><span>${esc(agentLabel(p.planner))}</span>
-        <span class="mid ell">${p.total?'已验收 '+p.accepted+' / '+p.total+' 步':esc(p.error||'生成分工建议')}</span></div></div>
+        <span class="mid ell">${p.total?'有帮助 '+p.accepted+' / '+p.total+' 步':esc(p.error||'生成分工建议')}</span></div></div>
       ${chip(text,tone)}<span class="sub stamp">${relative(p.updated)}</span>${icon('next',14)}</button>`
   }).join('')
   return `<section class="panel between plan-info"><div class="group">${round('branch','good')}
@@ -380,7 +389,7 @@ function planLink(job) {
   if(!item) return ''
   const link=action('plan/'+item.plan,'分工 #'+item.plan+' · 第 '+item.position+' 步','link','branch')
   const prior=item.afterJob
-  return `<div class="col">${link}${prior?notice('建议先验收任务 #'+prior+'。'+(item.priorFeedback==='useful'?'已验收，请手动摘录需要的结论。':'尚未验收。')+' 不自动附带前一步的结果。','branch',item.priorFeedback==='useful'?'':'warm')+
+  return `<div class="col">${link}${prior?notice('建议先核对任务 #'+prior+'。'+(item.priorFeedback==='useful'?'已评价为有帮助，请手动摘录需要的结论。':'请检查上一步结果。')+' 不自动附带前一步的结果。','branch',item.priorFeedback==='useful'?'':'warm')+
     `<details data-prior="${prior}"><summary>查看前一步 · #${prior}</summary><div class="reading">正在读取…</div></details>`:''}</div>`
 }
 modal.addEventListener('toggle',async event=>{
@@ -511,6 +520,8 @@ function settingsPage() {
     <div class="avatar-list">${skinCards}</div>${hint('可导入单张 PNG、GIF 或含 idle.png / idle.gif 的外观文件夹。点击互动，拖动换位置，双击打开工作台。')}
     <div>${toggle('hidden','显示桌宠','隐藏后仍能从菜单栏的闪电尾巴图标打开工作台。',!state.hidden)}
       ${toggle('taskTips','项目和任务提醒','桌宠仅提示就绪、进度和待办。请回工作台核对或审批。',state.taskTips)}
+      ${toggle('progressTips','工作进展提醒','确认、问题和修改待验证。跟随任务提醒与免打扰，关闭后仍可查看工作概览。',state.progressTips,
+        select('最短间隔','progressInterval',[1,10,30,60].map(n=>[String(n),n+' 分钟']),String(state.progressInterval)))}
       ${toggle('compact','小号桌宠','缩小桌面上的浮窗。',state.compact)}
       ${toggle('reduced','减少动态效果','停止内置形象的循环动画。',state.reduced)}</div></section>
     <section class="panel col"><h2>值守和通知</h2>
@@ -753,6 +764,8 @@ async function handle(cmd) {
   if(Guide.active() && key!=='pet') return
   if(modal.open) $('#inline-error')?.classList.remove('on')
   switch(key) {
+    case 'progress':return Progress.handle(cmd)
+    case 'collab':return Collaboration.handle(cmd)
     case 'harness':return HarnessUI.handle(cmd)
     case 'mission':return Missions.handle(cmd)
     case 'chat': return Chats.handle(cmd)
@@ -887,7 +900,7 @@ async function handle(cmd) {
       break
     }
     case 'saveLogin': await rpc('login',{on:currentSheet.on});dismiss();toast('已更新，下次登录生效');break
-    case 'taskTips': case 'paused': case 'hidden': case 'compact': case 'reduced': case 'quiet':
+    case 'progressTips': case 'taskTips': case 'paused': case 'hidden': case 'compact': case 'reduced': case 'quiet':
       await rpc(key,{on:key==='quiet'?!quiet():!state[key]});break
     case 'skin': await rpc(key,{name:state.skins[id]});break
     case 'rename':
@@ -919,6 +932,7 @@ document.addEventListener('click',async event=>{
 })
 document.addEventListener('change',event=>{
   const id=event.target.id
+  if(id==='progressInterval') rpc('progressInterval',{minutes:Number(val(id))}).catch(report)
   if(id==='bubbleScene') showBubbleScene()
   if(id==='mcJump') Missions.handle('mission/step/'+val(id)).catch(report)
   if(id==='lookupScope') refreshSources().catch(report)
@@ -946,6 +960,7 @@ document.addEventListener('input',event=>{
     revision++
     draft.stamp=null
     draft.routedPrompt=null
+    $('#taskIntent').replaceChildren()
     resetRouting()
     $('#scopeSummary').innerHTML=''
     $('#preview').innerHTML=''
@@ -966,7 +981,7 @@ modal.addEventListener('cancel',event=>{event.preventDefault();dismiss()})
 modal.addEventListener('click',event=>{
   if(event.target!==modal) return
   const bounds=modal.getBoundingClientRect()
-  if((event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)&&!['draft','note','space','revise','planDraft','envNew','envCleanup','chatNew'].includes(currentSheet?.kind)) dismiss()
+  if((event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)&&!['draft','note','space','revise','planDraft','envNew','envCleanup','chatNew','progressReport','collab','workflowEdit','handoff'].includes(currentSheet?.kind)) dismiss()
 })
 document.addEventListener('keydown',event=>{
   if (Guide.active()) {

@@ -72,7 +72,9 @@ const usage = [
   '  spm handoff approve ID --grant read,transfer,input --confirm 指纹 | handoff revoke ID --confirm 指纹',
   '  spm plan "目标" --space a,b --agent codex  用本机 Agent 生成待确认的分工',
   '  spm plans | plan-show N | plan-cancel N',
-  '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only]',
+  '  spm ask "今天的工作总结" [--space ID]   查看本机进展，不派发任务',
+  '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only] [--as-task]',
+  '  进展问题在 ask 和 suggest 中优先本机识别。明确要按普通任务路由时使用 --as-task。',
   '  spm recommend ID "任务"  只按本机规则比较本机项目的工具，不调用模型',
   '  spm preview ID "任务" [--agent ID | --instance 安装]  核对目标、权限和资料，不调用模型',
   '  spm preview-job N [--instance 安装]  核对现有草稿，包括交接清单及批准指纹',
@@ -121,7 +123,7 @@ const opts = {
   string: [...missionFlags,'home','space','agent','instance','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
     'environment','env-key','copy','base','template','days','confirm','scope','file','report','view','directory','offset',
     'title','key','send-mode','status','output','run-id','after','before','limit','runner','runner-id','agent-version'],
-  boolean: [...missionSwitches,'version','show','headless','personal','no-personal','run','save','help','rules-only','no-resource','no-env-agents','stopped','follow','stdin','local-only','history','auto-cleanup','discard','dry-run','transfer'],
+  boolean: [...missionSwitches,'version','show','headless','personal','no-personal','run','save','help','rules-only','as-task','no-resource','no-env-agents','stopped','follow','stdin','local-only','history','auto-cleanup','discard','dry-run','transfer'],
 }
 function parse(argv) {
   const options = { ref: { type: 'string', multiple: true }, 'report-path':{type:'string',multiple:true}, 'env-agent':{type:'string',multiple:true} }
@@ -242,6 +244,17 @@ function approveCommand(store, id, args) {
   })
 }
 async function routeCommand(store, action, prompt, args) {
+  // Before selecting a copy (which may create one), reading context or
+  // asking a semantic router. This branch never submits a job.
+  const intent=!args['as-task'] && perform(store,'progressIntent',{prompt,space:args.space})
+  if (intent) {
+    check(!args.run && !args.copy && !args.environment,'识别为本机进展问题，未执行。若确需作为任务执行，请明确指定 --as-task')
+    const view={kind:'progress',intent}
+    if (action==='suggest' || intent.clarify) return view
+    if (['contract','delivery'].includes(intent.type)) return {...view,next:'请在工作台核对项目、资料和工具范围，再预览协作计划。'}
+    const read=intent.type==='report'?'progressReport':'progressQuery'
+    return {...view,result:perform(store,read,intent.options)}
+  }
   if (action==='ask') {
     check(prompt.trim() && prompt.trim().length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
     await selectEnvironment(store,args)
@@ -470,6 +483,7 @@ async function main() {
   if (args.version || action==='version') return print(sessionClientVersion)
   if(!action||args.help||action==='help') return print(usage)
   check(process.env.SUPER_POKEMON_WORKER!=='1','执行进程无权使用控制机 CLI，请在本机工作台或终端操作')
+  if (args['as-task']) check(['ask','suggest'].includes(action),'--as-task 仅用于 ask 和 suggest')
   const mission=missionCommands.includes(action)
   if (!mission) {
     validateEnvironmentFlags(action,rest,args)

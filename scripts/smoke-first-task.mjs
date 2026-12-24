@@ -37,7 +37,7 @@ async function verify(bundle,beginner=false) {
     const resources=bundle?join(bundle,'Contents/Resources'):root
     const runtime=bundle?join(bundle,'Contents/MacOS/spm-runtime'):process.execPath
     const binary=bundle?join(bundle,'Contents/MacOS/SuperPokemon'):buildNative()
-    const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m4','screens'))
+    const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m5','screens'))
     mkdirSync(screens,{recursive:true})
     const marker='verified-read-'+randomUUID()
     const plainMarker='plain-read-'+randomUUID()

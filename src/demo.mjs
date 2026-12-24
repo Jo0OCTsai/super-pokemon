@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { saveSpace } from './spaces.mjs'
-import { now } from './common.mjs'
+import { check, now } from './common.mjs'
+import { orderFiles, orderProjects } from './progress-demo.mjs'
 import { receive } from './events.mjs'
 import { proposeNote, reviewNote, syncVault } from './memory.mjs'
 import { submit, approve, claim, beginDispatch, settle, feedback } from './jobs.mjs'
@@ -60,6 +61,7 @@ function sampleSteps() {
 // An actual temporary store, with the model and event stream replaced. Never contacts an account.
 export function seedDemo(store) {
   markDemo(store)
+  store.set('orderExercise','available')
   const api = join(store.home, 'sample', 'stream-api')
   mkdirSync(api, { recursive: true })
   writeFileSync(join(api, 'README.md'), '# 溪流 API\n\n用于移动端的内容服务，提供搜索、同步和健康检查。\n')
@@ -109,6 +111,26 @@ export function seedDemo(store) {
   store.service('dsh', '演示数据')
   store.service('feishu', '演示数据')
   syncVault(store)
+}
+// Only the separately started temporary demo may add these three fixed
+// projects. Never accept a path, a project name or a tool from the web view.
+export function loadOrderExercise(store) {
+  check(store.demo && store.get('demo')===true && ['available','ready'].includes(store.get('orderExercise')),
+    '请从启动演示打开独立的临时资料库')
+  const ids=orderProjects.map(p=>p.id)
+  return store.tx(()=>{
+    if (store.get('orderExercise')==='ready') return ids
+    check(ids.every(id=>!store.space(id)),'示例项目已被占用，请重新打开演示')
+    const folder=mkdtempSync(join(store.home,'practice-orders-'))
+    for (const p of orderProjects) {
+      const root=join(folder,p.id)
+      mkdirSync(root)
+      writeFileSync(join(root,'order.json'),orderFiles(p.id,0)['order.json'][0]+'\n',{flag:'wx',mode:0o600})
+      saveSpace(store,{...p,root,policy:'vault'})
+    }
+    store.set('orderExercise','ready')
+    return ids
+  })
 }
 export async function demoRunner(spec, { agent, signal, onEvent }) {
   if (spec.protocol === 'text') await delay(3500, undefined, { signal })

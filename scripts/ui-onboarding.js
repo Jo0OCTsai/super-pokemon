@@ -174,7 +174,10 @@ void (async()=>{
     await wait(()=>state.spaces.length===1,'登记后添加项目')
     assert(!state.spaces[0].personal && state.spaces[0].mode==='plan','关闭个人资料')
     type('prompt','请看看这个项目有哪些工作还没完成。')
-    await wait(()=>$('#preview details') && !control('draftOnly').disabled,'自动预览')
+    await wait(()=>control('progress/regular'),'本机工作查询')
+    assert(!state.jobs.length && !$('#preview details') && $('#sendNow').disabled,'查询不提交，不召回任务资料')
+    await click('progress/regular')
+    await wait(()=>$('#preview details') && !control('draftOnly').disabled,'明确切换为普通任务后预览')
     await shot('task-small')
     assert(!val('agent') && $('#sendNow').disabled && !state.jobs.length && $('#preview').textContent.includes('README.md'),'只预览不执行')
     $('#taskContext').open=true

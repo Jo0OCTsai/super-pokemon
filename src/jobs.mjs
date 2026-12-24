@@ -589,7 +589,7 @@ export function settle(store, id, status, output = '', error = '', issue = null,
     if (status === 'interrupted') issue = 'interrupted'
     if (hold) status = 'unverified'
     const state = {
-      succeeded:['完成，待验收', 'success'], failed:['执行失败', 'error'],
+      succeeded:['结果已返回，待核对', 'success'], failed:['执行失败', 'error'],
       interrupted:['中断，请检查现场', 'error'], cancelled:['已取消', 'info'],
       unverified:['执行状态待核实，资源仍受保护', 'error'],
     }[status]

@@ -7,6 +7,7 @@ import { environmentRow, artifactRow, operation, updateEnvironment } from './env
 import { artifactBytes, saveReports, saveVariant } from './artifact-store.mjs'
 import { logMission, missionRow, terminal } from './mission-ledger.mjs'
 import { diff } from './environment-demo.mjs'
+import { orderAnswer, orderFiles, orderProjects } from './progress-demo.mjs'
 
 const only=db=>check(db.demo===true && db.get('demo')===true,'只允许在隔离的演示库中使用')
 const key=id=>'demoMission:'+id
@@ -46,7 +47,9 @@ export function demoWorkflow(spec) {
     ['develop','checks'],[...dev,{from:'checks',type:'evidence'}],{rework:'develop'}))
   return {title:'批量归档待办事项',summary:'隔离演示 · 分析并行展开，确认摘要后再开发。测试失败时可返工一次，验收新版本后复测并审查。',steps}
 }
-function files(version) {
+const orderProject=(db,e)=>db.get('orderExercise')==='ready' && orderProjects.some(p=>p.id===e.space) && e.space
+function files(version,project) {
+  if (project) return orderFiles(project,version)
   const paths={'src/archive.mjs':['export function archiveSelected(todos, selected) {','  return todos','}']}
   if (version>0) {
     paths['src/archive.mjs']=['export function archiveSelected(todos, selected) {','  return todos.map(todo =>',
@@ -63,10 +66,11 @@ function files(version) {
   }
   return paths
 }
-const tree=(e,v)=>v?stamp(files(v)).slice(0,40):e.resources.baseline
+const tree=(e,v,project)=>v?stamp(files(v,project)).slice(0,40):e.resources.baseline
 export function deliverDemo(db,e,batch,guard) {
   only(db)
   guard()
+  const project=orderProject(db,e)
   const a=db.one('SELECT * FROM step_attempts WHERE id=?',batch.id)
   const patches=batch.items.filter(i=>i.artifact)
   check(a.environment===e.id && e.plan.simulated && patches.length<=1,'演示交接只支持一份模拟补丁')
@@ -83,10 +87,10 @@ export function deliverDemo(db,e,batch,guard) {
     version=result.summary.demoVersion
     const data=artifactBytes({home:db.home,id:result.environment,artifactId:result.id,summary:result.summary})
     check(result.accepted && result.summary.complete && sha(data)===item.sha256 && data.length===item.bytes &&
-      item.tree===tree(e,version),'只支持来自同一案例的已验收演示成果')
+      item.tree===tree(e,version,project),'只支持来自同一案例的已验收演示成果')
   }
-  const receipt={batch:stamp(batch),environment:e.id,physical:e.physical,baseline:e.resources.baseline,tree:tree(e,version),
-    snapshot:version?stamp(files(version)):e.plan.source.snapshot,state:stamp(files(version)),demoVersion:version,
+  const receipt={batch:stamp(batch),environment:e.id,physical:e.physical,baseline:e.resources.baseline,tree:tree(e,version,project),
+    snapshot:version?stamp(files(version,project)):e.plan.source.snapshot,state:stamp(files(version,project)),demoVersion:version,
     shared:batch.target.shared,verification:batch.target.verification,simulated:true}
   db.tx(()=>{
     guard()
@@ -108,8 +112,9 @@ export async function runMissionDemo(db,job,signal,onEvent,observe) {
   const e=environmentRow(db,a.environment)
   check(e.plan.simulated && e.resources.receipt?.simulated,'演示步骤缺少模拟交接记录')
   const version=e.resources.receipt.demoVersion
+  const project=orderProject(db,e)
   const options=()=>demoOptions(db,a.mission)
-  const tool={toolCallId:'demo-'+job.id,metadata:{action:'read',path:'src/archive.mjs'}}
+  const tool={toolCallId:'demo-'+job.id,metadata:{action:'read',path:project?'order.json':'src/archive.mjs'}}
   for (const event of [{type:'session_started'},{type:'turn_started'},{type:'tool_started',...tool},
     {type:'tool_completed',...tool,status:'completed'},{type:'message_completed'},{type:'turn_completed'},{type:'agent_completed'}]) {
     await delay(options().fast?12:a.kind==='test'?520:250,undefined,{signal})
@@ -119,11 +124,13 @@ export async function runMissionDemo(db,job,signal,onEvent,observe) {
   if (a.kind==='test') {
     const step=JSON.parse(db.one('SELECT snapshot FROM workflow_revisions WHERE mission=? AND revision=?',a.mission,a.revision).snapshot)
       .workflow.steps.find(s=>s.id===a.step)
-    const outcome=testResult(version,step.expect)
+    const outcome=project?{exitCode:version===2?0:1,simulated:true,output:version===2?
+      '演示 · order.json 使用 orderId，未调用真实接口或测试程序。':'演示 · 未收到本例要求的修改。'}:testResult(version,step.expect)
     observe(outcome)
     if (outcome.exitCode) throw Object.assign(new Error(outcome.output),{evidence:e.plan.mode==='docker'?'target_exit':'local_exit'})
     return outcome.output
   }
+  if (project) return orderAnswer(db,a,e)
   if (a.kind==='review') return JSON.stringify(version===1?{summary:'遗漏完成状态判断',verdict:'changes',unresolvedQuestions:[],
     findings:[{severity:'blocking',file:'src/archive.mjs',location:'3',evidence:'只检查了选中状态',suggestion:'同时检查 todo.done'}]}:
     {summary:'批量归档同时检查选中和完成状态，未修改其它待办。三种选择状态均有覆盖。',verdict:'pass',unresolvedQuestions:[],findings:[]})
@@ -135,19 +142,20 @@ export function collectMissionDemo(db,e,input,ref) {
   only(db)
   const a=db.one('SELECT * FROM step_attempts WHERE job=?',ref.job)
   const src=e.resources.receipt.demoVersion
-  const version=['implementation','integration'].includes(a.kind)?a.previous || demoOptions(db,a.mission).firstPass?2:1:src
+  const project=orderProject(db,e)
+  const version=['implementation','integration'].includes(a.kind)?project || a.previous || demoOptions(db,a.mission).firstPass?2:1:src
   const directory=privateChild(archiveRoot(db.home,e.id),input.artifactId,true)
-  const current=files(version)
+  const current=files(version,project)
   const reports=[]
   if (a.kind==='test') {
     const result=JSON.parse(a.observation || 'null')
     if (result) {
-      const counts={suite:'archive-selected',simulated:true,passed:result.exitCode?2:3,failed:result.exitCode,output:result.output}
+      const counts={suite:project?'order-field':'archive-selected',simulated:true,passed:(project?1:3)-result.exitCode,failed:result.exitCode,output:result.output}
       reports.push(entry('reports/tests.json','100644',Buffer.from(JSON.stringify(counts,null,2))))
     }
   }
-  const views={cumulative:saveVariant(directory,'cumulative',diff(files(0),current))}
-  return {state:stamp(current),tree:tree(e,version),head:e.plan.source.revision,bytes:e.plan.source.bytes+views.cumulative.bytes,
+  const views={cumulative:saveVariant(directory,'cumulative',diff(files(0,project),current))}
+  return {state:stamp(current),tree:tree(e,version,project),head:e.plan.source.revision,bytes:e.plan.source.bytes+views.cumulative.bytes,
     excluded:0,warnings:['演示 · 差异、测试和审查均为本机生成的示例。'],reports:saveReports(directory,e.plan.reports,reports),
     views,complete:true,previous:null,demoVersion:version}
 }

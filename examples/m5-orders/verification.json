@@ -1,0 +1,9 @@
+{
+  "agents": {
+    "verifyorders": { "bin": "node", "args": ["--test", "check-order.mjs"] }
+  },
+  "verifications": [
+    { "agent": "verifyorders", "workspace": "console", "node": "local", "copy": "worktree" },
+    { "agent": "verifyorders", "workspace": "mobile", "node": "local", "copy": "worktree" }
+  ]
+}

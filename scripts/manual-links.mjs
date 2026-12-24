@@ -23,7 +23,7 @@ export function checkManualLinks(folder,kit=false) {
   const headings=new Map()
   const errors=[]
   let count=0
-  for (const name of [...guideNames(folder),'README.md','CHANGELOG.md',...(kit?['开始使用.md']:[])]) {
+  for (const name of [...guideNames(folder),'README.md','CHANGELOG.md','examples/m5-collaboration.md',...(kit?['开始使用.md']:[])]) {
     const file=join(folder,name)
     const source=readFileSync(file,'utf8')
     for (const [,link] of source.matchAll(/\]\(([^()\s]+)\)/g)) {

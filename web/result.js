@@ -120,7 +120,7 @@ function resultReview(j) {
   const long=body.length>620 || body.split('\n').length>9
   const concerns=body.split('\n').filter(line=>/^(?:[\s#*-]|\d+[.、])*(?:待确认|不确定|未验证|未解决|风险|局限|下一步|建议后续)/u.test(line)).slice(0,4)
   return `<section class="job-review col">
-    <div class="between"><h3>AI 回答与结论</h3>${group(chip('待核对','warm'),square('copyResult','copy','复制结果'))}</div>
+    <div class="between"><h3>AI 回答与结论</h3>${group(j.review.userCheck?.confirmed?chip('已核对本次要求','good'):chip('待核对','warm'),square('copyResult','copy','复制结果'))}</div>
     <div class="reading${long?' shortened':''}" id="output">${esc(body)}</div>
     ${long?action('expandAnswer','展开完整回答','link','down'):''}
     ${long && concerns.length?`<details><summary>回答中的待核实事项与建议</summary><p class="reading">${esc(concerns.join('\n'))}</p></details>`:''}
@@ -133,6 +133,8 @@ function resultReview(j) {
         action('harness/transfer/'+j.id,'交给其他工具','link','arrow'):''}
       ${action('otherProject','在其他项目开始','link','branch')}</div>
     <small id="feedbackStatus">${j.feedback==='useful'?'已标记有帮助。可在工具策略中关闭相似任务对工具推荐的影响。':'「有帮助」只评价这次结果。知识需要逐条确认。'}</small>
+    ${j.review.userCheck?
+      `<div class="between p-accept">${j.review.userCheck.confirmed?hint('已记入本机报告，可撤回核对。'):hint('确定满足要求后，可单独记入工作报告。')}${action('progress/check/'+j.id,j.review.userCheck.confirmed?'查看人工核对记录':'核对本次要求','small-btn','check')}</div>`:''}
     </section>`
 }
 
@@ -155,11 +157,11 @@ function editKnowledge(dialog,index) {
   editor.scrollIntoView({block:'nearest'})
   $('#factBody').focus({preventScroll:true})
 }
-function followupSheet(j,related=false) {
+function followupSheet(j,related=false,question='') {
   const mode=related?'相关新任务':'继续追问'
   sheet('followup',mode,`${group(chip(labelOf(j.space)),hint('基于任务 #'+j.id))}
     ${notice('这是新的单次任务，没有原生会话历史。只传递你勾选的内容，下一步可编辑并检查本次资料。','shield')}
-    ${area(related?'新目标':'还想问什么？','nextPrompt','','输入具体问题…')}
+    ${area(related?'新目标':'还想问什么？','nextPrompt',question,'输入具体问题…')}
     <label class="group"><input type="checkbox" id="includeGoal">带上原任务要求</label>
     <div class="reading carry-snippet">${esc(j.prompt)}</div>
     <label class="group"><input type="checkbox" id="includeAnswer">带上以下回答摘录</label>

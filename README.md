@@ -1,6 +1,8 @@
 # Super Pokémon（超级精灵）
 
-**P1 · M4 本地体验版 · 基于 1.0.0**。在 Mac 上描述任务，核对推荐的项目和执行工具，再决定要交出哪些资料、能否修改文件。一个项目可以使用多个 AI 工具，已审核的项目知识只维护一份。工具推荐在本机完成，不调用模型。
+**P2 · M5 本地体验版 · 基于 1.0.0**。在 Mac 上打开「工作概览」，先看哪些事需要你确认，哪些修改还缺测试，再回到原来的任务或会话。项目分散在不同目录也可以一起看。进展查询、下一步建议和工作报告都在本机生成，无需模型账号或网络。
+
+[工作概览与周报](docs/progress-guide.md) · [三项目协作示例](examples/m5-collaboration.md) · [M5 设计](docs/m5-design.md) · [实窗与验收结果](docs/verification-m5.md)
 
 [按任务选工具与交接](docs/harness-guide.md) · [兼容性与能力来源](docs/harness-capabilities.md) · [M4 设计](docs/m4-design.md) · [实窗走查](docs/p0-review-m4.md) · [M4 验收](docs/verification-m4.md)
 
@@ -8,7 +10,9 @@
 
 ## 第一次打开
 
-在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m4/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+**想先看 M5 的完整流程**　双击套件的「启动演示.command」，点 **工作概览 → 练习三项目协作**。跟随[订单接口练习](examples/m5-collaboration.md)选择授权摘要，再给运营后台和移动端分别安排开发、测试和审查。这个入口使用临时库与固定演示数据，无需工具账号或 Git。退出演示后台后清理。
+
+在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m5/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
 
 ![首次使用，可批量找回项目，也可练习、接入工具或跳过](docs/screens/m4-after-welcome.png)
 
@@ -19,7 +23,7 @@
 - **接入 AI 工具**　查看本机找到的程序，选一个准备任务。账号和调用能力仍需核实，选择不会执行任务。
 - **开始免费练习** 或 **先离线体验**　用「周末漫游」的需求和开发计划练习。点开一处依据，拒绝第一次改动，加上验收要求，允许写入临时文件，查看差异并确认。随时可退出或重练。
 
-已有资料的用户可以直接点 **工作台 → 发现项目**。与旧版共用资料库时，先等任务结束并退出旧后台。M4 继续使用 1.0.0 的 v8 数据库。已有项目保留原设置，主动保存工具策略后才参与新版推荐。
+已有资料的用户可以直接点 **工作台 → 发现项目**。与旧版共用资料库时，先等任务结束并退出旧后台。M5 继续使用 1.0.0 的 v8 数据库。已有项目保留原设置，主动保存工具策略后才参与新版推荐。
 
 ## 从三个项目开始
 
@@ -30,6 +34,19 @@
 ![从隔离的 Codex 合成记录找回三个分散项目](docs/screens/m2b-codex.png)
 
 发现和预览只在本机进行，不调用模型。首次只检查程序，不自动读取历史。允许读取的单位是界面显示的整份位置，同一位置可能含多个账号的记录。工具列表附带的标题、提示词和摘要立即丢弃。工作台只在本轮保存候选，关闭窗口即清空。不会导入外部对话或绑定曾用工具。详见[操作、限制与重试](docs/discovery-guide.md)。
+
+## 从进展继续工作
+
+![工作概览中的筛选、建议和来源](docs/screens/m5-overview.png)
+
+1. 点 **工作概览**，或在新任务里问「帮我看看最近几个项目的进展」。按项目和日期查看，切到「全部当前待办」可找到更早遗留的问题。刚登记的目录没有任务时，可选择单次检查本机 Git。
+2. 点 **依据与操作** 回到原任务、会话轮次、工作流或成果。「有帮助」只影响评价。普通任务需另行核对本次要求，超级任务要最终验收，才计入已完成。两者都不代表已发布。
+3. 问「继续昨天没有完成的工作」，核对筛选结果后恢复草稿或会话。勾选多条待办可组织为超级任务。修改、测试和独立审查使用原有的副本、计划授权及逐项交接。
+4. 点 **工作报告**，调整日期和项目，核对本地来源。准备转发时，先生成分享版并删改内容，再复制 Markdown 或导出到本机。应用不会自动发送。
+
+要核对多个项目的接口，可以问「后端订单接口发生了变化，帮我检查运营后台和移动端是否需要同步调整」。[按示例](examples/m5-collaboration.md)先选三个项目，各自只读分析。由你摘选三段内容交给指定工具比较，修改另开一份可编辑的计划。启动后使用真实工具可能产生费用。
+
+本机 CLI 也可用 `spm ask "上周移动端和后台分别完成了什么？"` 和 `spm ask "今天的工作总结" --space mobile`。工作查询会先于语义推荐返回，`suggest` 只显示识别结果。确实想按普通任务处理时显式加 `--as-task`。dsh 的 `/spm progress` 仍只查询原工作区获准的单个目标。
 
 ## 开始使用真实 AI
 
@@ -93,7 +110,7 @@ ChatGPT 使用套餐额度，OpenAI API 按量计费。请先核对[支持地区
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
-从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m4/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
+从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m5/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
 
 ## 先试两个 Agent 修改同一项目
 
@@ -173,17 +190,17 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 ## 安装到 dsh Desktop
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
-2. 保留 `dist/1.0.0-m4` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
+2. 保留 `dist/1.0.0-m5` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
 3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开超级精灵。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m4/super-pokemon-dsh-1.0.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m5/super-pokemon-dsh-1.0.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m4/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。仅启动桌宠不会读取 dsh 历史。要查找已有项目，可在「发现项目」单独授权本机 dsh 列表，或用插件的目录建议。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m5/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。仅启动桌宠不会读取 dsh 历史。要查找已有项目，可在「发现项目」单独授权本机 dsh 列表，或用插件的目录建议。
 
 插件继续使用宿主或外部兼容运行时，随包提供对应架构的预编译桌宠。独立应用使用私有的 Node.js 24.24.0，启动时验证文件摘要。它不会把内部程序加入外部工具的搜索路径。无图形界面的源码环境可用 `node bin/super-pokemon.mjs start --headless`。
 

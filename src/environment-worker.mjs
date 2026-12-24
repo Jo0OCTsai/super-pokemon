@@ -4,8 +4,10 @@ import { checkMissingCopy, createCopy, inspectProfile, removeProfile, inspectSou
 import { auditArchives, collectFiles, inspectChanges, prepareSnapshot, verifyArchive } from './artifact-store.mjs'
 import { readPatch, inspectBatch, stageBlock, applyBatch, clearBlocks, verifyInput } from './handoff-files.mjs'
 import { resourceLock } from './environment-fs.mjs'
+import { readProgressGit } from './progress-git-worker.mjs'
 
 const actions={
+  readProgressGit,
   readPatch,inspectBatch,stageBlock,applyBatch,clearBlocks,verifyInput,
   auditArchives,checkMissingCopy,inspectProfile,removeProfile,inspectSource,createCopy,recoverCopy,reconcileRemoval,validateCopy,prepareSnapshot,collectFiles,inspectChanges,verifyArchive,
   removeCopy:input=>{

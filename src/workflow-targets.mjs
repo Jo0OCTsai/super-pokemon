@@ -5,12 +5,18 @@ import { stamp } from './environment-fs.mjs'
 import { adapter } from './harness.mjs'
 import { hostBinding, sessionEligibility, compatibleVersion } from './session-spec.mjs'
 import { runnerName } from './targets.mjs'
+import { installKey, permissionReason, policyFor } from './harness-policy.mjs'
 import { fields, machineStep, readOnly } from './workflows.mjs'
 
 // The project owner supplies a fixed, non-interactive argv in local config.
 // A test step is only a reference to an already pinned binding.
 export function verificationRules(store) {
-  if (store.demo) return ['local','demo-lab'].map(node=>({agent:'pi',workspace:'stream',node,copy:'docker',template:'node24'}))
+  if (store.demo) {
+    const rules=['local','demo-lab'].map(node=>({agent:'pi',workspace:'stream',node,copy:'docker',template:'node24'}))
+    if (store.get('orderExercise')==='ready') for (const workspace of ['console','mobile'])
+      rules.push({agent:'pi',workspace,node:'local',copy:'worktree'})
+    return rules
+  }
   const rules=store.config.verifications ?? []
   check(Array.isArray(rules) && rules.length<=128,'config.json 中的 verifications 需要配置为数组')
   for (const r of rules) {
@@ -59,6 +65,12 @@ function runtime(store,s) {
   check(!s.demoNode || store.demo && store.get('demo')===true,'演示机器仅限临时演示库')
   check(!store.demo || !s.interactive,'超级任务演示使用模拟单次步骤。请从会话入口体验原生审批。')
   const original=store.requireSpace(s.workspace)
+  // The fixed verification adapter has its own, narrower binding below.
+  // A workflow must not restore a subsequently excluded general-purpose tool.
+  if (s.kind!=='test') {
+    const restriction=permissionReason(policyFor(store,original),installKey(store,s.agent))
+    check(!restriction,s.id+' · '+restriction+'，请核对项目工具策略')
+  }
   const space=agentSource(original,s.agent,taskOptions(s).access)
   const custom=Object.hasOwn(store.config.agents,s.agent) && store.config.agents[s.agent]
   const command=verification(store,s,space)

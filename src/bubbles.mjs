@@ -11,7 +11,7 @@ export const bubbleTones = { warm:'温柔', lively:'活泼', brief:'简洁' }
 const scenes = {
   proposal: { title:'有任务待确认', pose:'waiting', warm:'先看看任务要求吧', lively:'准备好再出发！', brief:'请核对任务' },
   attention:{ title:'会话等你回应', pose:'waiting', warm:'回原会话看看吧', lively:'去原会话瞧瞧！', brief:'请回原会话' },
-  success:  { title:'任务已完成', pose:'success', warm:'来看看成果吧', lively:'收工啦，来看看！', brief:'可查看结果' },
+  success:  { title:'结果已返回', pose:'success', warm:'来看看结果吧', lively:'来看看结果吧！', brief:'可查看结果' },
   error:    { title:'任务未完成', pose:'error', warm:'别急，先看看原因', lively:'一起找找原因吧！', brief:'请查看详情' },
   message:  { title:'收到新消息', pose:'waiting', warm:'有空时打开看看', lively:'叮咚，来信啦！', brief:'可打开消息' },
   note:     { title:'有笔记待审核', pose:'waiting', warm:'看看哪些值得留下', lively:'挑出有用的经验吧！', brief:'请核对内容' },

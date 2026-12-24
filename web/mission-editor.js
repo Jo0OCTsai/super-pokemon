@@ -80,10 +80,14 @@ const MissionEditor=(()=>{
     form={m,spec:m.spec,plan:JSON.parse(JSON.stringify(plan))}
     editor()
   }
+  function preview({spec,workflow}) {
+    form={key:crypto.randomUUID(),m:null,spec,plan:workflow}
+    editor()
+  }
   function editor() {
     const {plan,spec}=form
     const row=(s,i)=>`<div class="row mc-edit-row"><b>${i+1}</b><button class="grow" data-action="mission/edit/step/${i}">
-      <span class="ell">${esc(s.title)}</span>${hint([kinds[s.kind],s.id,s.agent?agentLabel(s.agent):'',s.dependsOn.length?'依赖 '+s.dependsOn.join('、'):'起点'].filter(Boolean).join(' · '))}</button>
+      <span class="ell">${esc(s.title)}</span>${hint([kinds[s.kind],s.id,s.workspace,s.agent?agentLabel(s.agent):'',s.dependsOn.length?'依赖 '+s.dependsOn.join('、'):'起点'].filter(Boolean).join(' · '))}</button>
       ${i?mbtn('up/'+i,'上移','link'):''}${i<plan.steps.length-1?mbtn('down/'+i,'下移','link'):''}
       ${mbtn('step/'+i,'编辑','link')}${mbtn('remove/'+i,'移除','link')}</div>`
     const tests=(state.missions?.rules || []).filter(r=>spec.scope.spaces.includes(r.workspace))
@@ -261,8 +265,14 @@ const MissionEditor=(()=>{
     const {plan,spec:input,m}=form
     if (key==='save') {
       const token=currentSheet
-      await rpc('missionSave',{id:m.id,generation:m.generation,spec:input,workflow:plan})
-      if (currentSheet===token) {dismiss();return Missions.open(m.id)}
+      const draft=form
+      if (!m) {
+        const created=await rpc('missionCreate',{spec:input,key:draft.key,workflow:plan})
+        draft.m=created
+        if (currentSheet!==token) return
+      }
+      await rpc('missionSave',{id:draft.m.id,generation:draft.m.generation,spec:input,workflow:plan})
+      if (currentSheet===token) {dismiss();return Missions.open(draft.m.id)}
       return
     }
     const i=Number(arg)
@@ -270,5 +280,5 @@ const MissionEditor=(()=>{
     if (key==='up' || key==='down') plan.steps.splice(i+(key==='up'?-1:1),0,plan.steps.splice(i,1)[0])
     editor()
   }
-  return {create,edit,handle,kinds,modeNames}
+  return {create,edit,preview,handle,kinds,modeNames}
 })()

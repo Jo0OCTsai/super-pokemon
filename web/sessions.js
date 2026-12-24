@@ -18,7 +18,14 @@ const Chats=(()=>{
   let turns=new Map(),older=false,filterOpen=false,picker=false,sendMode='auto',lastKey
   const title=s=>agentLabel(s.agent)+(s.target?.tool?' · '+(s.target.tool.instance==='codex:managed'?'托管':'外部'):'')+' · '+labelOf(s.space ?? s.workspace)
   const status=s=>chip(statuses[s.status] || s.status,tone(s.status))
-  const rows=()=>[...(provisional && !state.managedSessions.some(s=>s.id===provisional.id)?[provisional]:[]),...state.managedSessions]
+  const earlier=new Map()
+  let boundary,opening=0
+  const nextPage=()=>boundary===undefined?state.olderSessions:boundary
+  function rows() {
+    const list=new Map(state.managedSessions.map(s=>[s.id,s]))
+    for (const [id,s] of earlier) if (!list.has(id)) list.set(id,s)
+    return [...(provisional && !list.has(provisional.id)?[provisional]:[]),...list.values()]
+  }
   const matches=s=>(!filters.workspace || s.space===filters.workspace) && (!filters.agent || s.agent===filters.agent) &&
     (!filters.status?s.status!=='archived':filters.status==='all' || s.status===filters.status)
   const agentTag=s=>`<span class="agent-tag" aria-hidden="true">${esc(agentLabel(s.agent).slice(0,1).toUpperCase())}</span>`
@@ -69,6 +76,7 @@ const Chats=(()=>{
         <span class="ell">${esc(title(s))}</span>
         <span class="between"><small>${statuses[s.status]}</small>${hint(relative(s.updatedAt))}</span></button>`).join('') ||
         `<p class="chat-none">${filtered?'没有符合条件的会话':'还没有进行中的会话'}</p>`}
+        ${nextPage()?action('chat/moreSessions','载入更早会话','small-btn'):''}
         ${external}</div>`
     patch(panel,content)
     $('#chatList').scrollTop=top
@@ -90,6 +98,9 @@ const Chats=(()=>{
   }
   function leave() {
     reset()
+    ++opening
+    earlier.clear()
+    boundary=undefined
     picker=false
     $('#page').replaceChildren()
   }
@@ -145,13 +156,22 @@ const Chats=(()=>{
     }
     update()
   }
-  function open(id) {
+  let focusTurn
+  async function open(id,position) {
+    const ticket=++opening
+    if (!rows().some(s=>s.id===id)) {
+      const {items}=await rpc('sessions',{window:true,id})
+      if (ticket!==opening) return
+      provisional=items[0]
+    }
     if(selected!==id) reset()
     if(!rows().some(s=>s.id===id && matches(s))) {
       filters.workspace=filters.agent=''
       filters.status=rows().some(s=>s.id===id && s.status==='archived')?'archived':''
     }
     selected=id
+    focusTurn=Number.isSafeInteger(position)?{id,position}:null
+    if (focusTurn) activeKey=null
     picker=false
     navigate('sessions')
   }
@@ -171,6 +191,8 @@ const Chats=(()=>{
     fetching=true
     try {
       const watch=[...turns.values()].filter(t=>['running','queued','unverified'].includes(t.status)).map(t=>t.position)
+      const target=focusTurn?.id===id?focusTurn:null
+      if (target && !watch.includes(target.position)) watch.push(target.position)
       const data=await rpc('session',{id,watch})
       if (epoch!==generation || page!=='sessions' || id!==selected) return
       const initial=!detail
@@ -178,6 +200,12 @@ const Chats=(()=>{
       for (const t of data.turns) turns.set(t.position,t)
       older=turns.size && !turns.has(1)
       drawDetail(initial)
+      if (target && focusTurn===target) {
+        const t=turns.get(target.position)
+        const heading=[...$('#chatTurns').children].find(n=>n.dataset.ref==='turn:'+t?.id)
+        heading?.scrollIntoView({block:'start'})
+        focusTurn=null
+      }
     } catch(e) {
       if(epoch===generation) {
         activeKey=null
@@ -668,6 +696,8 @@ const Chats=(()=>{
     if (modal.open) dismiss()
     if (action==='clear') {
       drafts.delete(id);reading.delete(id);provisional=null
+      earlier.delete(id)
+      if (boundary===id) boundary=undefined
       reset()
       selected=''
       toast('已清理本地会话，保留原生历史与执行记录')
@@ -690,6 +720,15 @@ const Chats=(()=>{
       case 'probe': return probeSession()
       case 'create': return create()
       case 'open': return open(id)
+      case 'moreSessions': {
+        const before=nextPage()
+        if (!before) return
+        const {items,next}=await rpc('sessions',{window:true,before})
+        if (page!=='sessions' || before!==nextPage()) return
+        for (const row of items) earlier.set(row.id,row)
+        boundary=next
+        return render()
+      }
       case 'pick': picker=!picker;return render()
       case 'filters':filterOpen=!filterOpen;return render()
       case 'resetFilters':filters.workspace=filters.agent=filters.status='';return render()

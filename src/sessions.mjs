@@ -90,6 +90,27 @@ export function sessionList(store,filter={}) {
       .map(s=>publicSession(store,s,context)).filter(s=>!filter.status || filter.status===s.status)
   })
 }
+// The workbench refreshes while jobs run. Keep live turns visible regardless
+// of age, but don't re-check every archived binding on every frame. The CLI
+// keeps its explicit full list. Opening a result can fetch one older summary.
+export function sessionWindow(store,{id,before}={}) {
+  return store.read(()=>{
+    const size=80
+    const context={rows:liveRows(store),scopes:new Map()}
+    const view=s=>publicSession(store,s,context)
+    if (id) return {items:[view(sessionRow(store,id))]}
+    const rows=before?store.many(`SELECT * FROM managed_sessions WHERE (updated,rowid) <
+      (SELECT updated,rowid FROM managed_sessions WHERE id=?) ORDER BY updated DESC,rowid DESC LIMIT ?`,before,size+1):
+      store.many('SELECT * FROM managed_sessions ORDER BY updated DESC,rowid DESC LIMIT ?',size+1)
+    const next=rows.length>size?rows[size-1].id:null
+    const items=rows.slice(0,size).map(view)
+    if (!before && next) {
+      const shown=new Set(items.map(i=>i.id))
+      for (const id of context.rows.keys()) if (!shown.has(id)) items.push(view(sessionRow(store,id)))
+    }
+    return {items,next}
+  })
+}
 export function sessionOptions(store,spaceId,space=store.requireSpace(spaceId)) {
   const probe=space.runner && runnerCheck(store,spaceId)?.interaction
   let images=[]
@@ -386,6 +407,10 @@ export function changeSession(store,{id,action,title,expectedRun,expectedTurn}) 
       protectCopy(store,s.environment)
       check(!job && s.lifecycle==='archived','仅可清理已归档的本地会话记录')
       if (s.environment) operation(store,s.environment,'session_clear',s.id,'done','已归档并清理本机会话记录')
+      // Keep execution summaries in the monitor. The cleared conversation
+      // must not reappear in progress as one unrelated job per former turn.
+      store.run('DELETE FROM progress_choices WHERE item=?','session:'+id)
+      store.run('DELETE FROM progress_edits WHERE job IN (SELECT job FROM session_turns WHERE session=?)',id)
       store.run('DELETE FROM managed_sessions WHERE id=?',id)
       return {id,cleared:true}
     } else if (['disconnect','reconnect'].includes(action)) {

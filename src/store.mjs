@@ -1,4 +1,5 @@
 import { missionSchema } from './mission-schema.mjs'
+import { progressSchema } from './progress-schema.mjs'
 import { randomUUID } from 'node:crypto'
 import { environmentSchema } from './environment-schema.mjs'
 import { sessionSchema } from './session-schema.mjs'
@@ -299,6 +300,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA busy_timeout=1500; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL')
       initialize(this, path)
+      this.db.exec(progressSchema)
       // A second CLI or a recovered daemon must never turn a demo into a live dispatch.
       this.demo = this.get('demo')===true
     }

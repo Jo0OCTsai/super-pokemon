@@ -11,18 +11,12 @@ import { zstdDecompressSync } from 'node:zlib'
 import { root } from '../src/common.mjs'
 import { buildNative } from './build-native.mjs'
 import { samples } from './discovery-samples.mjs'
-import { respond } from './fixture-responses.mjs'
+import { respond, chat, shield } from './fixture-responses.mjs'
 
 const first='帮我排查移动端图片加载失败的问题'
 const knowledge='移动端图片缓存检查时先分别记录请求地址和缓存键。'
 const excerpt='建议分别验证缓存键和请求地址。'
 const content='图片缓存核对记录 · M4-LOCAL-FILE'
-const shield=`(version 1)(allow default)
-(deny network-inbound network-outbound)
-(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.akd"))
-(deny file-read* file-write* (regex #"^/Users/[^/]+/(Library/(Keychains|Application Support)|[.](claude|dsh|codex|pi|zcode|qoder|ssh|aws|config))(/|$)"))
-(allow network-inbound network-outbound (local ip "localhost:*")(remote ip "localhost:*"))`
-
 function verify(bundle) {
   const f=samples()
   try {
@@ -31,7 +25,7 @@ function verify(bundle) {
     const resources=bundle?join(bundle,'Contents/Resources'):root
     const runtime=bundle?join(bundle,'Contents/MacOS/spm-runtime'):process.execPath
     const binary=bundle?join(bundle,'Contents/MacOS/SuperPokemon'):buildNative()
-    const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m4','screens'))
+    const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m5','screens'))
     mkdirSync(screens,{recursive:true})
     cpSync(join(resources,'web'),join(base,'web'),{recursive:true})
     writeFileSync(join(base,'host'),'#!/bin/sh\nexec "$SPM_BINARY" --bridge "$HOME/web" --show --test "$SPM_SCREENS"\n',{mode:0o700})
@@ -47,28 +41,6 @@ function verify(bundle) {
   } finally { f.close() }
 }
 
-function chat(req,res,body,answer,tool) {
-  res.writeHead(200,{'Content-Type':'text/event-stream'})
-  if (req.url.endsWith('/messages')) {
-    const stream=(type,data={})=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n')
-    const message={id:'msg_spm',role:'assistant',type:'message',model:JSON.parse(body).model,content:[],stop_reason:null,
-      stop_sequence:null,usage:{input_tokens:11,output_tokens:1,cache_creation_input_tokens:0,cache_read_input_tokens:0}}
-    stream('message_start',{message})
-    const content_block=tool?{type:'tool_use',id:'toolu_fixture',name:tool.name,input:{}}:{type:'text',text:''}
-    const delta=tool?{type:'input_json_delta',partial_json:tool.arguments}:{type:'text_delta',text:answer}
-    stream('content_block_start',{index:0,content_block})
-    stream('content_block_delta',{index:0,delta})
-    stream('content_block_stop',{index:0})
-    stream('message_delta',{delta:{stop_reason:tool?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:6}})
-    stream('message_stop')
-    return res.end()
-  }
-  const base={id:'chatcmpl_spm',object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model:'spm-test'}
-  const content=tool?{tool_calls:[{index:0,id:'call_fixture',type:'function',function:tool}]}:{content:answer}
-  for (const choice of [{delta:{role:'assistant',...content},finish_reason:null},{delta:{},finish_reason:tool?'tool_calls':'stop'}])
-    res.write('data: '+JSON.stringify({...base,choices:[{index:0,...choice}]})+'\n\n')
-  res.end('data: [DONE]\n\n')
-}
 async function child(resources) {
   const base=process.cwd()
   assert.match(base,/^\/private\/tmp\/spm-[a-zA-Z0-9]{6}$/)

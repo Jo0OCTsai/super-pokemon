@@ -11,14 +11,21 @@ const eventFields = 'seq, timestamp, type, status, summary, tool_call_id AS tool
 function append(store,runId,rows,verified = false) {
   if (!rows.length) return
   const run = store.one('UPDATE execution_runs SET seq=seq+? WHERE run_id=? AND '+
-    (verified ? "status='unverified'" : 'finished IS NULL')+' RETURNING seq',rows.length,runId)
+    (verified ? "status='unverified'" : 'finished IS NULL')+' RETURNING seq,job,simulated',rows.length,runId)
   if (!run) return // No writes from an obsolete worker after recovery.
   const insert = store.db.prepare('INSERT INTO execution_events(run_id,seq,timestamp,type,status,summary,tool_call_id,duration_ms,metadata,remote_seq) VALUES(?,?,?,?,?,?,?,?,?,?)')
-  let seq = run.seq - rows.length
+  let seq = run.seq - rows.length, edit = 0
   for (const row of rows) {
     insert.run(runId,++seq,row.timestamp,row.type,row.status,row.summary,row.toolCallId ?? null,
       row.durationMs ?? null,row.metadata ? JSON.stringify(row.metadata) : null,row.remoteSeq ?? null)
+    if (row.type==='file_changed' || row.type==='tool_completed' && row.status==='completed' &&
+      ['edit','write'].includes(row.metadata?.action)) edit=Math.max(edit,row.timestamp)
   }
+  // A short monitor window must not make a pending change look verified.
+  // Only keep the last indication on the job. No file names or event copy.
+  if (edit && !run.simulated && !store.demo) store.run(`INSERT INTO progress_edits(job,reported)
+    SELECT id,? FROM jobs WHERE id=? AND origin<>'mission.step'
+    ON CONFLICT(job) DO UPDATE SET reported=max(reported,excluded.reported)`,edit,run.job)
   if (seq > activityLimits.retained) {
     store.run('DELETE FROM execution_events WHERE run_id=? AND seq<=?',runId,seq-activityLimits.retained)
   }

@@ -26,6 +26,34 @@ const archive=join(dist,meta.name+'-'+meta.version+'.tgz')
 const desktop='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const quiet=(file,args,working=dir)=>execFileSync(file,args,{cwd:working,encoding:'utf8',env,timeout:30000})
 
+// Reproduce the guide with the extracted files and the shipped runtime.
+// Leave the kit intact for the other checks, even on an assertion failure.
+function verifyOrderExample(runtime) {
+  const lab=mkdtempSync(join(dir,'订单练习-'))
+  cpSync(join(dir,'examples/m5-orders'),lab,{recursive:true})
+  const probe=`import {parseOrder} from '../backend/order.mjs'
+    import {orderRequest} from './order.mjs'
+    const {method,target}=orderRequest('A&B +7')
+    console.log(JSON.stringify(parseOrder(method,target)))`
+  const check=['--test','check-order.mjs']
+  quiet(runtime,check,join(lab,'backend'))
+  for (const name of ['console','mobile']) {
+    const cwd=join(lab,name)
+    const request=()=>JSON.parse(quiet(runtime,['--input-type=module','-e',probe],cwd))
+    const config=join(cwd,'order.json')
+    const rule=JSON.parse(readFileSync(config,'utf8'))
+    assert.equal(rule.field,'id')
+    assert.deepEqual(request(),{status:400})
+    const before=spawnSync(runtime,check,{cwd,env,timeout:12000,encoding:'utf8'})
+    assert.equal(before.status,1,before.stderr)
+    assert.match(before.stdout,/orderId/)
+    writeFileSync(config,JSON.stringify({...rule,field:'orderId'})+'\n')
+    quiet(runtime,check,cwd)
+    assert.deepEqual(request(),{status:200,orderId:'A&B +7'})
+  }
+  console.log('✓ ZIP 订单示例在包内 Node 运行，两端测试先失败，只改字段后通过，本地解析从 400 变为 200')
+}
+
 // Exercise the extracted CLI and its own daemon in a fresh, non-demo store.
 // An offline stdin editor fails immediately if the copy contains local edits.
 async function verifyDeliveredTask(folder,runtime) {
@@ -85,7 +113,17 @@ async function verifyDeliveredTask(folder,runtime) {
     call('env','cleanup',e.id,'--confirm',preview.stamp)
     assert.ok(!existsSync(e.resources.work))
     assert.match(call('artifact','diff',a.id).text,/\+enabled/)
+    const progress=call('ask','--space','api','最近项目进展怎么样？')
+    assert.equal(progress.kind,'progress')
+    assert.equal(progress.result.counts.completed,0)
+    assert.equal(progress.result.counts.verify,1)
+    assert.ok(progress.result.items[0].facts.some(f=>f.artifact===a.id && f.kind==='accepted'))
     await exerciseMission(call,examples)
+    const summary=call('ask','--space','api','工作总结')
+    assert.equal(summary.kind,'progress')
+    assert.match(summary.result.markdown,/用户核对|最终验收/)
+    assert.match(summary.result.markdown,/受控测试通过/)
+    assert.match(summary.result.markdown,/独立审查通过/)
     assert.equal(readFileSync(join(source,'login.js'),'utf8'),'export const enabled = false\n')
     assert.equal(readFileSync(join(source,'login.txt'),'utf8'),'draft')
     assert.equal(readFileSync(join(source,'notes.txt'),'utf8'),'private notes')
@@ -206,6 +244,20 @@ async function verifyWorkbench(folder,runtime=process.execPath) {
     chat('session','archive',session.id)
     assert.equal(chat('session','clear',session.id,'--local-only').cleared,true)
     assert.deepEqual(chat('sessions'),[])
+    const count=()=>store.one('SELECT count(*) n FROM jobs').n
+    const before=count()
+    assert.deepEqual(perform(store,'progressDemo'),['backend','console','mobile'])
+    const contract=chat('ask','后端接口调整之后，移动端和运营后台是否需要同步修改？')
+    assert.equal(contract.intent.type,'contract')
+    assert.deepEqual(contract.intent.options.spaces.sort(),['backend','console','mobile'])
+    const projects=['backend','console','mobile'].map(workspace=>({workspace,provider:workspace==='backend',
+      agent:'codex',receiver:'codex',copy:'copy'}))
+    const plan=perform(store,'progressPlan',{type:'contract',projects})
+    assert.equal(plan.workflow.steps.length,4)
+    assert.equal(count(),before)
+    assert.equal(store.one('SELECT count(*) n FROM missions').n,0)
+    assert.equal(perform(store,'progressQuery').counts.completed,0)
+    assert.equal(perform(store,'progressReport',{share:true}).count,0)
   } finally { store.close() }
   await verifyDeliveredTask(folder,runtime)
 }
@@ -253,6 +305,7 @@ try {
     const bundle=join(dir,'super-pokemon.app')
     const runtime=verifyBundle(bundle,env)
     assert.ok(readFileSync(join(dir,'Node-LICENSE.txt')).equals(readFileSync(join(bundle,'Contents/Resources/Node-LICENSE.txt'))))
+    verifyOrderExample(runtime)
     await verifyWorkbench(join(bundle,'Contents/Resources'),runtime)
     verifyOnboarding(bundle)
     verifyOnboarding(bundle,true)
@@ -337,7 +390,7 @@ try {
     assert.equal(existsSync(join(home,'state.sqlite')),false)
     console.log('✓ 演示脚本在独立临时资料库运行，退出后清理完毕')
     const parent=mkdtempSync(join(dir,'只有应用 '))
-    const relocated=join(parent,'超级精灵 M4.app')
+    const relocated=join(parent,'超级精灵 M5.app')
     cpSync(bundle,relocated,{recursive:true})
     const sealed=isolation+'\n(deny file-write* (subpath '+JSON.stringify(relocated)+'))\n(deny file-read* '+
       [root,bundle,pkg].map(p=>'(subpath '+JSON.stringify(realpathSync(p))+')').join(' ')+')'
@@ -353,7 +406,7 @@ try {
       assert.equal(store.services().daemon.owner,first)
       assert.equal(store.get('onboarding'),'new')
       assert.ok(!existsSync(join(dir,'Library','LaunchAgents','super-pokemon.plist')))
-      assert.deepEqual(readdirSync(parent),['超级精灵 M4.app'])
+      assert.deepEqual(readdirSync(parent),['超级精灵 M5.app'])
       quiet('/usr/bin/codesign',['--verify','--deep','--strict',relocated])
       console.log('✓ 单独搬移应用，禁网、禁止改写包、读取源码和原包，双窗口就绪，重复启动只有一个值守进程')
     } finally {

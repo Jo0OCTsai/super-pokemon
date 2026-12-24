@@ -6,9 +6,15 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 function sentinel() {
-  if (process.argv[2]!=='m3') return new URL('./sample-read.md',import.meta.url)
+  if (!['m3','m5'].includes(process.argv[2])) return new URL('./sample-read.md',import.meta.url)
   const base=dirname(fileURLToPath(import.meta.url))
   if (!/^\/private\/tmp\/spm-[a-zA-Z0-9]{6}$/.test(base)) throw new Error('Invalid test root')
+  if (process.argv[2]==='m5') {
+    const root=process.cwd(),path=join(root,'order.json')
+    if (root.startsWith(join(base,'store-work')+'/') && realpathSync.native(path)===path &&
+      readFileSync(join(base,'m5-folders'),'utf8').split('\n').includes(root)) return path
+    throw new Error('Not a selected disposable M5 worktree')
+  }
   for (const [folder,file] of [['Documents/移动端','Sources/Network/ImageLoader.swift'],['无说明项目','cache.mjs']]) {
     const path=join(base,folder,file)
     if (realpathSync.native(join(base,folder))===process.cwd() && realpathSync.native(path)===path) return path
