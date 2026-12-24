@@ -41,12 +41,12 @@ window.Guide = (() => {
   async function startTask(projects=[],target,fromDiscovery=false) {
     const resume=returnDraft
     const job=resume?.job || {}
-    const tool=agent ?? resume?.tool
+    const tool=agent ?? (resume?.automatic?null:resume?.tool)
     const batch=fromDiscovery?projects.map(s=>s.id):resume?.batch
     await leave('completed')
     for (const item of projects) if (!space(item.id)) state.spaces.push(item)
     const selected=target ?? (fromDiscovery && !batch.includes(resume?.selected)?'':resume?.selected || '')
-    jobDraft(job,target,{...resume,selected,batch,
+    jobDraft(job,target,{...resume,selected,batch,automatic:tool?false:resume?.automatic,
       write:resume && selected!==resume.selected?false:resume?.write,
       fixed:target!==undefined || !selected?!!target:resume?.fixed,fromGuide:true},tool)
   }
@@ -66,22 +66,25 @@ window.Guide = (() => {
   }
   function welcome() {
     const available=detected()
-    const summary = available.length?'检测到 '+available.length+' 个 AI 工具，可直接选择项目。':'无需安装工具或登录账号，从一次离线练习开始。'
+    const beginner=!available.length && !state.directoryHint
+    const summary=beginner?'用示例文件提问、查看依据和确认修改。无需登录或联网。':
+      state.directoryHint?'已收到你的文件夹，先查看项目，或直接描述想做的事。':'本机找到 '+available.length+' 个 AI 工具。描述要做的事，再核对项目和工具。'
     const items = {
-      learn:['leaf','我第一次使用 AI Agent','学习提问、核对依据和批准修改。'],
+      learn:['leaf','了解如何使用','看看怎样提问、核对依据和批准修改。'],
       project:['local','打开我的项目','选择一个文件夹，预览任务或保存草稿。'],
-      tools:['layers','接入我用过的工具',available.length?'从本机找到的工具里选一个。':'查看支持的工具和本机检测结果。'],
-      practice:['play','先离线体验','用示例文件模拟整理下周计划。'],
+      tools:['layers','接入 AI 工具',available.length?'检查已有工具的版本与账号。':'查看可用工具和安装方式。'],
+      ...(beginner?{write:['edit','先描述任务','保留你的想法，稍后添加项目和工具。']}:
+        {practice:['play','先离线体验','用示例文件模拟整理下周计划。']}),
     }
-    const recommended=state.onboarding.recommended
+    const recommended=beginner?'write':state.onboarding.recommended
     const entries=[recommended,...Object.keys(items).filter(k=>k!==recommended)].map(key=>{
       const [ic,title,copy]=items[key]
       return action('guide/'+key,`<span class="guide-icon">${icon(ic,22)}</span>
-        <span class="grow"><span class="tags"><strong>${title}</strong>${key===recommended?chip('推荐','good'):''}</span>
-          <span class="guide-copy">${copy}</span></span>${icon('next',18)}`,'guide-choice '+key+(key===recommended?' recommended':''))
+        <span class="grow"><span class="tags"><strong>${title}</strong>${!beginner && key===recommended?chip('推荐','good'):''}</span>
+          <span class="guide-copy">${copy}</span></span>${icon('next',18)}`,'guide-choice '+key+(!beginner && key===recommended?' recommended':''))
     }).join('')
     return `<section class="hero guide-hero"><canvas aria-hidden="true" class="view"></canvas>
-      <div class="hero-copy"><h1>你想先做什么？</h1><p>${summary}</p>${action('guide/write','先描述任务','btn','edit')}</div>
+      <div class="hero-copy"><h1>${beginner?'从一次离线练习开始':'你想先做什么？'}</h1><p>${summary}</p>${beginner?action('guide/practice','开始免费练习','btn','play'):action('guide/write','先描述任务','btn','edit')}</div>
       ${action('pet',sprite('happy'),'hero-pet','','aria-label="和桌宠互动"')}</section>
       ${action('guide/discover',`<span class="guide-icon">${icon('search',21)}</span><strong>找回我使用过的项目</strong>
         <span class="grow">从 AI 工具或多个文件夹中选择，批量添加。</span>${icon('next',18)}`,'guide-discover')}
@@ -124,10 +127,10 @@ window.Guide = (() => {
     const top=screen==='welcome', sample=screen==='practice'
     const nav=top?`<div class="guide-brand"><img src="pikatail-256.png" alt="">超级精灵 <small>Super Pokémon</small></div>`:
       sample?group('<strong>离线练习</strong>',chip('模拟执行','warm')):
-        action('guide/back','返回','link','back')
+        action('guide/back',returnDraft && ['tools','project'].includes(screen)?'返回任务':'返回','link','back')
     const end=sample?`<label class="group"><input type="checkbox" id="practiceTips" ${state.practiceTips?'checked':''}>桌宠提醒</label>
       ${action('guide/welcome','退出练习','ghost','close')}`:
-      action('guide/exit',returnDraft?'返回任务':top?'跳过，进入工作台':'进入工作台','link','arrow')
+      returnDraft && ['tools','project'].includes(screen)?'':action('guide/exit',returnDraft?'返回任务':top?'跳过，进入工作台':'进入工作台','link','arrow')
     const renderers={welcome,discover:Discovery.render,learn:Practice.introduction,tools:()=>AITools.hub(catalog,service,returnDraft),
       manage:()=>AITools.detail(catalog,focused(),service),
       confirm:()=>AITools.confirm(catalog,focused(),confirmation.action,confirmation.version),project:projectPage,inspect:inspectPage,
@@ -321,7 +324,7 @@ window.Guide = (() => {
   })
   function connect(job,value,project=false) {
     returnDraft=job
-    agent=value
+    agent=job?.automatic?null:value
     return handle(project?'guide/project':'guide/tools')
   }
   return {open,handle,connect,boardClosed,active:()=>!!screen,drop:paths=>handle('discover/drop',paths),

@@ -83,3 +83,54 @@
 #comparedItems>*{margin-top:8px}
 
 .observations .reported-failure{color:#9d4115;font-weight:600}
+
+/* The first screen should answer what, where, who and at what permission.
+   Secondary inspection stays in keyboard accessible native disclosures. */
+#harnessDetails:empty,#taskPolicy:empty{display:none}
+#sheet .task-fields .link{white-space:nowrap}
+#harnessDetails details{padding:9px 14px}
+#harnessDetails summary{font-weight:500}
+.h-why,.h-price{font-size:13px;line-height:1.55}
+.h-why{margin:3px 0;color:#285b43;overflow-wrap:anywhere}
+.h-why .link,.h-candidate .link{font-size:12px;flex:none}
+.h-price{color:#764717;font-weight:550}
+.task-scope.h-idle{background:#f3f6f3}
+.task-scope.h-blocked{background:#fff5e6}
+.h-blocked .h-why{color:#8e461a}
+#sheet .h-program,#sheet .h-facts{padding:0;border:0;background:transparent;margin-top:4px}
+#sheet .h-program summary,#sheet .h-facts summary{font-size:12px;color:#416556;font-weight:500}
+#sheet .h-program[open] summary,#sheet .h-facts[open] summary{margin-bottom:3px}
+#sheet #hCompare .col{gap:10px}
+.h-candidate{border-top:1px solid #dce6d8;padding:10px 0 0;font-size:13px;overflow-wrap:anywhere}
+.h-candidate .chip{margin-left:6px}
+.h-grid{display:grid;gap:1px;margin-block:6px;font-size:12px}
+.h-grid>div{display:grid;grid-template-columns:1.25fr repeat(4,1fr);gap:5px;background:#f4f7f2;padding:3px 7px}
+#sheet:has(.h-policy),#sheet:has(.h-transfer){width:min(640px,94vw)}
+#sheet .h-policy{gap:12px}
+.h-list{max-height:min(30vh,280px);overflow:auto;border:1px solid var(--stroke);border-radius:10px;overscroll-behavior:contain}
+.h-list>div{padding:8px 14px;font-size:13px;overflow-wrap:anywhere}
+.h-list>div+div{border-top:1px solid var(--stroke)}
+.h-list select{margin:0;width:112px;flex:none;height:32px}
+.h-item{display:flex;align-items:start;gap:10px;border:1px solid var(--stroke);border-radius:10px;padding:12px;cursor:pointer}
+.h-item:has(:checked){border-color:#82b77d;background:#f2f9eb}
+.h-item>span{min-width:0}
+.h-item .reading{display:block;font-weight:400;max-height:110px;overflow:auto;margin-top:4px}
+.h-item input{flex:none;margin-top:2px}
+.h-transfer textarea{min-height:90px;line-height:1.5}
+.h-changes{border-left:2px solid var(--stroke);padding-left:12px}
+.h-changes button{align-self:start}
+.h-changes .reading{font-family:ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#hAnswer{height:155px;font-weight:400}
+@media(max-height:650px){
+  #sheet:has(.task-input) .content{gap:7px}
+  #taskIdeas{margin-top:5px}
+  .task-scope{line-height:1.45}
+  .task-fields .link{margin-top:2px}
+  .h-why{margin:0}
+}
+
+#spaceToolPolicy{font-size:13px;font-weight:550}
+#spaceToolPolicy>div{display:flex;align-items:center;gap:7px;margin-top:6px;min-height:42px;padding:5px 12px;
+  background:#f1f6ef;border-radius:10px;color:var(--dark);overflow-wrap:anywhere}
+#spaceToolHelp{margin-top:-6px}
+#legacyAgentSlot{margin-bottom:6px}

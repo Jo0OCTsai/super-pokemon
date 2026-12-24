@@ -46,7 +46,8 @@ export function initialRoute(store, { space, agent, prompt, cwd, parent, origin 
     reason: parent ? '沿用任务 #' + parent + ' 的执行目标' : agent ? '指定工作区和 Agent' : '指定工作区，使用默认 Agent',
   }
 }
-export function routeReason(route, space, agent) {
+export function routeReason(route, space, agent, decision) {
+  if (decision) return decision.summary
   if (!route) return '已确认执行目标'
   if (!route.space) return space ? '已手动选择工作区' : route.reason
   if (space !== route.space) return agent !== route.agent ? '已手动更改工作区和 Agent' : '已手动更改工作区'
@@ -55,9 +56,9 @@ export function routeReason(route, space, agent) {
 export function routeRecord(store, job) {
   const row = store.one('SELECT * FROM job_routes WHERE job=?', job.id)
   if (!row) return null
-  const { followup, instance, task, ...recommendation } = JSON.parse(row.recommendation)
+  const { followup, instance, task, withdrawn, ...recommendation } = JSON.parse(row.recommendation)
   return {
-    recommendation, ...(task?{task}:{}), ...(followup ? {followup} : {}), ...(instance?{instance}:{}),
+    recommendation, ...(task?{task}:{}), ...(withdrawn?{withdrawn}:{}), ...(followup ? {followup} : {}), ...(instance?{instance}:{}),
     initial: { space:row.initial_space, agent:row.initial_agent },
     selected: { space:job.space, agent:job.agent },
     promptEdited: Boolean(row.prompt_edited), reviews:row.reviews,

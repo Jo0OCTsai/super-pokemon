@@ -13,7 +13,7 @@ async function verify(bundle,mode) {
   const resources=bundle?join(bundle,'Contents/Resources'):root
   const runtime=bundle?join(bundle,'Contents/MacOS/spm-runtime'):process.execPath
   const binary=bundle?join(bundle,'Contents/MacOS/SuperPokemon'):buildNative()
-  const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m3','screens'))
+  const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m4','screens'))
   const f=samples()
   try {
     const {base,projects,env}=f

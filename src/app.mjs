@@ -1,6 +1,6 @@
 import { proposalInfo } from './mission-proposals.mjs'
 import { missionApi, missionBoard } from './mission-view.mjs'
-import { sessionList, sessionOptions, sessionDetail, newSession, sendMessage, changeSession,
+import { sessionList, sessionOptions, sessionChoices, sessionDetail, newSession, sendMessage, changeSession,
   requestList, requestInfo, answerRequest } from './sessions.mjs'
 import { environmentBoard, environmentHistory, environmentList, environmentTemplates, capabilitiesFor, environmentAction, artifactAction,
   artifactList, orphans, previewEnvironment, createEnvironment } from './environments.mjs'
@@ -16,7 +16,7 @@ import { bubbleGenerator, bubbleOptions, bubbleSettings, bubbleTones, petBubbles
 import { executionDetail, executionMonitor } from './monitor.mjs'
 import { attempts, currentActivity, executionEvents } from './activity.mjs'
 import { probeSpace, runnerCheck, runnerStatus } from './runner-sync.mjs'
-import { submit, retry, feedback, cancel, verify, dispatchRecord, jobView } from './jobs.mjs'
+import { submit, retry, feedback, cancel, verify, dispatchRecord, jobView, approvalSummary } from './jobs.mjs'
 import { openEvidence, resultFacts, noteSource } from './evidence.mjs'
 import { projectKnowledge, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability } from './harness.mjs'
@@ -24,6 +24,8 @@ import { taskIdeas } from './project-files.mjs'
 import { addProject, inspectProject, onboarding, toolChoices } from './onboarding.mjs'
 import { discoveryApi, projectRecommend, projectUpdate } from './discovery.mjs'
 import { toolsFor } from './tools.mjs'
+import { policyFor, policyView, changePolicy, globalPreference } from './harness-policy.mjs'
+import { transferOptions } from './task-transfer.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
 import { skins, addSkin, setFeishu, setSemanticRouting, switchVault, getSkin, currentSkin } from './settings.mjs'
@@ -34,7 +36,11 @@ export function snapshot(store) {
 }
 function boardState(store) {
   const spaces = store.spaces()
-  for (const s of spaces) if (s.runner) s.runnerCheck = runnerCheck(store,s.id)
+  for (const s of spaces) {
+    if (s.runner) s.runnerCheck = runnerCheck(store,s.id)
+    const policy=policyFor(store,s)
+    if (policy) s.harness=policy
+  }
   const jobs = store.many('SELECT ' + jobFields + " FROM jobs WHERE origin NOT IN ('session.turn','mission.step') ORDER BY (status IN ('queued','running','proposed','unverified')) DESC,id DESC LIMIT 200")
   const notes = recentNotes(store)
   const events = store.many('SELECT id,source,kind,title,substr(body,1,600) AS body,space,job,created,seen FROM events ORDER BY id DESC LIMIT 100')
@@ -74,7 +80,7 @@ function boardState(store) {
     counts.proposed ? 'waiting' : events.find(e => !e.seen)?.kind === 'error' ? 'error' : 'idle'
   return {
     spaces, jobs, plans, missions, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
-    directoryHint, onboarding:onboarding(store,agents,spaces.length||jobs.length||plans.length||notes.length||events.length,directoryHint),
+    harnessPreference:globalPreference(store),directoryHint, onboarding:onboarding(store,agents,spaces.length||jobs.length||plans.length||notes.length||events.length,directoryHint),
     practiceTips:store.get('practiceTips',true),
     toolTips:store.get('toolTips',true),taskTips,
     agents, services: store.services(), skins: skins(store), skin: currentSkin(store),
@@ -105,6 +111,9 @@ export function perform(store, action, data = {},openLogin) {
       return store.set(action,data.on)
     case 'localTools': return toolChoices(availability(store))
     case 'toolStatus': return toolsFor(store).status()
+    case 'harnessPolicy': return policyView(store,data.space)
+    case 'saveHarnessPolicy': return changePolicy(store,data)
+    case 'taskTransfer': return store.read(()=>transferOptions(store,data))
     case 'toolStart': return toolsFor(store).start(data,openLogin)
     case 'toolCancel': return toolsFor(store).cancel(data.id)
     case 'taskIdeas': return taskIdeas(store.requireSpace(data.space))
@@ -153,7 +162,7 @@ export function perform(store, action, data = {},openLogin) {
     case 'artifactSummary': case 'artifactShow': case 'artifactDiff': case 'artifactExport': case 'artifactAccept':
       return artifactAction(store,action,data)
     case 'sessions': return sessionList(store,data)
-    case 'sessionOptions': return sessionOptions(store,data.space)
+    case 'sessionOptions': return data.detailed?store.read(()=>sessionChoices(store,data.space,data)):sessionOptions(store,data.space)
     case 'session': return sessionDetail(store,data)
     case 'newSession': return newSession(store,data)
     case 'sendMessage': return sendMessage(store,data)
@@ -198,7 +207,8 @@ export function perform(store, action, data = {},openLogin) {
         notes:store.many("SELECT * FROM notes WHERE job=? AND scope=? AND status IN ('pending','saved') ORDER BY id DESC LIMIT 25",job.id,job.space)
           .map(n=>({...readNote(store,n),evidence:noteSource(store,n)})),
       }:null
-      return {...job,item,destination,dispatch,runner,review,revision:job.status==='proposed'?draftRevision(store,job):undefined,...step,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
+      const authorization=approvalSummary(plan && JSON.parse(plan))
+      return {...job,authorization,item,destination,dispatch,runner,review,revision:job.status==='proposed'?draftRevision(store,job):undefined,...step,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
         activity:currentActivity(store,id),attempts:attempts(store,id)}
     })
     case 'context': return store.read(()=>preview(store,data))

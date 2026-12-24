@@ -340,7 +340,9 @@ const Chats=(()=>{
       usage?.inputTokens!=null || usage?.outputTokens!=null?' · 输入 '+(usage.inputTokens ?? '—')+' / 输出 '+(usage.outputTokens ?? '—')+' tokens':''
     const time=t.started?' · '+duration(t.started,t.finished):''
     const title='第 '+t.position+' 轮 · '+formatTime(t.createdAt)+(waiting?' · 排队中':'')
-    const cancel=waiting?action('cancel/'+t.jobId,'取消排队','link'):''
+    const cancel=waiting?action('cancel/'+t.jobId,'取消排队','link'):
+      !state.demo && !s.environment && !s.jobId && t.status==='succeeded' && s.target?.kind==='local'?
+        action('harness/transfer/'+t.jobId,'交给其他工具','link'):''
     const items=[['turn:'+t.id,`<div class="between wrap"><span>${title}${time}${esc(token)}</span>
       <div class="group">${cancel}${action('job/'+t.jobId,'执行 #'+t.jobId,'link','activity')}</div></div>`,'turn-head']]
     const data=t.messages.map(m=>({type:'message',m,at:m.createdAt}))
@@ -514,34 +516,46 @@ const Chats=(()=>{
     } catch(e) {centerKey=null;report(e)}
   }
   let choiceVersion=0
-  async function newSheet(envId) {
+  async function newSheet(envId,resume) {
     if(!state.spaces.length) return showSpace()
     const chosen=envId && state.environments.find(e=>e.id===envId)
     if (envId && !chosen) throw new Error('执行环境状态已变化，请刷新列表')
-    const initial=space(chosen?.space) || space(filters.workspace) || space(focusSpace) || (state.demo && space('stream')) || state.spaces[0]
+    const initial=space(chosen?.space || resume?.selected) || space(filters.workspace) || space(focusSpace) || (state.demo && space('stream')) || state.spaces[0]
     sheet('chatNew','新建会话',`<div class="cols">${select('工作区','chatSpace',spaceOptions(),initial.id)}
       ${select('AI 工具','chatAgent',[],initial.agent)}</div><div id="envPicker"></div><div id="chatLimit"></div>
       ${field('会话名称','chatTitle','','例如，登录与授权','maxlength="80"')}
-      ${area('第一条消息（可稍后发送）','chatFirst','',state.demo?'试试「帮我实现登录功能」':'描述目标和约束，避免输入凭据',12000)}
+      ${area('第一条消息（可稍后发送）','chatFirst',resume?.prompt || '',state.demo?'试试「帮我实现登录功能」':'描述目标和约束，避免输入凭据',12000)}
+      ${resume?hint('从任务带入了项目和正文，不附加项目摘录或原生历史。取消可返回原任务。'):''}
       ${hint(state.demo?'演示使用临时数据，不连接模型或远端。':'仅发送本轮消息。涉及的原生历史与工具权限由目标环境管理。')}`,
-      action('dismiss','取消')+action('chat/create','创建会话','btn','chat','id="createChat" disabled'),{key:crypto.randomUUID(),chosen})
-    if (chosen) $('#chatSpace').disabled=true
+      action('dismiss','取消')+action('chat/create','创建会话','btn','chat','id="createChat" disabled'),{key:crypto.randomUUID(),chosen,resume,
+        requestedInstance:resume && !resume.automatic?resume.tool:null,
+        analysisOnly:!!resume && !resume.write && initial.mode==='work',commands:!!resume?.commands})
+    if (chosen || resume) $('#chatSpace').disabled=true
     await chooseAgent()
   }
   async function chooseAgent() {
     const s=space(val('chatSpace'))
     const request=++choiceVersion
     $('#createChat').disabled=$('#chatAgent').disabled=true
-    const choices=await rpc('sessionOptions',{space:s.id})
+    const prompt=val('chatFirst').trim()
+    const {analysisOnly,commands}=currentSheet
+    const data=await rpc('sessionOptions',{space:s.id,detailed:true,prompt,analysisOnly,commands})
     if (request!==choiceVersion || currentSheet?.kind!=='chatNew') return
-    currentSheet.choices=choices
     const chosen=currentSheet.chosen
-    if (!chosen && s.output!=='text') for(const tool of localChoices(s))
-      choices.push({agent:tool.instance,available:true,tool,label:AITools.title(tool)+' · '+tool.version})
+    const choices=data.choices
+    currentSheet.previewText=prompt
+    currentSheet.choices=choices
+    currentSheet.suggestion=data
+    for (const a of choices) {
+      if (a.tool) a.label=AITools.title(a.tool)+
+        (a.available?a.agent===data.preferred?' · 推荐':'':' · '+a.reason)
+      else if (a.copyAvailable && !s.runner) a.label=agentLabel(a.agent)+' · 仅独立环境'
+      else if (a.available && data.mode && !state.agents[a.agent]?.custom) a.label=agentLabel(a.agent)+' · 命令配置'
+    }
     const list=choices.filter(a=>a.available || a.containerAvailable || a.copyAvailable)
     const requested=currentSheet.requestedInstance
-    const best=list.find(a=>a.agent===(chosen?.agent || requested || s.agent))
-    const placeholder=requested?'此处无法使用原工具，请重新选择':'请选择其他工具'
+    const best=list.find(a=>a.agent===(chosen?.agent || requested || data.preferred))
+    const placeholder=requested?'此处无法使用原工具，请重新选择':data.mode?'请选择本次会话工具':'请选择其他工具'
     $('#chatAgent').disabled=!list.length || !!chosen
     $('#chatAgent').innerHTML=(!best && (requested || list.length)?'<option value="" selected disabled>'+placeholder+'</option>':'')+choices.map(a=>`<option value="${esc(a.agent)}" ${a.available || a.containerAvailable || a.copyAvailable?'':'disabled'}
       ${(best?.agent ?? (!list.length && !requested?s.agent:''))===a.agent?'selected':''}>${esc(a.label || agentLabel(a.agent)+(a.available?'':a.copyAvailable?' · 独立环境 '+s.environmentAgents[a.agent]:a.containerAvailable?' · 需托管容器':' · 单次任务'))}</option>`).join('')
@@ -550,12 +564,16 @@ const Chats=(()=>{
   function syncEnvironment() {
     const s=space(val('chatSpace'))
     const agent=val('chatAgent')
-    CopyChoice.mount(s,agent,currentSheet.chosen?.id)
+    if (!currentSheet.resume) CopyChoice.mount(s,agent,currentSheet.chosen?.id)
     const c=CopyChoice.current()
-    const primary=currentSheet.choices?.find(a=>a.agent===(agent || s.agent))
+    const info=currentSheet.suggestion
+    const view=info?.permission?{...s,mode:info.permission}:s
+    const primary=currentSheet.choices?.find(a=>a.agent===(agent || (info?.mode?null:s.agent)))
     const viaDocker=c?.selected?.mode==='docker'
     const available=!!(agent && (primary?.available || (viaDocker && primary?.containerAvailable) || (c?.selected && primary?.copyAvailable)))
-    $('#createChat').disabled=!available || !CopyChoice.ready()
+    $('#createChat').disabled=!available || !CopyChoice.ready() ||
+      !!info?.mode && currentSheet.previewText!==val('chatFirst').trim()
+    $('#createChat').textContent=val('chatFirst').trim()?'创建并发送':'创建会话'
     if (c?.selected) {
       $('#chatLimit').innerHTML=hint('每一轮复用同一环境及基线，关闭后仍保留成果。归档会话后才可回收。')
       return
@@ -566,10 +584,14 @@ const Chats=(()=>{
     const nodeInfo=observed?.available?'上次检查支持会话 v'+observed.version+'，发送前会重新核对。':
       observed?'策略变更后请重新检查。':'首次发送前将核对交互协议与节点策略。'
     $('#chatLimit').innerHTML=`<div class="chat-target"><div class="group">${icon(s.kind)}
-        <b>${esc(environment(s))}</b>${chip(modes[s.mode])}</div>
-        <div class="path">${esc(showRoot(s))}</div></div>`+
-      (primary?.tool?notice(esc(AITools.scope(primary.tool,s)+' · '+(primary.tool.model || '默认模型')),'shield','warm'):'')+
-      (unavailable?notice(esc(agentLabel(s.agent)+' · '+unavailable.reason),'error','warm'):'')+
+        <b>${esc(environment(s))}</b>${chip(modes[view.mode],view.mode==='work'?'warm':'good')}</div>
+        <div class="path">${esc(showRoot(s))}</div>
+        ${primary?.tool?.version?hint(AITools.title(primary.tool)+' · '+primary.tool.version):''}</div>`+
+      (info?.summary && (!agent || primary?.tool && agent===info.preferred)?hint(info.summary):'')+
+      (currentSheet.requestedInstance && !agent?hint(currentSheet.choices.find(c=>c.agent===currentSheet.requestedInstance)?.reason || '原工具不可用，请重新选择。'):'')+
+      (primary?.tool?notice(esc(AITools.scope(primary.tool,view)+' · '+(primary.tool.model || '默认模型')),'shield','warm'):
+        agent && !state.demo && !unavailable?hint('由目标程序管理账号与模型，可能计费。创建后不能更换工具、目录或权限。'):'')+
+      (unavailable?notice(esc(agentLabel(primary.agent)+' · '+unavailable.reason),'error','warm'):'')+
       (s.runner?`<div class="between">${hint(nodeInfo)}${action('chat/probe','检查节点','small-btn','retry')}</div>`:'')
   }
   async function probeSession() {
@@ -594,7 +616,16 @@ const Chats=(()=>{
     if ($('#createChat').disabled) return
     const data={space:val('chatSpace'),...AITools.selection(val('chatAgent')),title:val('chatTitle'),text:val('chatFirst').trim(),
       clientKey:currentSheet.key,environment:CopyChoice.value()}
+    const dialog=currentSheet
+    if (!data.environment) {
+      data.stamp=dialog.choices.find(c=>c.agent===val('chatAgent'))?.stamp
+      data.analysisOnly=dialog.analysisOnly
+      data.commands=dialog.commands
+      data.selection=!dialog.requestedInstance && data.instance?'auto':'manual'
+    }
     const result=await rpc('newSession',data)
+    if (dialog!==currentSheet) return
+    dialog.resume=null
     provisional=result
     dismiss()
     open(result.id)
@@ -615,6 +646,7 @@ const Chats=(()=>{
         <b>工作区</b><span class="path">${esc(labelOf(s.space))} · ${esc(modes[s.mode])}</span>
         ${destinationInfo(s.target,s.target.containerId)}
         ${s.environment?'<b>独立环境</b>'+Env.tag(s.environment):''}
+        ${s.target?.decision?`<b>创建时选择</b><span>${esc(HarnessUI.label(s.target.decision.selected)+' · '+s.target.decision.summary)}</span>`:''}
         <b>原生会话</b><span class="path">${esc(s.nativeId || '尚未建立')}</span>
         <b>本地会话</b><span class="path">${esc(s.id)}</span>
         <b>已协商</b><span>${esc(features)}</span></div>
@@ -716,7 +748,7 @@ const Chats=(()=>{
     const el=e.target
     if(el.id==='chatSpace') chooseAgent().catch(report)
     if(el.id==='chatAgent') {
-      currentSheet.requestedInstance=AITools.selection(el.value).instance
+      currentSheet.requestedInstance=el.value || null
       syncEnvironment()
     }
     if(el.id==='chatMode') {sendMode=el.value;composer()}
@@ -727,5 +759,26 @@ const Chats=(()=>{
     e.preventDefault()
     if(!e.repeat) send().catch(report)
   })
-  return {render,leave,open,update,handle,syncEnvironment}
+  let firstTimer
+  function firstChanged(event) {
+    if (currentSheet?.kind!=='chatNew' || event.target.id!=='chatFirst') return
+    $('#createChat').textContent=val('chatFirst').trim()?'创建并发送':'创建会话'
+    if (!space(val('chatSpace'))?.harness || currentSheet.chosen || CopyChoice.selected()) return
+    const dialog=currentSheet
+    ++choiceVersion
+    clearTimeout(firstTimer)
+    $('#createChat').disabled=true
+    if (!event.isComposing) firstTimer=setTimeout(()=>{
+      if (dialog===currentSheet) chooseAgent().catch(report)
+    },150)
+  }
+  document.addEventListener('input',firstChanged)
+  document.addEventListener('compositionend',firstChanged)
+  function forProject(id) {
+    filters.workspace=id
+    filters.agent=filters.status=''
+    filterOpen=true
+    navigate('sessions')
+  }
+  return {render,leave,open,update,handle,syncEnvironment,newSheet,forProject}
 })()

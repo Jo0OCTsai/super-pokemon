@@ -16,7 +16,7 @@ import { readCodexAccount } from './tool-codex.mjs'
 // Use the regular worker slot, admission gate, process group and settlement.
 // An idle session owns neither a child nor a scheduler reservation.
 export async function runSessionJob(store,job,signal,events,save,remote) {
-  let sent=false,answer,failure,evidence,issue,tool,toolIssue
+  let sent=false,resumed=false,answer,failure,evidence,issue,tool,toolIssue
   const {runId}=job
   const deadline=now()+jobLimit(store,job)*1000
   try {
@@ -24,6 +24,7 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
     const input=turnInput(store,job)
     if (space.runner) return remote.start(job,space,job.plan,[],input,signal)
     const session={sessionId:s.id,turnId:t.id,runId,nativeId:s.native_id,position:t.position}
+    resumed=!!s.native_id
     const spec=sessionSpec(store.config,space,s.agent)
     let version=sessionClientVersion,binding=hashOf([s.scope,'demo']),launch
     if (!store.demo && space.environmentMode==='docker') {
@@ -62,7 +63,7 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
       take:()=>store.one("SELECT 1 FROM session_commands WHERE run_id=? AND kind<>'prompt' AND delivery='queued' LIMIT 1",runId) ?
         takeControl(store,job,runId):undefined,
     }
-    if (tool) {
+    if (tool && s.agent==='codex') {
       hooks.checkAccount=async peer=>{
         const current=toolInstance(store,tool.instance)
         if (current.identity!==tool.identity || !sameAccount(tool,await readCodexAccount(peer,store,current,space.root))) {
@@ -70,8 +71,8 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
           throw new SessionError('AI 工具或账号已变化，未读取原生线程或发送消息。请重新检查。')
         }
       }
-      hooks.onIssue=state=>{toolIssue=state}
     }
+    if (tool) hooks.onIssue=state=>{toolIssue=state}
     if (launch?.supervision) hooks.beforeCommand=()=>launch.supervision.checkDialog(signal)
     const beforeSend=(containerId,checkWindow)=>{
       sent=store.tx(()=>{
@@ -107,7 +108,7 @@ export async function runSessionJob(store,job,signal,events,save,remote) {
     const result=settle(store,job.id,status,answer,failure,issue,evidence)
     if (tool && sent) {
       const outcome=store.job(job.id).status
-      if (outcome==='succeeded') recordExecution(store,tool,'verified','session')
+      if (outcome==='succeeded') recordExecution(store,tool,'verified','session',runId,resumed)
       else if (outcome==='failed' && toolIssue) recordExecution(store,tool,toolIssue,'session')
     }
     return result

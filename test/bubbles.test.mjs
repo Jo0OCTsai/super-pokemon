@@ -73,6 +73,7 @@ test('内置语气覆盖完整场景，预览、显示和二次保存执行同�
 test('会话、消息与任务只影响状态文案，不传标题、正文、路径、来源、执行结果或笔记',t=>{
   const {store,local}=fixture(t)
   const api=local('privateproject',{label:'不公开的服务'})
+  const strategy=store.get('harness.project.privateproject')
   perform(store,'smartBubbles',withLines(lines))
   const bubble=()=>{
     const value=snapshot(store).bubble
@@ -118,7 +119,9 @@ test('会话、消息与任务只影响状态文案，不传标题、正文、�
   }
   perform(store,'seen',{id:'all'})
   assert.equal(bubble().text,undefined)
-  assert.deepEqual(store.many('SELECT key FROM settings').map(r=>r.key).sort(),['hidden','paused','quiet','smartBubbles'])
+  assert.deepEqual(store.get('harness.project.privateproject'),strategy)
+  assert.deepEqual(store.many('SELECT key FROM settings').map(r=>r.key).sort(),
+    ['harness.project.privateproject','hidden','paused','quiet','smartBubbles'])
 })
 
 test('模型仅获取固定场景和语气，内置分析进程限时运行并清理临时目录，不自动保存',async t=>{

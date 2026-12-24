@@ -14,14 +14,14 @@ import { root } from '../src/common.mjs'
 
 if (process.argv.length===2) {
   const current=join(releaseDirectory('1.0.0'),'super-pokemon.app')
-  for (const kit of ['1.0.0','1.0.0-m1','1.0.0-m2a','1.0.0-m2a-r2','1.0.0-m2b']) {
+  for (const kit of ['1.0.0','1.0.0-m1','1.0.0-m2a','1.0.0-m2a-r2','1.0.0-m2b','1.0.0-m3']) {
     console.log('核对 '+kit)
     execFileSync(process.execPath,[process.argv[1],join(root,'dist',kit,'super-pokemon.app'),current],{stdio:'inherit'})
   }
   process.exit(0)
 }
 const [prior,updated]=process.argv.slice(2).map(p=>realpathSync(resolve(p)))
-assert.ok(prior && updated && prior!==updated,'请指定旧版 1.0.0 应用，以及 M3 应用的两个不同路径')
+assert.ok(prior && updated && prior!==updated,'请指定旧版 1.0.0 应用，以及 M4 应用的两个不同路径')
 const resources=bundle=>join(bundle,'Contents/Resources')
 const load=(bundle,module)=>import(pathToFileURL(join(resources(bundle),'src',module+'.mjs')))
 for(const bundle of [prior,updated]) {
@@ -31,7 +31,8 @@ for(const bundle of [prior,updated]) {
 const m1=existsSync(join(resources(prior),'src/onboarding.mjs'))
 const m2a=existsSync(join(resources(prior),'src/tools.mjs'))
 const m2b=existsSync(join(resources(prior),'src/discovery.mjs'))
-assert.ok(!existsSync(join(resources(prior),'src/evidence.mjs')) && existsSync(join(resources(updated),'src/evidence.mjs')))
+const m3=existsSync(join(resources(prior),'src/evidence.mjs'))
+assert.ok(!existsSync(join(resources(prior),'src/harness-policy.mjs')) && existsSync(join(resources(updated),'src/harness-policy.mjs')))
 const base=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-upgrade-')))
 const home=join(base,'profile'),project=join(base,'已有项目')
 const env={HOME:base,CFFIXED_USER_HOME:base,PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',SUPER_POKEMON_HOME:home,TMPDIR:base}
@@ -94,6 +95,9 @@ try {
     assert.equal(state.nickname,'风铃')
     assert.equal(state.paused,true)
     assert.equal(state.spaces[0].agent,'pi')
+    assert.equal(state.spaces[0].harness.mode,'legacy')
+    assert.equal(perform(store,'harnessPolicy',{space:'api'}).policy.revision,0)
+    assert.ok(!store.get('harness.project.api'))
     const job=perform(store,'job',{id:1})
     assert.equal(job.agent,'claude')
     assert.equal(job.status,'proposed')
@@ -113,7 +117,7 @@ try {
     assert.deepEqual(rows(store),expected)
     assert.equal(readFileSync(join(project,'README.md'),'utf8'),'# 订单查询')
     assert.equal(store.one('PRAGMA quick_check').quick_check,'ok')
-    console.log('✓ '+(m2b?'M2B':m2a?'M2A':m1?'M1':'原版 1.0.0')+' 资料库直接启动 M3，重新发现、重复提交和清除后，项目、会话、授权、笔记、草稿、路由、暂停和偏好保持不变')
+    console.log('✓ '+(m3?'M3':m2b?'M2B':m2a?'M2A':m1?'M1':'原版 1.0.0')+' 资料库直接启动 M4，重新发现、重复提交和清除后，项目、会话、授权、笔记、草稿、路由、暂停和偏好保持不变')
   } finally {
     if(store.services().daemon?.owner) {
       store.set('stopRequested',store.services().daemon.owner)

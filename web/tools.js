@@ -16,6 +16,7 @@ window.AITools=(()=>{
     loggingOut:['正在退出','正在请 Codex 退出托管账号。中断后请重新检查。'],
     loginCancelled:['登录已取消','项目和草稿已保留。可重新检查账号或继续登录。'],
     checking:['正在检查','正在核对程序版本、服务与登录状态。不调用模型。'],
+    profileChanged:['配置已变化','请先核对原程序的账号和模型服务，再重新检查版本。'],
     versionChecked:['已检查版本','账号、模型和调用权限请在原工具中核实。'],
     signedIn:['已登录 · 尚未验证','可以把验证留到首次任务，也可以单独试一次。'],
     verifying:['正在验证','等待一次真实模型回复。取消不能撤销已经产生的费用。'],
@@ -37,17 +38,19 @@ window.AITools=(()=>{
   const name=t=>t.custom?t.id:t.id==='dsh'?'DeepSeek Harness':t.id==='pi'?'Pi':agentLabel(t.id)
   const source=t=>t.source==='managed'?'托管':'外部'
   const title=t=>name(t)+(t.custom?' · 自定义':' · '+source(t))
-  const cost=t=>t.provider==='loopback'?'本机服务，费用待核实':t.method==='apiKey'?'OpenAI API 按量计费':'ChatGPT 套餐额度'
-  const scope=(t,s)=>cost(t)+' · '+(s.mode==='work'?'可修改项目':'可读取项目')+'，资料可能发往'+(t.provider==='loopback'?'本机配置的服务':' OpenAI')
-  const choice=t=>t.connected && (t.available || t.source==='managed')?t.instance:t.id
-  const selection=value=>[managed,external].includes(value)?{agent:'codex',instance:value}:{agent:value||null,instance:null}
+  const cost=t=>!t.connected?'账号、模型与费用待核实，可能产生费用'+(t.id==='dsh' && !t.custom?'，工具可能另发含任务文字的标题生成请求':''):t.provider==='loopback'?'本机服务，费用待核实':t.provider==='openai' && t.method==='apiKey'?'OpenAI API 按量计费':t.provider==='openai' && t.method==='chatgpt'?'ChatGPT 套餐额度':'账号、服务与费用待核实，可能产生费用'
+  const scope=(t,s)=>cost(t)+' · '+(s.mode==='work'?'可修改项目':'可读取项目')+'，资料可能发往'+(!t.connected?'原工具配置的模型服务':t.provider==='loopback'?'本机配置的服务':' OpenAI')
+  const ready=t=>t.available || !t.connected && !!t.profile && t.compatibility==='compatible' && ['versionChecked','response'].includes(t.state)
+  const choice=t=>ready(t) || t.source==='managed'?t.instance:t.id
+  const selection=value=>/^(?:codex:(?:managed|external)|(?:pi|dsh|claude):external)$/.test(value)?
+    {agent:value.split(':')[0],instance:value}:{agent:value||null,instance:null}
   const page=(key,text)=>action('guide/site/'+key,text,'link')
   const step=(cmd,text,primary=false,ic='')=>action('guide/'+cmd,text,primary?'btn':'ghost',ic)
   const rates=()=>group(page('regions','支持地区'),page('pricing','费用与额度'))
   const charge='ChatGPT 使用套餐额度，OpenAI API 按量计费。请确认所在地区和组织允许使用。'
   const answered=t=>['verified','response','localResponse'].includes(t.state)
   const phaseFor=(data,t)=>data.operation?.instance===t.instance?data.operation.phase:null
-  const canChoose=t=>t.detected && (!t.connected || t.available || t.source==='external' && t.state==='detected')
+  const canChoose=t=>t.detected && (ready(t) || t.source==='external' && t.state==='detected')
   const serviceOptions=[['unsure','还不确定'],['chatgpt','ChatGPT'],['key','OpenAI API Key'],['deepseek','DeepSeek'],['claude','Claude'],['company','公司指定的工具'],['none','没有账号']]
   function hub(data,service,hasDraft) {
     const tools=data.tools
@@ -70,7 +73,7 @@ window.AITools=(()=>{
       return `<div class="row"><i class="dot ${state==='verified'?'':!t.detected || state==='detected'?'off':'warm'}"></i>
         <div class="grow"><h3>${esc(t.detected?title(t):name(t))}</h3>${hint(description)}</div>
         ${t.detected || t.connected?action('guide/manage/'+(t.detected?t.instance:managed),t.detected?'查看':'安装','small-btn'):''}
-        ${canChoose(t) && !phaseFor(data,t)?action('guide/select/'+i,t.connected && !t.available?'按命令行配置使用':'选择','small-btn'):''}</div>`
+        ${canChoose(t) && !phaseFor(data,t)?action('guide/select/'+i,t.capabilities.version && !ready(t)?'按命令行配置使用':'选择','small-btn'):''}</div>`
     }).join('')
     const reason=other?({company:'请只选公司指定的程序和账号。找不到时可请管理员安装，再重新检测。',
       deepseek:'请选择已有的 DeepSeek Harness 或配置过 DeepSeek 的 Pi。请先在对应工具里登录。',claude:'请选择已有的 Claude Code。请先在官方工具里检查账号与团队授权。'})[service]:
@@ -91,7 +94,7 @@ window.AITools=(()=>{
       <div class="between"><h2>本机工具</h2>${hint('只检测位置，不读取历史对话。')}</div>
       <div class="rows guide-tools">${rows}</div>
       <div class="guide-footer">${group(step('practice','免费离线练习'),own && (other || original || service==='none')?action('guide/manage/'+managed,'管理托管版','link'):'')}
-        ${step('project',hasDraft?'返回任务':'打开我的项目',false,'local')}</div>`
+        ${hasDraft?'':step('project','打开我的项目',false,'local')}</div>`
   }
   const controls={install:'安装',update:'更新',repair:'修复',rollback:'回退',uninstall:'卸载',login:'浏览器登录',logout:'退出托管账号',key:'输入 OpenAI API Key',verify:'验证连接',version:'检查版本'}
   function confirm(data,t,actionName,version) {
@@ -126,14 +129,16 @@ window.AITools=(()=>{
     const checking=phaseFor(data,t)
     const compatible=t.compatibility==='compatible'
     const detail=!t.capabilities.session?'当前提供单次任务。':!t.version?'多轮会话需要核对程序版本。':
-      compatible?'版本符合多轮会话要求，实际能力取决于连接时的协商。':'当前版本不在多轮会话适配范围内，仍可尝试单次任务。'
+      compatible?'版本符合多轮会话要求，实际能力取决于连接时的协商。':'当前版本不在多轮会话适配范围内，暂停智能推荐。请在原渠道核对版本。'
     return `<div class="guide-title between"><h1>${esc(title(t))}</h1>${chip('本机 · 自行维护')}</div>
       <section class="panel col tool-detail"><h2>${esc(checking?'正在检查版本':t.version || label(t.state))}</h2>
       <p>${esc(detail)}请先在原工具核实账号、权限、模型与费用。</p>
+      ${t.lastCheck?hint('最近调用 · '+label(t.lastCheck.state)+' · '+formatTime(t.lastCheck.at)):''}
+      ${t.state==='profileChanged'?notice('配置已变化，请重新核对程序版本、账号和服务。','shield','warm'):''}
       ${hint('支持单次任务'+(t.capabilities.structuredEvents?'、实时活动和用量':'')+'。不会读取原有对话。')}
       ${!t.detected?notice('请从原渠道安装或修复，再重新检测。'):''}
       <div class="between">${checking?step('cancelTool','取消操作'):t.identity && !data.operation?step('confirm/version','检查版本'):step('refresh','重新检测')}
-      ${t.detected && !checking?step('useTool','选择项目或继续任务',true,'arrow'):''}</div></section>
+      ${canChoose(t) && !checking?step('useTool',ready(t)?'选择项目或继续任务':'使用未检查的命令配置',ready(t),'arrow'):''}</div></section>
       <details class="tool-advanced"><summary>进阶设置 · 程序位置</summary><p class="path">${esc(t.path || '未检测到')}</p></details>
       <div class="guide-footer">${step('tools','更换工具')}${step('practice','免费离线练习')}</div>`
   }
@@ -183,6 +188,6 @@ window.AITools=(()=>{
       </div></details>`:''}
       <div class="guide-footer">${own?step('tools','更换工具'):step('manage/'+managed,'查看独立托管版')}${rates()}</div>`
   }
-  return {hub,detail,confirm,name,title,choice,selection,label,canChoose,scope,
+  return {hub,detail,confirm,name,title,choice,selection,label,canChoose,scope,cost,ready,
     diagnostic:key=>(status[key] || status.unknown).join(' · ')}
 })()

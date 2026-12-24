@@ -24,7 +24,7 @@ export function verifyBundle(bundle,env) {
   const get=key=>run('/usr/bin/plutil',['-extract',key,'raw',join(contents,'Info.plist')]).trim()
   assert.equal(get('SPMRuntimeSHA256'),bundledSha256)
   assert.equal(get('SPMRuntimeVersion'),source.version)
-  assert.equal(get('SPMMilestone'),'M3')
+  assert.equal(get('SPMMilestone'),'M4')
   assert.equal(get('LSMinimumSystemVersion'),source.minOS)
   run('/usr/bin/codesign',['--verify','--strict','--deep',bundle])
   for(const binary of [launcher,runtime]) {

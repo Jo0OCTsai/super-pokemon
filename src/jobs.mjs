@@ -5,7 +5,7 @@ import { finishTurn, jobTurn, managed, runnerSession, setTurnRun, turnInput, tur
 import { forJob, taskSpace, executionSpace, bindingOf, reserveCopy, copyPhase, endCopy } from './environment-ledger.mjs'
 import { check, clean, line, now, redact } from './common.mjs'
 import { initialRoute, routeReason, routeRecord } from './router.mjs'
-import { enqueueRecord, startRecord, finishRecord } from './records.mjs'
+import { enqueueRecord, startRecord, finishRecord, executionRecord } from './records.mjs'
 import { blockingJob, nextAvailable } from './scheduler.mjs'
 import { acceptsContainer, destination, approvedDestination } from './targets.mjs'
 import { buildPrompt, contextFor, extractCandidate, proposeNote } from './memory.mjs'
@@ -14,7 +14,10 @@ import { currentRun, finishRun, recordDispatch, runnerTransition, startRun, veri
 import { contract, digest, fingerprint, localBinding, requestFor, requireRunner, RunnerError, validateProof } from './runner-contract.mjs'
 import { lastBinding } from './runner-checks.mjs'
 import { finishEvidence, rootIdentity } from './evidence.mjs'
-import { commandIdentity, toolBinding } from './tool-registry.mjs'
+import { commandIdentity, commandConfiguration, toolBinding } from './tool-registry.mjs'
+import { validateInstance, policyFor } from './harness-policy.mjs'
+import { checkTransferIdle } from './task-transfer.mjs'
+import { requireHarness, recommendHarness, choiceRecord } from './harness-selection.mjs'
 
 function permissions(store, space, agent) {
   return { mode:space.mode, projectMode:space.projectMode, agent, personal:space.personal, policy:space.policy, refs:space.refs,
@@ -31,10 +34,12 @@ export function planOf(store, space, agent, prompt, items, bindKnown=true,instan
   if (space.runner) check(agent===space.agent && !store.demo,'Runner 工作区仅允许已核对版本的 Agent，演示不连接节点')
   const runner = space.runner ? {command:contract(store.config,space,agent).command,timeoutSeconds:store.config.timeoutSeconds,
     targetBinding:bindKnown ? lastBinding(store,space) : undefined} : {}
-  const tool=toolBinding(store,space,agent,instance)
+  const tool=toolBinding(store,space,agent,instance,policyFor(store,space)?.mode!=='legacy')
   const local=!store.demo && space.kind==='local' && !space.environment && !space.workflow && !space.runner
-    ? {directory:rootIdentity(space.root),command:!tool?commandIdentity(store,space,agent):undefined} : undefined
-  return JSON.stringify({ version:3, local, space:space.id, ...destination(space), ...bindingOf(space), ...permissions(store,space,agent), ...runner, tool, input })
+    ? {directory:rootIdentity(space.root),command:!tool?commandIdentity(store,space,agent):undefined,
+      configuration:!tool && policyFor(store,space)?.mode!=='legacy'?commandConfiguration(store,space,agent):undefined} : undefined
+  return JSON.stringify({ version:3, local, space:space.id, ...destination(space), ...bindingOf(space), ...permissions(store,space,agent), ...runner,
+    tool,transfer:space.transfer,commands:space.commands,input })
 }
 // Keep the complete prepared plan in memory through preflight. Reconstructing
 // it from the *later* configuration would lose the actual command and mode.
@@ -49,6 +54,7 @@ export function authorizedPlan(store, job, space, items) {
     // A group of jobs can be approved before the first probe. Learning the
     // binding for one must not silently change the others' fingerprints.
     const saved=JSON.parse(job.plan)
+    requireHarness(store,space,job.agent,saved.tool?.instance,job.prompt,{commands:space.commands,independent:space.transfer?.authors || space.transfer?.agent})
     const plan = planOf(store,space,job.agent,job.prompt,items,!space.runner || !!saved.targetBinding,saved.tool?.instance)
     if (job.plan === plan) return plan
     // Match v2 choices exactly. Its original approval did not bind excerpts,
@@ -88,20 +94,26 @@ export function submit(store, input, recommendation = null) {
     if (input.instance) {
       check(origin==='manual' && !event && process.env.SUPER_POKEMON_WORKER!=='1','仅本机用户可选择安装实例')
       if (input.draftOnly || parent) {
-        check(agent==='codex' && ['codex:managed','codex:external'].includes(input.instance) && (!s || s.kind==='local' && !s.environment),
-          '请重新选择本机安装实例。')
+        validateInstance(store,s,agent,input.instance)
       } else {
         check(s,'请先选择工作区')
         toolBinding(store,s,agent,input.instance)
       }
     }
-    const reason = routeReason(route, space, agent)
+    // External adapters and CLI proposals without an explicit tool keep
+    // their old routing record for legacy readers. A new local review must
+    // not mistake that historical hint for a manual choice or permission.
+    const projectPolicy=s && policyFor(store,s)
+    const suggestTool=!!(projectPolicy && projectPolicy.mode!=='legacy' && !input.agent && !input.instance &&
+      !unassigned && !input.task && !parent && origin!=='planner')
+    const task=input.task || (suggestTool?{suggestTool:true}:undefined)
+    const reason = routeReason(route, space, agent, task?.decision)
     const time = now()
     const jobId = store.run('INSERT INTO jobs(space,agent,prompt,origin,event,status,reason,created,updated,parent) ' +
       "VALUES(?,?,?,?,?,'proposed',?,?,?,?)", space, agent, prompt, origin, event, reason, time, time, parent).lastInsertRowid
     if (input.environment) store.run('UPDATE jobs SET environment=? WHERE id=?',input.environment,jobId)
     store.run('INSERT INTO job_routes(job,recommendation,initial_space,initial_agent) VALUES(?,?,?,?)',
-      jobId, JSON.stringify({...route,instance:input.instance || undefined,task:input.task}), space, agent)
+      jobId, JSON.stringify({...route,instance:input.instance || undefined,task}), space, agent)
     if (event) store.run('UPDATE events SET job=? WHERE id=?', jobId, event)
     else if (origin !== 'planner') store.emit({ source: origin, key: 'proposal:' + jobId, kind: 'proposal',
       title: '任务 #' + jobId + ' 待确认', body: prompt, space, job: jobId, seen: origin === 'manual' })
@@ -121,8 +133,13 @@ export function approve(store, id, edits = {}, followup = null, previewItems, pr
       check(edits.agent,'请先为这份草稿选择 AI 工具')
     const environment=edits.environment || job.environment || null
     protectCopy(store,environment)
-    const space = taskSpace(executionSpace(store,edits.space || job.space,environment,edits.agent || job.agent),
-      edits.analysisOnly ?? route?.task?.analysisOnly)
+    let task=preparedTask || route?.task
+    const base=executionSpace(store,edits.space || job.space,environment,edits.agent || job.agent)
+    const policy=policyFor(store,base)
+    // A bare CLI approval of an incoming proposal has no explicit local
+    // write confirmation. Only the reviewed task flow can supply that grant.
+    const incoming=!!(job.event && policy && policy.mode!=='legacy' && !preparedTask)
+    const space=taskSpace(base,incoming && base.mode==='work' || (edits.analysisOnly ?? task?.analysisOnly),task || {})
     if (route?.task?.batch) check(route.task.batch.includes(space.id),'仅可选择本批已登记项目。')
     if (job.parent && job.origin==='manual') check(store.job(job.parent).space===space.id,'关联任务仅限原项目，请在其他项目新建空白任务。')
     if (environment) check(!store.one("SELECT 1 FROM managed_sessions WHERE environment=?",environment),
@@ -132,15 +149,25 @@ export function approve(store, id, edits = {}, followup = null, previewItems, pr
     const prompt = clean(edits.prompt ?? job.prompt, 6001)
     check(prompt && prompt.length <= 6000 && redact(prompt) === prompt, '请检查任务长度和敏感信息')
     check(!environment || agent===space.agent,'该环境已绑定其他 Agent')
+    if (space.transfer) checkTransferIdle(store,space.transfer.source)
     const instance=Object.hasOwn(edits,'instance')?edits.instance:route?.instance
+    requireHarness(store,space,agent,instance,prompt,{commands:space.commands,independent:space.transfer?.authors || space.transfer?.agent})
+    if (!preparedTask && (instance || task?.decision || incoming)) {
+      const result=recommendHarness(store,space,prompt,{manual:instance || agent+':command',
+        commands:space.commands,independent:space.transfer?.authors || space.transfer?.agent,batch:task?.batch})
+      if (result) {
+        const decision=choiceRecord(result.advice,agent,instance,'manual',task?.decision)
+        if (!instance) decision.summary='本机批准使用命令配置，账号和服务由原程序管理'
+        task={...task,selection:'manual',decision}
+      }
+    }
     const plan = planOf(store, space, agent, prompt, previewItems,true,instance)
     // A proposal from another client may have arrived without a target. Keep
     // the original recommendation intact when the reviewer asks for advice.
-    const task=preparedTask || route?.task
     if (route && (followup || instance!==route.instance || task)) store.run('UPDATE job_routes SET recommendation=? WHERE job=?',
-      JSON.stringify({ ...route.recommendation, followup:followup || route.followup,instance:instance || undefined,
+      JSON.stringify({ ...route.recommendation, withdrawn:route.withdrawn, followup:followup || route.followup,instance:instance || undefined,
         task:task && {...task,analysisOnly:!!space.projectMode,write:space.mode==='work',deferTool:false} }), id)
-    const reason = route ? routeReason(followup ?? route.followup ?? route.recommendation, space.id, agent)
+    const reason = route ? routeReason(followup ?? route.followup ?? route.recommendation, space.id, agent, task?.decision)
       : (job.space !== space.id || job.agent !== agent ? '已手动更改执行目标' : job.reason)
     const time = now()
     store.run("UPDATE jobs SET status='queued',agent=?,space=?,prompt=?,updated=?,plan=?,reason=?,environment=? WHERE id=?",
@@ -185,7 +212,7 @@ export function retry(store, id, correction = '') {
     const route=routeRecord(store,job)
     const next = submit(store, {
       space: job.space, agent: job.agent, parent: id, origin: item ? 'planner' : 'manual',
-      instance:route?.instance,task:route?.task && {...route.task,relation:undefined},prompt,
+      instance:route?.instance,task:route?.task && {...route.task,selection:'manual',relation:route.task.transfer?'transfer':undefined},prompt,
     })
     if (job.environment) store.run('UPDATE jobs SET environment=? WHERE id=?',job.environment,next.id)
     if (item) {
@@ -224,6 +251,30 @@ export function cancel(store, id) {
     return store.job(id)
   })
 }
+// An invalidated approval must not remain dispatchable. Preserve only the
+// non-sensitive facts needed to explain it, never the prompt, account
+// reference, raw command, provider settings or a reusable plan.
+export function approvalSummary(plan) {
+  if (!plan) return null
+  const {instance,version,model,provider,method}=plan.tool || {}
+  return {instance,version,model,provider,method,mode:plan.mode,
+    personal:!!plan.personal && !plan.transfer,commands:!!plan.commands,transfer:plan.transfer?.source}
+}
+function withdrawApproval(store,job,reason) {
+  if (!job.plan) return
+  const raw=store.one('SELECT recommendation FROM job_routes WHERE job=?',job.id)
+  if (!raw) return
+  const record=JSON.parse(raw.recommendation)
+  const d=record.task?.decision
+  if (!d) return
+  const plan=JSON.parse(job.plan)
+  const entry={space:job.space,selected:d.selected,selection:d.mode,recommended:d.recommended,policy:d.policy,
+    approved:executionRecord(store,'job',job.id)?.queued,withdrawn:now(),reason:line(redact(reason),300),
+    authorization:approvalSummary(plan)}
+  record.withdrawn=[...(record.withdrawn || []),entry]
+  store.run('UPDATE job_routes SET recommendation=? WHERE job=?',JSON.stringify(record),job.id)
+}
+
 function review(store, job, reason = '配置或任务资料发生变化，请复核') {
   if (managed(job) || missionJob(job)) {
     if (job.status==='running') {
@@ -235,6 +286,7 @@ function review(store, job, reason = '配置或任务资料发生变化，请复
     }
     return
   }
+  withdrawApproval(store,job,reason)
   endCopy(store,job,'review')
   finishRun(store,job.id,'proposed',now())
   // The vault only exports titles with an active or executed approval.

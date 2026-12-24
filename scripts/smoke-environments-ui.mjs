@@ -60,7 +60,8 @@ if (!remote && !process.argv.includes('--demo')) {
           ('<img src=x onerror="alert(0)">\\t'+('a'.repeat(220))+'\\n').repeat(1000))
         console.log('done')
       })`
-    saveConfig(store,{agents:{sample:{bin:'node',args:['-e',code]}}})
+    saveConfig(store,{agents:{sample:{bin:'node',args:['-e',code]},
+      inspect:{bin:'node',args:['-e',"process.stdin.resume();process.stdin.on('end',()=>console.log('请核对已验收的检查记录。'))"]}}})
     const app=startDaemon(store,{binary,show:true,testDir,pollMs:90})
     assert.equal(await app.done,0,'真实 Git 工作副本')
     assert.equal(f.run('status','--porcelain'),before)

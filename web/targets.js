@@ -81,7 +81,14 @@ function updateLocation() {
   $('#root').parentElement.firstChild.textContent=docker?'容器内绝对路径':remote?'远端绝对路径':'本机绝对路径'
   $('#root').placeholder=docker?'/workspace':remote?'/srv/app':'/Users/me/work'
   $('#refBox small').textContent=local?'只读指定的文本文档，不会自动修改仓库。':'只将相对路径交给目标 Agent 核对，不自动下载文件。'
-  $('#agent').innerHTML=options(agentOptions({kind:local?'local':'remote'}),val('agent'))
+  const perTask=local && !state.demo && (!id || space(id)?.harness?.mode && space(id).harness.mode!=='legacy')
+  for (const key of ['spaceToolPolicy','spaceToolHelp','legacyLaunch']) $('#'+key).hidden=!perTask
+  const agent=$('#agent')
+  const slot=$(perTask?'#legacyAgentSlot':'#spaceAgentSlot')
+  // Preserve the legacy form value for CLI and workflow callers. The same
+  // control is mandatory and visible for a direct remote target.
+  if (agent.parentElement.parentElement!==slot) slot.append(agent.parentElement)
+  agent.innerHTML=options(agentOptions({kind:local?'local':'remote'}),val('agent'))
 }
 
 function destinationInfo(s,actual) {

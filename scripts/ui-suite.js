@@ -38,12 +38,14 @@ void (async () => {
     button.click()
     await delay(175)
   }
-  const type = async (id,text) => {
+  const type = async (id,text,expectBlocked=false) => {
     const field=document.getElementById(id)
     field.value=text
     field.dispatchEvent(new Event('input',{bubbles:true}))
     await delay(340)
-    if(id==='prompt') await waitFor(()=>!$('#sendNow').disabled || !!$('#inline-error.on'),'任务预览刷新')
+    if(id==='prompt' && expectBlocked)
+      await waitFor(()=>$('#sendNow').disabled && draft.stamp && $('#scopeSummary .h-blocked'),'原目录需明确可核实的工具能力')
+    else if(id==='prompt') await waitFor(()=>!$('#sendNow').disabled || !!$('#inline-error.on'),'任务预览刷新')
   }
   const selectValue = async (id,value) => {
     const field=document.getElementById(id)
@@ -1017,7 +1019,11 @@ void (async () => {
       await click('page/home')
       await click('newJob')
       await change('agent','sample')
-      await type('prompt','更新登录功能并运行测试')
+      // An unregistered custom program cannot prove command capability for
+      // the original directory. The independently approved worktree still
+      // follows its own execution contract.
+      await type('prompt','更新登录功能并运行测试',true)
+      assert($('#scopeSummary').textContent.includes('无法确认') && !state.jobs.length,'不在原目录尝试自定义命令')
       await waitFor(modeReady,'副本选择')
       await change('envMode','worktree')
       assert($('#sendNow').disabled,'核对前不可发送')
@@ -1072,6 +1078,31 @@ void (async () => {
       await waitFor(()=>$('.diff-body')?.textContent.includes('2 passed'),'真实报告')
       await approve()
       await cleanup(id)
+      await click('page/home')
+      await click('newJob')
+      await change('agent','inspect')
+      await type('prompt','解释验收记录')
+      await click('sendNow')
+      await waitFor(()=>state.jobs.some(j=>j.id===2 && j.status==='succeeded'),'完成普通目录下的本地命令',12000)
+      if (!modal.open) await click('job/2')
+      await waitFor(()=>$('[data-action="harness/transfer/2"]'),'可交接结果')
+      await click('harness/transfer/2')
+      const changes=$('[data-action^="harness/changes/"]')
+      assert(changes && !modal.textContent.includes('检查记录 0') && !$('.h-item input:checked'),'默认不读取改动行')
+      await click(changes.dataset.action)
+      await waitFor(()=>$('.h-changes .h-item'),'从已回收工作树的归档中核验改动行')
+      const options=$$('.h-changes .h-item')
+      assert(options.length===24 && !$('.h-changes input:checked'),'最多 24 个文件且须主动勾选')
+      assert(!/login\.js|binary\.dat|<img|目录 改名/.test($('.h-changes').textContent),'排除敏感路径、二进制、大文件与改名')
+      const item=options.find(el=>el.textContent.includes('检查记录 0'))
+      item.querySelector('input').click()
+      item.scrollIntoView({block:'center'})
+      await take('m4-changes-small')
+      await click('harness/prepare')
+      await waitFor(()=>$('#taskContext')?.textContent.includes('检查记录 0'),'交接预览只包含所选改动行')
+      assert(!/检查记录 1|2 passed|解释验收记录/.test($('#taskContext').textContent) && $('#sendNow').disabled,
+        '不附带相邻文件、未选材料或默认改派')
+      await click('dismiss')
       return
     }
     await take('env-empty')
@@ -1508,6 +1539,14 @@ void (async () => {
       const isolated=state.nickname==='原生副本会话测试'
       await click('page/sessions')
       await click('chat/new')
+      await waitFor(()=>$('#chatAgent') && !$('#chatAgent').disabled && $('#chatAgent').options.length,'查看本机工具')
+      if (space('login').harness?.mode==='smart') {
+        assert(!val('chatAgent') && $('#createChat').disabled,'未检查的安装不会自动选中')
+        const option=[...$('#chatAgent').options].find(o=>o.value==='codex' && !o.disabled)
+        assert(option && option.textContent.includes('命令配置'),'区分命令配置与已检查安装')
+        $('#chatAgent').value='codex'
+        $('#chatAgent').dispatchEvent(new Event('change',{bubbles:true}))
+      }
       await waitFor(()=>$('#createChat') && !$('#createChat').disabled,'本机 Codex 可用')
       assert(val('chatAgent')==='codex' && val('chatSpace')==='login','原生临时工作区')
       if (isolated) {
@@ -1520,6 +1559,7 @@ void (async () => {
       }
       await type('chatTitle','登录异常处理')
       await type('chatFirst','请给登录模块新增一份异常处理说明。')
+      await waitFor(()=>!$('#createChat').disabled,'核对首条消息和能力')
       await click('chat/create')
       const live=()=>state.managedSessions[0]
       await waitFor(()=>live()?.status==='waiting_approval' && $('.request-card.pending'),'原生审批',18000)

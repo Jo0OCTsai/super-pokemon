@@ -37,6 +37,15 @@ function pathFor(raw,root) {
     /(?:^|\/)(?:profiles?|accounts?|keychain|kubeconfig|cert(?:ificate)?s?)\.(?:toml|json|ya?ml|txt|xml|sh)$/iu.test(path)) return
   return path
 }
+// Archived changes are addressed by a sealed manifest, never by opening
+// a filename supplied by the client. Apply the same display rules to them.
+export function evidencePathAllowed(name) {
+  return !!name && pathFor(name)===name
+}
+export function evidenceTextAllowed(text) {
+  return !/[\x00-\x08\x0b\x0c\x0e-\x1f\p{Bidi_Control}]/u.test(text) && redact(text)===text &&
+    !/-----BEGIN [^\n]*KEY-----|(?:access|secret)[_ -]?key\s*[=:]|\b[A-Za-z0-9+/=_-]{80,}\b/iu.test(text)
+}
 
 // Only recognize whole path tokens. Never salvage a basename from an absolute
 // path, URL or traversal. Backticks support paths with spaces.
@@ -131,8 +140,7 @@ function readWindow(store,job,index) {
     same()
     text=new TextDecoder('utf-8',{fatal:true}).decode(buf).replace(/\r\n/g,'\n')
   } finally { closeSync(fd) }
-  check(!/[\x00-\x08\x0b\x0c\x0e-\x1f\p{Bidi_Control}]/u.test(text) && redact(text)===text &&
-    !/-----BEGIN [^\n]*KEY-----|(?:access|secret)[_ -]?key\s*[=:]|\b[A-Za-z0-9+/=_-]{80,}\b/iu.test(text),blocked)
+  check(evidenceTextAllowed(text),blocked)
   const all=text.replace(/\n$/,'').split('\n')
   check(claim.end<=all.length,'回答引用的行号超出当前文件范围，待确认。')
   const from=Math.max(1,claim.start-3)
@@ -194,5 +202,5 @@ export function resultFacts(store,job) {
     .map(({metadata,...row})=>({...row,action:JSON.parse(metadata || '{}')?.action})):[]
   const plan=JSON.parse(job.plan || 'null')
   return {claims,recorded:row?.recorded,events,simulated:!!run?.simulated,canCompare:!!plan?.local?.directory && !run?.simulated,
-    mode:plan?.mode,references:plan?.policy==='hybrid'?plan.refs:[],overview:plan?.summary || ''}
+    mode:plan?.mode,references:!plan?.transfer && plan?.policy==='hybrid'?plan.refs:[],overview:plan?.transfer?'':plan?.summary || ''}
 }

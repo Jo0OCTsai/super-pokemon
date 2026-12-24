@@ -554,7 +554,9 @@ test('真实超时在放行前注明未发送，放行后只结束连接并继�
 
 function isolatedCli(t, {root, home, store}) {
   const client=fixtureClient(root,['ssh','docker'])
-  const env = { HOME:root, SUPER_POKEMON_HOME:home, PATH:root+':/usr/bin:/bin' }
+  // Approval and both daemon generations must see the same fake passEnv
+  // value. A changed provider configuration has its own negative test.
+  const env = { HOME:root, SUPER_POKEMON_HOME:home, PATH:root+':/usr/bin:/bin', EXTRA_PRIVATE:process.env.EXTRA_PRIVATE }
   const run=(args,expected=0,extra={})=>{
     const result=spawnSync(client,[cli,...args],{ cwd:root,timeout:5000,env:{...env,...extra},encoding:'utf8' })
     assert.equal(result.status,expected,result.stderr)
@@ -575,7 +577,7 @@ function isolatedCli(t, {root, home, store}) {
       if (signal==='SIGTERM') assert.equal(code,0,logs)
       else assert.equal(exitSignal,signal)
       processes.delete(child)
-      assert.doesNotMatch(logs,/离线机密样本|private-key/)
+      assert.doesNotMatch(logs,/离线机密样本|private-key|local-only/)
     }
   }
   t.after(()=>{ for(const child of processes) child.kill('SIGKILL') })
@@ -736,4 +738,23 @@ test('本机 CLI 与独立 daemon 分发到 SSH + 模拟 Docker，失联跨重�
   assert.equal(commands().filter(c=>c.received).length,1)
   assert.doesNotMatch(readFileSync(join(root,'commands.jsonl'),'utf8'),/离线机密样本/)
   assert.equal(claim(store),undefined)
+})
+
+test('本机自定义程序的 passEnv 变化时退回核对，进程间保留相同配置才可执行',async t=>{
+  const tree=transport(t)
+  const {store,local}=tree
+  const {start}=isolatedCli(t,tree)
+  local('cli',{agent:'probe'})
+  process.env.EXTRA_PRIVATE='different-sample'
+  const stale=queue(store,'cli')
+  assert.doesNotMatch(stale.plan,/different-sample/)
+  const stop=await start()
+  try {
+    await until(()=>store.job(stale.id).status==='proposed')
+    assert.ok(!detail(store,stale.id).dispatch?.dispatched)
+    process.env.EXTRA_PRIVATE='local-only'
+    const renewed=approve(store,stale.id)
+    assert.doesNotMatch(renewed.plan,/local-only/)
+    await until(()=>store.job(renewed.id).status==='succeeded')
+  } finally { await stop() }
 })

@@ -9,7 +9,7 @@ import { cliVersion } from './targets.mjs'
 import { runProcess } from './process.mjs'
 import { ToolFailure, codexAccount, codexVersion, codexLaunch, issueOf } from './tool-codex.mjs'
 import { changeInstall, cleanInstall, supported, InstallError, ensureIdle } from './tool-install.mjs'
-import { managedId, factKey, toolCatalog, toolInstance, sameAccount, recordExecution } from './tool-registry.mjs'
+import { managedId, factKey, toolCatalog, toolInstance, sameAccount, recordExecution, instanceReady, profileScope, codexScope } from './tool-registry.mjs'
 
 const installations=['install','repair','update','rollback','uninstall']
 const managers=new WeakMap()
@@ -25,16 +25,20 @@ function unchanged(store,tool) {
 
 // Other adapters expose a version gate for interactive sessions. Passing it
 // says nothing about login, model access or the success of a one-shot task.
+async function versionOf(store,tool,signal,cwd) {
+  unchanged(store,tool)
+  const output=await runProcess({bin:tool.path,args:['--version'],cwd,input:'',probe:true,
+    runtime:'custom',env:{SUPER_POKEMON_WORKER:'1'}},{agent:tool.id,signal,timeoutMs:8000})
+  unchanged(store,tool)
+  const version=/^v?(\S+?)(?: \(Claude Code\))?$/.exec(output.trim())?.[1]
+  if (!cliVersion(version)) throw new ToolFailure('unknown')
+  return version
+}
 async function externalVersion(store,tool,signal,cwd) {
   const facts={identity:tool.identity,checkedAt:Date.now()}
   try {
-    unchanged(store,tool)
-    const output=await runProcess({bin:tool.path,args:['--version'],cwd,input:'',probe:true,
-      runtime:'custom',env:{SUPER_POKEMON_WORKER:'1'}},{agent:tool.id,signal,timeoutMs:8000})
-    unchanged(store,tool)
-    const version=/^v?(\S+?)(?: \(Claude Code\))?$/.exec(output.trim())?.[1]
-    if (!cliVersion(version)) throw new ToolFailure('unknown')
-    Object.assign(facts,{version,state:'versionChecked',
+    const version=await versionOf(store,tool,signal,cwd)
+    Object.assign(facts,{version,state:'versionChecked',profile:profileScope(store,tool.id),
       compatibility:compatibleVersion({bin:tool.id},version)?'compatible':'incompatible'})
   } catch (error) {
     facts.state=issueOf(error)
@@ -48,12 +52,22 @@ export async function prepareTool(store,binding,spec,signal) {
   const tool=toolInstance(store,binding.instance)
   unchanged(store,tool)
   const fail=()=>{ throw new ToolFailure('unknown') }
-  if (tool.identity!==binding.identity || !tool.available) fail()
+  if (tool.identity!==binding.identity || !instanceReady(tool)) fail()
+  if (!tool.connected) {
+    try {
+      if (await versionOf(store,tool,signal,spec.cwd)!==binding.version || profileScope(store,tool.id,spec.cwd)!==binding.profile) fail()
+      return {...spec,bin:tool.path}
+    } catch (error) {
+      if (!signal.aborted && store.get(factKey(tool.instance))?.identity===binding.identity)
+        store.set(factKey(tool.instance),{identity:tool.identity,state:issueOf(error)})
+      throw error
+    }
+  }
   try {
     const current=await codexVersion(store,tool,spec.cwd,signal)
     if (!current.compatible || current.version!==binding.version) fail()
     const actual=await codexAccount(store,tool,spec.cwd,{action:'check',signal})
-    if (!sameAccount(binding,actual)) fail()
+    if (!sameAccount(binding,actual) || binding.settings && codexScope(store,tool,spec.cwd)!==binding.settings) fail()
     unchanged(store,tool)
     return codexLaunch(store,tool,spec)
   } catch (error) {
@@ -79,14 +93,16 @@ async function inspect(store,tool,op,cwd) {
     const info=await codexAccount(store,{...tool,version,modelOverride:op.model},cwd,op)
     signal.throwIfAborted()
     unchanged(store,tool)
-    Object.assign(facts,info,{state:info.account})
-    if (last?.identity===tool.identity && last.version===version && sameAccount(last,info) && last.lastCheck) {
+    const settings=codexScope(store,{...tool,...info})
+    Object.assign(facts,info,{state:info.account,settings})
+    const unchangedSettings=!last?.settings || last.settings===settings
+    if (unchangedSettings && last?.identity===tool.identity && last.version===version && sameAccount(last,info) && last.lastCheck) {
       facts.lastCheck=tool.lastCheck
       facts.execution=tool.execution
       // An account lookup cannot turn a failed model call into success.
       if (action!=='verify' && tool.lastCheck.state!=='cancelled') facts.state=tool.lastCheck.state
     }
-    if (action==='verify' && (!last?.accountRef || !sameAccount(last,info) || version!==last.version))
+    if (action==='verify' && (!unchangedSettings || !last?.accountRef || !sameAccount(last,info) || version!==last.version))
       throw new ToolFailure('unknown')
   } catch (e) {
     facts.state=signal.aborted?(['login','key'].includes(action)?'loginCancelled':'cancelled'):issueOf(e)
@@ -109,7 +125,10 @@ async function inspect(store,tool,op,cwd) {
   spec.onIssue=value=>{ issue=value }
   const binding={...facts,instance:tool.instance}
   try {
-    const result=await runProcess(spec,{signal,agent:'codex',timeoutMs:60000,beforeSend:()=>unchanged(store,tool)})
+    const result=await runProcess(spec,{signal,agent:'codex',timeoutMs:60000,beforeSend:()=>{
+      unchanged(store,tool)
+      if (codexScope(store,{...tool,...facts})!==facts.settings) throw new ToolFailure('unknown')
+    }})
     signal.throwIfAborted()
     unchanged(store,tool)
     if (result.trim()!=='OK') throw new ToolFailure('unknown')

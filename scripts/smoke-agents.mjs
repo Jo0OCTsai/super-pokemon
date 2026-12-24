@@ -198,7 +198,9 @@ server.listen(0,'127.0.0.1')
 await once(server,'listening')
 const port=server.address().port
 const url='http://127.0.0.1:'+port
-const policy='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:'+port+'"))'
+const policy='(version 1) (allow default) (deny network-outbound (remote ip "*:*")) (allow network-outbound (remote ip "localhost:'+port+'"))'+
+  '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.akd"))'+
+  '(deny file-read* file-write* (regex #"^/Users/[^/]+/(Library/(Keychains|Application Support)|[.](claude|dsh|codex|pi|zcode|qoder|ssh|aws|config))(/|$)"))'
 const write=(path,obj)=>writeFileSync(path,typeof obj==='string'?obj:JSON.stringify(obj),{mode:0o600})
 const agents=process.argv.slice(2).filter(a=>!['--plan','--route','--bubbles','--tools','--mcp','--write','--sessions','--permission','--runner-permission','--question','--workbench','--worktree','--source-copy','--parallel-worktrees','--mission','--mission-docker','--mission-rework','--mission-compare','--deny','--'+control].includes(a))
 if (sourceCopy) assert.ok(sessions && writing && !permission && !workbench,'源码副本测试需要两轮工作区内写入')
@@ -343,7 +345,7 @@ try {
     if(!which(spec.bin)) { console.log('跳过未安装的 '+agent);continue }
     const home=join(temp,agent), config=join(home,'config')
     mkdirSync(config,{recursive:true})
-    const env={...spec.env,PATH:process.env.PATH,HOME:home,TMPDIR:temp,SHELL:'/bin/sh',USER:'super-pokemon-fixture',LANG:'en_US.UTF-8',
+    const env={...spec.env,PATH:process.env.PATH,HOME:home,CFFIXED_USER_HOME:home,TMPDIR:temp,SHELL:'/bin/sh',USER:'super-pokemon-fixture',LANG:'en_US.UTF-8',
       TERM:'dumb',NO_COLOR:'1',CI:'1',DO_NOT_TRACK:'1',XDG_CONFIG_HOME:config,XDG_CACHE_HOME:join(home,'cache'),
       NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',
       // Keep background Git refreshes offline even before the OS network

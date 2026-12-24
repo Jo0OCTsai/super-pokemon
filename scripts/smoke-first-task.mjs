@@ -10,8 +10,10 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
+import { respond } from './fixture-responses.mjs'
 import { samples } from './discovery-samples.mjs'
 import { root } from '../src/common.mjs'
+import { releaseDirectory } from './release-files.mjs'
 import { buildNative } from './build-native.mjs'
 import { isolation } from './smoke-onboarding.mjs'
 
@@ -27,7 +29,7 @@ const policy=`(version 1)(allow default)
 (allow network-inbound network-outbound (local ip "localhost:*")(remote ip "localhost:*"))`
 
 async function verify(bundle,beginner=false) {
-  if (beginner) assert.ok(bundle,'新手验收请指定带独立运行时的 M3 应用')
+  if (beginner && !bundle) bundle=join(releaseDirectory('1.0.0'),'super-pokemon.app')
   const f=samples()
   try {
     const {base,env,projects,paths}=f
@@ -35,7 +37,7 @@ async function verify(bundle,beginner=false) {
     const resources=bundle?join(bundle,'Contents/Resources'):root
     const runtime=bundle?join(bundle,'Contents/MacOS/spm-runtime'):process.execPath
     const binary=bundle?join(bundle,'Contents/MacOS/SuperPokemon'):buildNative()
-    const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m3','screens'))
+    const screens=resolve(process.env.SPM_UI_SCREEN_DIR || join(root,'.build','m4','screens'))
     mkdirSync(screens,{recursive:true})
     const marker='verified-read-'+randomUUID()
     const plainMarker='plain-read-'+randomUUID()
@@ -112,20 +114,6 @@ async function verify(bundle,beginner=false) {
   } finally { f.close() }
 }
 
-function respond(res,call,text,id) {
-  res.writeHead(200,{'Content-Type':'text/event-stream'})
-  const stream=(type,data)=>res.write('event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n')
-  const response={id:'resp_spm'+id,object:'response',status:'in_progress',output:[],model:'gpt-5'}
-  const item=call?{id:'fc_fixture',type:'function_call',call_id:'call_read',status:'completed',...call}:
-    {id:'msg_spm'+id,type:'message',role:'assistant',content:[{type:'output_text',text,annotations:[]}],status:'completed'}
-  stream('response.created',{response})
-  stream('response.output_item.added',{output_index:0,item:{...item,status:'in_progress',...(call?{arguments:''}:{content:[]})}})
-  if (call) stream('response.function_call_arguments.delta',{output_index:0,item_id:item.id,delta:call.arguments})
-  else stream('response.output_text.delta',{output_index:0,item_id:item.id,content_index:0,delta:text})
-  stream('response.output_item.done',{item,output_index:0})
-  stream('response.completed',{response:{...response,status:'completed',output:[item],usage:{input_tokens:11,output_tokens:6,total_tokens:17}}})
-  res.end()
-}
 async function loopback(base,store) {
   const validation={}
   const calls=[],marker=process.env.SPM_MARKER,plainMarker=process.env.SPM_PLAIN_MARKER

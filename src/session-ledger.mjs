@@ -1,5 +1,5 @@
 import { check, now, configAt } from './common.mjs'
-import { executionSpace, bindingOf } from './environment-ledger.mjs'
+import { executionSpace, bindingOf, taskSpace } from './environment-ledger.mjs'
 import { destination, uuid, cliVersion } from './targets.mjs'
 import { sessionVersion, sessionSpec, sessionScope, sessionCapabilities, nativeId, hashOf } from './session-spec.mjs'
 import { cleanAnswer } from './protocol.mjs'
@@ -8,7 +8,9 @@ import { sessionText, sessionAnswer, interactionLimit } from './session-interact
 import { object } from './session-wire.mjs'
 import { currentRun } from './activity.mjs'
 import { lastBinding } from './runner-checks.mjs'
-import { toolBinding, toolInstance } from './tool-registry.mjs'
+import { toolBinding, toolInstance, commandConfiguration } from './tool-registry.mjs'
+import { rootIdentity } from './evidence.mjs'
+import { enforcePolicy } from './harness-policy.mjs'
 
 // These operations all run under the caller's SQLite transaction. They are
 // shared by the local supervisor and the verified Runner page importer.
@@ -16,23 +18,29 @@ export const managed = job => job?.origin==='session.turn'
 export const sessionRow = (store,id) => check(typeof id==='string' &&
   store.one('SELECT * FROM managed_sessions WHERE id=?',id),'找不到工作台管理的会话')
 export const jobTurn = (store,job) => store.one('SELECT * FROM session_turns WHERE job=?',job)
-export function sessionTarget(store,space,agent,instance) {
-  const tool=toolBinding(store,space,agent,instance)
+export function sessionTarget(store,space,agent,instance,bindDirectory=true,decision) {
+  enforcePolicy(store,space,agent,instance)
+  const tool=toolBinding(store,space,agent,instance,bindDirectory)
   if (tool) {
     space.tool=tool
     space.toolPath=toolInstance(store,instance).path
   }
-  return JSON.stringify({...destination(space),tool})
+  const directory=bindDirectory && !store.demo && !space.environment && space.kind==='local'?
+    check(rootIdentity(space.root),'原目录无法核实，请检查项目路径。'):undefined
+  const configuration=directory && !tool?commandConfiguration(store,space,agent):undefined
+  return JSON.stringify({...destination(space),tool,directory,configuration,projectMode:space.projectMode,decision})
 }
 export function checkScope(store,s,refresh=false) {
   if (refresh && !store.demo) store.config=configAt(store.home)
   check(store.config.parallel!=null,'配置无效，请先检查 config.json。仍可查看或停止会话')
-  const space=executionSpace(store,s.space,s.environment,s.agent)
+  let space=executionSpace(store,s.space,s.environment,s.agent)
   let valid=false
   try {
+    const target=JSON.parse(s.target)
+    if (target.projectMode) space=taskSpace(space,true)
     const known=space.runner && lastBinding(store,space)
     valid=(!known || !s.binding || known===s.binding) && s.simulated===Number(!!store.demo) && s.mode===space.mode &&
-      s.target===sessionTarget(store,space,s.agent,JSON.parse(s.target).tool?.instance) &&
+      s.target===sessionTarget(store,space,s.agent,target.tool?.instance,!!target.directory,target.decision) &&
       s.scope===sessionScope(store.config,space,s.agent,!!store.demo)
   } catch { /* stopped or moved workspace */ }
   check(valid,'会话的执行目标、Agent 或权限已改变，请核对原环境。不会换目标或重发消息')

@@ -1,7 +1,7 @@
 import { protectCopy, missionCopy, missionAccess } from './mission-ledger.mjs'
 import { randomUUID } from 'node:crypto'
 import { check, line, now, redact, configAt } from './common.mjs'
-import { environmentRow, executionSpace, operation } from './environment-ledger.mjs'
+import { environmentRow, executionSpace, operation, taskSpace } from './environment-ledger.mjs'
 import { uuid } from './targets.mjs'
 import { cancel, reserveRunner } from './jobs.mjs'
 import { enqueueRecord } from './records.mjs'
@@ -12,6 +12,9 @@ import { templates, agentSource } from './environment-policy.mjs'
 import { sessionScope, hashOf, sessionEligibility, compatibleVersion } from './session-spec.mjs'
 import { daemonOnline } from './monitor.mjs'
 import { lastBinding, runnerCheck } from './runner-checks.mjs'
+import { policyFor } from './harness-policy.mjs'
+import { recommendHarness, requireHarness, choiceRecord } from './harness-selection.mjs'
+import { toolInstances, instanceReady } from './tool-registry.mjs'
 import { sessionRow, sessionTarget, checkScope, activeScope, turnPlan } from './session-ledger.mjs'
 
 function trusted() {
@@ -37,7 +40,7 @@ function liveRows(store,session) {
 }
 function current(store,id) { return liveRows(store,id).get(id)?.job }
 function scopeProblem(store,s,cache) {
-  const key=s.scope+':'+(s.binding || '')
+  const key=s.scope+':'+(s.binding || '')+':'+s.target
   if (cache?.has(key)) return cache.get(key)
   let reason=''
   try { checkScope(store,s) } catch (e) { reason=e.message }
@@ -87,8 +90,7 @@ export function sessionList(store,filter={}) {
       .map(s=>publicSession(store,s,context)).filter(s=>!filter.status || filter.status===s.status)
   })
 }
-export function sessionOptions(store,spaceId) {
-  const space=store.requireSpace(spaceId)
+export function sessionOptions(store,spaceId,space=store.requireSpace(spaceId)) {
   const probe=space.runner && runnerCheck(store,spaceId)?.interaction
   let images=[]
   if (space.transport==='local' && !space.container && !store.demo) {
@@ -113,6 +115,54 @@ export function sessionOptions(store,spaceId) {
     return {agent,...eligibility,probe}
   })
 }
+// The choice sheet and creation transaction bind exactly the same local
+// target. No account reference crosses the bridge. Old native sessions never
+// consult these new-session recommendations to find a replacement.
+function localTarget(store,space,agent,instance,prompt='',commands=false) {
+  requireHarness(store,space,agent,instance,prompt,{interactive:true,creatingSession:true,commands})
+  const target=sessionTarget(store,space,agent,instance)
+  const scope=sessionScope(store.config,space,agent,!!store.demo)
+  const stamp=hashOf([space.id,scope,target,policyFor(store,space),prompt,!!commands])
+  return {target,scope,stamp}
+}
+export function sessionChoices(store,spaceId,{prompt='',analysisOnly,commands}={}) {
+  trusted()
+  const space=taskSpace(store.requireSpace(spaceId),!!analysisOnly)
+  const choices=sessionOptions(store,spaceId,space)
+  const policy=policyFor(store,space)
+  if (!policy) return {choices,preferred:space.agent}
+  if (prompt) prompt=sessionText(prompt)
+  const advice=recommendHarness(store,space,prompt,{interactive:true,creatingSession:true,commands})?.advice
+  for (const c of choices) {
+    if (!c.available) continue
+    try { c.stamp=localTarget(store,{...space},c.agent,null,prompt,commands).stamp }
+    catch (e) {
+      c.available=false
+      c.copyAvailable=true
+      c.reason=e.message
+    }
+  }
+  const tools=toolInstances(store).filter(t=>t.capabilities.version && (t.detected || t.instance===policy.preferred))
+  const installations=[]
+  for (const tool of tools) {
+    const agent=tool.instance
+    const row=advice?.unavailable.find(t=>t.key===agent)
+    if (row || !instanceReady(tool)) {
+      if (advice) installations.push({agent,tool,available:false,reason:row?.reason || '请先检查原工具'})
+      continue
+    }
+    try {
+      const {stamp}=localTarget(store,{...space},tool.id,agent,prompt,commands)
+      installations.push({agent,tool,available:true,stamp})
+    } catch (e) { installations.push({agent,tool,available:false,reason:e.message}) }
+  }
+  // Raw command profiles are kept separate for independent copies and
+  // existing command-only configurations. They are never smart suggestions.
+  const preferred=advice?advice.recommended:space.agent
+  return {choices:[...installations,...choices],preferred,
+    summary:advice?.summary,mode:policy.mode,permission:space.mode,history:policy.history}
+}
+
 const requestQuery=`SELECT a.*,t.session,t.job,s.environment,j.status AS job_status,j.stop,s.agent,s.space,s.mode,s.title,s.target,
   s.lifecycle,s.offline,s.simulated,s.scope,s.binding,t.stage,r.confirmed FROM session_requests a JOIN session_turns t ON a.turn=t.id
   JOIN managed_sessions s ON s.id=t.session JOIN jobs j ON j.id=t.job LEFT JOIN runner_runs r ON j.id=r.job`
@@ -120,6 +170,7 @@ function requestView(store,row) {
   const {id,turn,job,session,run_id,native_request,agent,space,mode,title,kind,created,expires,decision,decided,delivery}=row
   const status=row.status==='pending' && expires<=now()?'expired':row.status
   const target=JSON.parse(row.target)
+  if (target.tool) delete target.tool.accountRef
   const issue=status==='pending' && scopeProblem(store,row)
   const valid=!!(!issue && status==='pending' && row.job_status==='running' && !row.stop && !row.offline &&
     row.lifecycle==='open' && row.stage==='running' && liveConnection(store,target,row.confirmed))
@@ -188,20 +239,21 @@ function clientId(key) {
   check(typeof key==='string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(key) && key===redact(key),'无效的发送标识')
   return key
 }
-export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null,instance},access) {
+export function newSession(store,{space:spaceId,agent,title,text,clientKey,environment=null,instance,stamp,analysisOnly,commands,selection},access) {
   trusted()
   return store.tx(()=>{
     protectCopy(store,environment,access)
     if (text) text=sessionText(text)
     const key=clientKey==null ? null : clientId(clientKey)
-    const signature=key && hashOf([spaceId,agent || null,title || null,text || null,...(environment?[environment]:[]),...(instance?[instance]:[])])
+    const signature=key && hashOf([spaceId,agent || null,title || null,text || null,...(environment?[environment]:[]),...(instance?[instance]:[]),...(analysisOnly || commands?[!!analysisOnly,!!commands]:[])])
     const previous=key && store.one('SELECT * FROM managed_sessions WHERE creation_key=?',key)
     if (previous) {
       check(previous.creation_hash===signature,'创建标识已用于另一会话')
       return {...publicSession(store,previous),duplicate:true}
     }
     if (!store.demo) store.config=configAt(store.home)
-    const space=executionSpace(store,spaceId,environment,agent)
+    const space=taskSpace(executionSpace(store,spaceId,environment,agent),!!analysisOnly)
+    if (commands) check(policyFor(store,space),'请在原执行环境核对命令能力。')
     if (environment) check(!store.one("SELECT 1 FROM jobs WHERE environment=? AND status IN ('queued','running','unverified')",environment) &&
       !store.one('SELECT 1 FROM managed_sessions WHERE environment=?',environment),'该副本仍有任务或绑定的会话，请检查原环境')
     if (environment) {
@@ -211,8 +263,19 @@ export function newSession(store,{space:spaceId,agent,title,text,clientKey,envir
       '该环境未获准使用此交互会话或 Agent 版本不兼容')
     }
     const chosen=agent || space.agent
-    const target=sessionTarget(store,space,chosen,instance)
-    const scope=sessionScope(store.config,space,chosen,!!store.demo)
+    const prepared=localTarget(store,space,chosen,instance,text || '',commands)
+    const {scope}=prepared
+    let {target}=prepared
+    if (stamp!=null) check(stamp===prepared.stamp,'工具、首条消息、账号配置、目标或权限已改变。请重新核对。')
+    const auto=selection==='auto'
+    const advice=recommendHarness(store,space,text || '',{interactive:true,creatingSession:true,commands,
+      manual:auto?null:instance || chosen+':command'})?.advice
+    if (advice) {
+      if (auto) check(instance && advice.recommended===instance,'会话建议已改变，请重新核对工具。')
+      const decision=choiceRecord(advice,chosen,instance,auto?'auto':'manual')
+      if (!instance) decision.summary='本次指定命令配置，由原程序管理账号和服务'
+      target=JSON.stringify({...JSON.parse(target),decision})
+    }
     const id=randomUUID()
     const time=now()
     const name=titleOf(title || (text?line(text,42):space.label+' · 新会话'))

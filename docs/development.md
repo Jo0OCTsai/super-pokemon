@@ -2,11 +2,11 @@
 
 ## 独立应用构建
 
-M3 保留 1.0.0 的包版本、会话握手与 v8 兼容格式，按需增建三张表。用 `SPMMilestone=M3` 标记应用。原生编译缓存和打包暂存放在 `.build/m3/`，本地输出默认写到 `dist/1.0.0-m3/`，保留原版、M1、M2A、M2A-R2 和 M2B 套件。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
+M4 保留 1.0.0 的包版本、会话握手与 v8 兼容格式，复用现有设置、路由与计划。用 `SPMMilestone=M4` 标记应用。原生编译缓存和打包暂存放在 `.build/m4/`，本地输出默认写到 `dist/1.0.0-m4/`，保留原版、M1、M2A、M2A-R2、M2B 和 M3 套件。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
 
 ```sh
 mkdir -p .build
-work="$(mktemp -d "$PWD/.build/verify-m3-XXXXXX")"
+work="$(mktemp -d "$PWD/.build/verify-m4-XXXXXX")"
 export SPM_BUILD_DIR="$work/native" SPM_UI_SCREEN_DIR="$work/screens"
 export SPM_DIST_DIR="$work/kit"
 mkdir -p "$work/home"
@@ -19,24 +19,48 @@ npm run test:onboarding
 npm run test:tools
 npm run test:discovery
 npm run test:m3
+npm run test:m4
+npm run test:sessions
+npm run test:runner
 npm test
 npm run test:ui
 npm run test:ui-onboarding
 npm run test:ui-tools
 npm run test:ui-discovery
 npm run test:ui-codex
+npm run test:ui-sessions
+npm run test:ui-environments
 npm run pack:plugin
+npm run test:ui-m4 -- "$SPM_DIST_DIR/super-pokemon.app"
 npm run test:ui-m3 -- "$SPM_DIST_DIR/super-pokemon.app"
 npm run test:ui-m3-new -- "$SPM_DIST_DIR/super-pokemon.app"
 npm run test:upgrade-onboarding
 npm run test:release
 ```
 
-升级测试可执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。不带参数时依次用 dist 中 1.0.0、M1、M2A、M2A-R2 和 M2B 的旧包准备临时资料，经新版启动，发现、重试和清除后比较原有数据。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+升级测试可执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。不带参数时依次用 dist 中 1.0.0、M1、M2A、M2A-R2、M2B 和 M3 的旧包准备临时资料，经新版启动，发现、重试和清除后比较原有数据。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+
+### 按任务选择工具
+
+- `npm run test:m4` 用隔离的程序、数据库和回环协议验证[场景 A–K](verification-m4.md)。另有真实临时工作树、受控退出、按文件交接与故意破坏记录的测试。运行 `test:ui-environments` 可在 780 × 580 窗口核对归档交接与长名单。`test/transport.test.mjs` 跨真实子进程检查相同与改变的 `passEnv`，不把代理凭据传给客户端脚本。
+- `npm run test:ui-m4` 从源码运行，也接受 `-- /路径/super-pokemon.app`。需要 macOS、兼容的 Codex CLI 和 dsh。脚本使用隔离配置和仅回环服务，启动工作台、输入中文、在额度错误后并发刷新推荐、检查长名单和 780 × 580 窗口。服务端核对真实文件、逐个请求、知识、交接和原生会话。前台用例串行运行。
+- `npm run test:tools-codex -- /本机缓存目录` 从本地 `0.179.0.tgz` 和 `0.180.0.tgz` 验证签名、升级回退、并存状态及隔离调用。另可运行 `npm run test:ui-managed-tool -- /本机缓存目录/0.180.0.tgz "$SPM_DIST_DIR/super-pokemon.app"`。使用官方的 Apple Silicon 包。不要为测试提供个人账号或真实密钥。
+- 新增适配器先在 `harness.mjs` 和 `session-spec.mjs` 定义真实启动参数与协议。在 `tool-registry.mjs` 和 `tools.mjs` 提供可验证的安装与版本路径。把官方来源、适配器、实测事件和已开放能力分别写进[矩阵](harness-capabilities.md)。必要能力为未知时不得自动选择。端到端试过之前不要把版本检查称为调用验证。
+- `.harness-key` 是本机资料库在需要比对环境覆盖时生成的 32 字节随机文件，权限 0600。备份时随该私有目录保存，不随应用打包。缺失、替换、权限异常、账号、服务或版本发生变化时重新检查，不能跳过批准指纹。
+
+下面以项目 ID `mobile` 为例。前两条只查看本机结果。兼容入口 `suggest` 中的 `agent` 仍是原项目路由的线索，不能据此跳过 M4 安装和权限检查。`recommend` 在分析权限下给出建议，`preview` 核对 CLI 实际将采用的项目权限。`preview-job` 用于已有待确认任务和交接草稿。
+
+```sh
+node bin/super-pokemon.mjs recommend mobile "排查移动端图片加载失败"
+node bin/super-pokemon.mjs preview mobile "排查移动端图片加载失败" --instance dsh:external
+node bin/super-pokemon.mjs preview-job 42
+```
+
+确认目标后才能用 `ask --space mobile --instance dsh:external "排查移动端图片加载失败" --run --stamp <同一预览指纹>` 或 `approve 42 --stamp <草稿预览指纹>`。如果核对草稿时指定了新实例，批准时需使用同一 `--instance`。新会话支持 `session new --space mobile --instance dsh:external`。命令调用可能产生费用。不要用这些示例向真实账号试发任务。
 
 ### 首次任务专项验证
 
-完整验证需要一台可显示原生窗口的 Apple Silicon Mac、已有兼容的官方 Codex 程序和五个历史安装包。干净环境可以只跑离线测试和 `SPM_ONLY_MANUAL=1 npm run test:ui-discovery`。请用清空环境后仅保留必要工具路径的临时 HOME，避免继承私人配置、服务地址或令牌。窗口测试由开发脚本启动，在副本中注入驱动，不修改签名资源。
+完整验证需要一台可显示原生窗口的 Apple Silicon Mac、已有兼容的官方 Codex 程序和六个历史安装包。干净环境可以只跑离线测试和 `SPM_ONLY_MANUAL=1 npm run test:ui-discovery`。请用清空环境后仅保留必要工具路径的临时 HOME，避免继承私人配置、服务地址或令牌。窗口测试由开发脚本启动，在副本中注入驱动，不修改签名资源。
 
 - `npm run test:m3` 覆盖首次预览与恢复、范围、授权期间内容变化、重复确认、文件和笔记生命周期及推荐对照。`scripts/recommend-cases.mjs` 保存新增问题，规则冻结后独立编写。保留 `dist/1.0.0-m2b/super-pokemon.app` 可在同轮只读加载旧版路由，缺少时只对当前实现做断言。
 - 随包的 `examples/移动端` 可以复制到临时目录，用 `swift run CheckCache` 检查相同、不同和空 ID。无需 XCTest 或外部依赖。不要直接在套件里生成构建文件。

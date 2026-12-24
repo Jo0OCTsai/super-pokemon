@@ -65,7 +65,11 @@ export class Workers {
       signal.throwIfAborted()
       const {space, sources, payload} = store.read(() => {
         const space = forJob(store,job)
-        return { space, ...contextFor(store, space, job.prompt) }
+        try { return { space, ...contextFor(store, space, job.prompt) } }
+        catch (error) {
+          if (space.transfer) throw new TargetChanged('交接材料或来源已变化，未发送任务，请重新核对。')
+          throw error
+        }
       })
       const prepared = authorizedPlan(store, job, space, payload.items)
       if (!prepared) return save(() => reviewTarget(store, job))
@@ -132,7 +136,7 @@ export class Workers {
       if (tool && sent && this.runner===runProcess) {
         const outcome=store.job(job.id).status
         if (outcome==='succeeded' || outcome==='failed')
-          recordExecution(store,tool,outcome==='succeeded'?'verified':toolIssue || 'unknown','task')
+          recordExecution(store,tool,outcome==='succeeded'?'verified':toolIssue || 'unknown','task',job.runId)
       }
       return settled
     }))

@@ -73,7 +73,10 @@ const usage = [
   '  spm plan "目标" --space a,b --agent codex  用本机 Agent 生成待确认的分工',
   '  spm plans | plan-show N | plan-cancel N',
   '  spm ask "任务" [--space ID] [--agent ID] [--run] [--rules-only]',
-  '  spm preview ID "任务" [--agent ID]  核对目标、权限和资料，不调用模型',
+  '  spm recommend ID "任务"  只按本机规则比较本机项目的工具，不调用模型',
+  '  spm preview ID "任务" [--agent ID | --instance 安装]  核对目标、权限和资料，不调用模型',
+  '  spm preview-job N [--instance 安装]  核对现有草稿，包括交接清单及批准指纹',
+  '  ask、approve、session new 也可用 --instance codex:managed、codex:external 或 dsh:external 等明确安装。',
   '  spm environments [--space ID] | env capabilities --space ID [--agent ID] | env orphans',
   '  spm env preview|create --space ID --copy worktree|copy|docker [--agent ID] [--base HEAD|分支|SHA]',
   '      [--template ID] [--report-path 相对路径 ...] [--days 天数] [--auto-cleanup]',
@@ -115,7 +118,7 @@ const usage = [
 ].join('\n')
 
 const opts = {
-  string: [...missionFlags,'home','space','agent','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
+  string: [...missionFlags,'home','space','agent','instance','vault','ssh','docker','resource','container-id','reason','stamp','mode','policy','label','summary','keywords',
     'environment','env-key','copy','base','template','days','confirm','scope','file','report','view','directory','offset',
     'title','key','send-mode','status','output','run-id','after','before','limit','runner','runner-id','agent-version'],
   boolean: [...missionSwitches,'version','show','headless','personal','no-personal','run','save','help','rules-only','no-resource','no-env-agents','stopped','follow','stdin','local-only','history','auto-cleanup','discard','dry-run','transfer'],
@@ -181,28 +184,60 @@ function routingCommand(store, operation, args) {
 function preview(store, space, prompt, agent,environment,stampHint,binding) {
   const result=perform(store,'context',{space,prompt,agent:agent || (!environment?store.requireSpace(space).agent:undefined),
     environment,direct:true,stamp:stampHint,instance:binding?.instance,analysisOnly:binding?.task?.analysisOnly})
+  return previewFields(store,result)
+}
+function previewFields(store,result) {
   const s=result.space
   const {workspace,overview,references,items,stamp}=result
   return {workspace,overview,references,items,stamp,agent:result.agent,destination:location(s),
     ...(s.environment?{environment:s.environment,environmentMode:s.environmentMode,authorization:s.intent}:{}),
     ...(s.runner?{runnerCheck:runnerCheck(store,s.id),capabilities:result.agentInfo.capabilities}:{}),
-    personal:s.personal,mode:s.mode,policy:s.policy,custom:result.agentInfo.custom,protocol:result.agentInfo.protocol,
+    personal:s.personal && !s.transfer,mode:s.mode,policy:s.policy,custom:result.agentInfo?.custom,protocol:result.agentInfo?.protocol,
+    ...(result.instance?{instance:result.instance,installation:{path:result.agentInfo?.path,version:result.agentInfo?.version,
+      provider:result.agentInfo?.provider,account:result.agentInfo?.account,model:result.agentInfo?.model,
+      method:result.agentInfo?.method,execution:result.agentInfo?.execution}}:{}),
+    ...(result.advice?{reason:result.advice.summary,blocked:result.blocked,
+      required:result.advice.needs.required,confirmations:result.advice.confirmations}:{}),
     warning:[s.kind!=='local' && '任务和引用资料将发送至目标环境。断线或取消后可能需核实现场。',
       s.container && !s.containerId && '首次派发前按名称绑定完整容器 ID。',
-      result.agentInfo.argv && 'ZCode 在目标机进程参数中接收任务。'].filter(Boolean).join('')}
+      result.instance && '所选工具可能向模型服务发送内容、消耗额度或产生费用，服务和价格请在原工具核对。',
+      result.instance==='dsh:external' && '工具可能另发含任务文字的标题生成请求。',
+      result.agentInfo?.argv && 'ZCode 在目标机进程参数中接收任务。'].filter(Boolean).join('')}
+}
+function savedPreviewInput(store,id,args) {
+  const job=store.job(id)
+  const route=routeRecord(store,job)
+  const instance=args.instance || route?.instance
+  return {id,space:args.space || job.space,environment:args.environment || job.environment,stamp:args.stamp,
+    ...(args.agent?{agent:args.agent}:{}),...(instance?{selection:'manual',instance,agent:args.agent || instance.split(':')[0]}:{})}
+}
+function compareTools(store,space,prompt) {
+  check(prompt.trim(),'请说明本次任务')
+  const result=perform(store,'context',{space,prompt,selection:'auto',direct:true,allowWrite:false})
+  const a=check(result.advice,'该项目沿用原目标设置，请先在本机普通项目中启用工具策略。')
+  const candidate=c=>({instance:c.key,version:c.version,account:c.account,service:c.provider,model:c.model,
+    execution:c.execution,why:c.reason || c.why,source:c.sourceJob})
+  return {space,mode:result.space.mode,needs:a.needs,recommended:a.recommended,reason:a.summary,confirmations:a.confirmations,
+    eligible:a.eligible.map(candidate),unavailable:a.unavailable.map(candidate),warning:'建议不含执行授权，费用和本次权限请在预览中核对。'}
 }
 function approveCommand(store, id, args) {
   return store.tx(()=>{
     store.config=configAt(store.home)
+    const job=store.job(id)
+    const binding=routeRecord(store,job)
+    if (binding?.task?.decision || binding?.task?.transfer || /^[a-f0-9]{64}$/.test(args.stamp)) {
+      check(args.stamp,'请先使用 preview-job 核对这份草稿，再通过 --stamp 确认。')
+      return perform(store,'dispatch',savedPreviewInput(store,id,args))
+    }
     let current
     if (args.stamp != null) {
-      const job=store.job(id)
       const space=args.space||job.space
       const agent=args.agent||((!job.space||job.space===space)&&job.agent)||undefined
-      current=preview(store,space,job.prompt,agent,args.environment || job.environment,args.stamp,routeRecord(store,job))
+      current=preview(store,space,job.prompt,agent,args.environment || job.environment,args.stamp,{...binding,instance:args.instance || binding?.instance})
       check(current.stamp===args.stamp,'预览已变化，请重新核对目标、权限和资料')
     }
-    const accept=()=>approve(store,id,{space:args.space,agent:args.agent,environment:args.environment},null,current?.items)
+    const accept=()=>approve(store,id,{space:args.space,agent:args.agent,environment:args.environment,
+      ...(args.instance?{instance:args.instance}:{})},null,current?.items)
     return jobView(current?commitDraftRequest(store,{stamp:args.stamp},accept):accept())
   })
 }
@@ -211,7 +246,7 @@ async function routeCommand(store, action, prompt, args) {
     check(prompt.trim() && prompt.trim().length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
     await selectEnvironment(store,args)
   }
-  const input = {space:args.space,agent:args.agent,prompt,environment:args.environment,cwd:process.cwd()}
+  const input = {space:args.space,agent:args.agent,instance:args.instance,prompt,environment:args.environment,cwd:process.cwd()}
   check(!args.run || (action === 'ask' && args.space), '直接入队需要明确指定 --space')
   if (args.agent) check(store.agents.includes(args.agent),'Agent 未注册')
   let advice
@@ -307,11 +342,11 @@ async function sessionCommand(store,action,rest,args) {
   }
   check(action==='session','请使用 sessions、session、approvals 或 approval')
   if (op==='new') {
-    options('agent','space','title','stdin','key',...selectionFlags)
+    options('agent','instance','space','title','stdin','key',...selectionFlags)
     check(args.space,'创建会话需要指定 --space')
     const text=await input(rest.slice(1))
     await selectEnvironment(store,args)
-    return perform(store,'newSession',{space:args.space,agent:args.agent,title:args.title,environment:args.environment,clientKey:args.key,text})
+    return perform(store,'newSession',{space:args.space,agent:args.agent,instance:args.instance,title:args.title,environment:args.environment,clientKey:args.key,text})
   }
   check(id,'请指定会话 ID')
   if (op==='send') {
@@ -371,7 +406,9 @@ async function command(store,action,rest,args) {
     case 'plans':return store.many('SELECT id,goal,planner,status,error,updated FROM plans WHERE id NOT IN (SELECT plan FROM mission_plans) ORDER BY id DESC LIMIT 50')
     case 'plan-show':return perform(store,'plan',{id})
     case 'plan-cancel':return cancelPlan(store,id)
-    case 'preview':return store.read(()=>preview(store,a,rest.slice(1).join(' '),args.agent,args.environment))
+    case 'recommend':return store.read(()=>compareTools(store,a,rest.slice(1).join(' ')))
+    case 'preview-job':return store.read(()=>previewFields(store,perform(store,'context',savedPreviewInput(store,id,args))))
+    case 'preview':return store.read(()=>preview(store,a,rest.slice(1).join(' '),args.agent,args.environment,null,args))
     case 'approve': {
       const job=store.job(id)
       check(job.status==='proposed','任务已处理，不能重复分发')
@@ -438,6 +475,14 @@ async function main() {
     validateEnvironmentFlags(action,rest,args)
     for (const flag of [...missionFlags,...missionSwitches]) check(args[flag]==null,'此命令不接受 --'+flag)
   }
+  if (args.instance!=null) {
+    check(['preview','preview-job','ask','approve'].includes(action) || action==='session' && rest[0]==='new','此命令不支持 --instance')
+    check(!args.environment && !args.copy && (action!=='ask' || args.space),'安装实例只能用于已指定的本机原项目')
+    check(/^(?:codex:(?:external|managed)|(?:dsh|pi|claude):external)$/.test(args.instance),'请使用确切安装实例 ID。')
+    const agent=args.instance.split(':')[0]
+    check(!args.agent || args.agent===agent,'Agent 与安装实例不匹配。')
+    args.agent=agent
+  }
   const editing=action==='space' && ['add','edit'].includes(rest[0])
   if (editing) check(rest.length<=3,'每次只能指定一个工作目录，含空格的路径请加引号')
   for (const flag of ['ssh','docker','runner','runner-id','agent-version','env-agent','no-env-agents','resource','no-resource','container-id','mode','output','policy','ref','personal','no-personal','label','summary','keywords']) {
@@ -450,9 +495,9 @@ async function main() {
   }
   const choosing=interactive || environmentCommands.includes(action) || ['ask','suggest','approve','plan'].includes(action) || (action==='routing' && rest[0]==='enable')
   if (args.space!=null) check(choosing,'此命令不支持 --space')
-  if (args.agent!=null) check(choosing || editing || action==='preview','此命令不支持 --agent')
+  if (args.agent!=null) check(choosing || editing || action==='preview' || action==='preview-job','此命令不支持 --agent')
   if (args.vault!=null) check(action==='init','--vault 只能用于 init')
-  if (['approve','cancel','verify'].includes(action)) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
+  if (['approve','preview-job','cancel','verify'].includes(action)) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
   if (action==='events' && rest.length) check(rest.length===1 && /^[1-9]\d*$/.test(rest[0]),'请指定单个任务编号')
   for (const flag of ['after','before','limit','run-id','follow']) {
     if (args[flag]!=null) check(interactive || action==='events' && rest.length===1,'--'+flag+' 只用于 events 任务编号')

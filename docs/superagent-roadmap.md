@@ -2,7 +2,7 @@
 
 2026-12-22 更新至 1.0.0 本地验收版。已实现跨环境保护、单次执行监控、[显式连接的 Remote Runner](runner.md)、[多轮原生会话](sessions.md)、[本机审批](approvals.md)、[独立执行环境](environments.md)、[成果验收](artifacts.md)和[跨步骤自主协作](missions.md)。详见[编排设计](superagent-design.md)与[实测结果](verification-1.0.0.md)。当前操作请看[使用手册](guide.md)，开始开发可用[新会话提示词](superagent-prompts.md)。
 
-首次接入 Agent、批量发现项目和按任务选择 Harness 的后续计划见[首次上手与多项目协作路线图](onboarding-roadmap.md)。
+2026-12-24 的 M4 本地体验版已把首次接入、项目发现和按任务选择 Harness 连接起来。普通项目使用[独立的工具策略](m4-design.md)，多个执行者共用项目资料，远端执行、独立环境和已批准工作流保持原授权。现状见[M4 验收](verification-m4.md)和[首次上手与多项目协作路线图](onboarding-roadmap.md)。
 
 **目标**是从一台 Mac 管理多个项目，在用户授权的机器和环境中组合不同 Agent。先保证任务确实交给了正确的目标，断线后能判断现场是否仍被占用，再逐步让 Agent 接力交付。
 

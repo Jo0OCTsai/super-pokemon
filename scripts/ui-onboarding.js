@@ -81,7 +81,7 @@ void (async()=>{
       await rpc('testDone')
       return
     }
-    assert(active()==='welcome' && $$('.guide-choice').length===4 && $('.guide-choice.recommended.learn'),'空白库的四条入口')
+    assert(active()==='welcome' && $$('.guide-choice').length===4 && $('.guide-hero [data-action="guide/practice"]') && control('guide/write') && $$('#guide [data-action="guide/practice"]').length===1,'空白库优先离线练习，保留四条常用入口')
     await shot('welcome')
     await small(true)
     await shot('welcome-small')

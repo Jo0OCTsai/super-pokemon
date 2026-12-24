@@ -30,7 +30,7 @@ function stagePanel(j) {
   return `<section id="jobPhase" class="job-phase"><b>${esc(taskPhase(j))}</b>
     ${live?liveActivity({...j,connection:j.dispatch?.connection}):''}
     ${issue?hint(AITools.diagnostic(issue)):''}
-    ${repair?`<div class="between">${hint('保留原任务和工具选择，检查后重新确认才会执行。')}${action('repairJob/'+j.id,'检查工具并重试','link','layers')}</div>`:''}
+    ${repair?`<div class="between">${hint('保留原任务和工具选择，检查后重新确认才会执行。')}${action('repairJob/'+j.id,'检查工具，准备重试','link','layers')}</div>`:''}
     </section>`
 }
 function receivedContext(j) {
@@ -39,7 +39,7 @@ function receivedContext(j) {
   const lines=refs.map(n=>`<li>${esc(labelOf(n.scope)+' / '+n.ref)}${n.id?' · 笔记 #'+n.id:''}</li>`)
   return `<details id="sentMaterials"><summary>工作台提供的资料 · ${refs.length} 条摘录</summary>
     ${hint('按派发时登记的来源展示，不保留摘录快照，无法证明工具实际读过哪些内容。')}
-    ${overview?`<p class="reading">${esc(overview)}</p>`:hint('没有项目简介。')}
+    ${j.authorization?.transfer?hint('交接只附上勾选的材料，未自动附加项目资料。'):overview?`<p class="reading">${esc(overview)}</p>`:hint('没有项目简介。')}
     ${references?.length?hint('随任务列出的参考路径 · '+references.join('、')):''}
     ${lines.length?`<ul>${lines.join('')}</ul>`:hint('没有附加摘录。')}
     ${lines.length && j.review.canCompare?action('compareMaterials','核对当时的摘录','link','document')+'<div id="comparedItems"></div>':''}</details>`
@@ -129,8 +129,10 @@ function resultReview(j) {
     ${receivedContext(j)}
     ${knowledgePanel(j)}
     <div class="tags">${!j.environment?action('relatedJob','根据结果新建任务','link','plus'):''}
+      ${!state.demo && !j.environment && j.destination?.kind==='local' && j.review.canCompare?
+        action('harness/transfer/'+j.id,'交给其他工具','link','arrow'):''}
       ${action('otherProject','在其他项目开始','link','branch')}</div>
-    <small id="feedbackStatus">${j.feedback==='useful'?'已标记有帮助，仅影响匹配与引用排序。':'「有帮助」只评价这次结果。知识需要逐条确认。'}</small>
+    <small id="feedbackStatus">${j.feedback==='useful'?'已标记有帮助。可在工具策略中关闭相似任务对工具推荐的影响。':'「有帮助」只评价这次结果。知识需要逐条确认。'}</small>
     </section>`
 }
 

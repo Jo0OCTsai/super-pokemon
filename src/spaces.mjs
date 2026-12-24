@@ -3,6 +3,7 @@ import { projectMarkers } from './project-files.mjs'
 import { basename, join, isAbsolute } from 'node:path'
 import { destination, cliVersion } from './targets.mjs'
 import { blockingJob } from './scheduler.mjs'
+import { initializePolicy } from './harness-policy.mjs'
 import { bound, folder, check, line, clean, redact, contains, now, foldedPath, registeredRoot } from './common.mjs'
 
 const known = ['AGENTS.md', 'README.md', 'README.zh.md', 'CLAUDE.md', 'MEMORY.md', 'CONTRIBUTING.md',
@@ -169,6 +170,7 @@ export function saveSpace(store, input, edit = false, inspected) {
       id, label, root, ssh, container, containerId, resource, agent, policy, mode, Number(personal), summary,
       JSON.stringify(refs), keywords, now(), output, runner, runnerId, agentVersion)
     store.run('UPDATE spaces SET environmentAgents=? WHERE id=?',pins,id)
+    if (!edit) initializePolicy(store,{id,...place})
     // Renaming a workspace or editing its notes must not silently forget
     // which physical directory and executable the user last checked.
     if (edit && (before.agent!==agent || before.agentVersion!==agentVersion || before.mode!==mode ||

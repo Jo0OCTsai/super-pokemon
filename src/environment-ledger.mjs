@@ -214,16 +214,18 @@ export const bindingOf=space=>space.environment?{environment:space.environment,i
   ...(space.receipt?{receipt:space.receipt,verification:space.verification}:{})}:{}
 // A task may narrow the project's permission. It cannot expand it, or
 // override the policy of a copy, managed session or remote environment.
-export function taskSpace(space,analysisOnly) {
-  if (!analysisOnly) return space
+export function taskSpace(space,analysisOnly,{transfer,commands}={}) {
+  if (!analysisOnly && !transfer && !commands) return space
   check(space.kind==='local' && !space.environment && !space.runner && !space.workflow,'仅本机原目录可以单独限制分析模式')
-  return {...space,mode:'plan',projectMode:space.mode}
+  return {...space,...(analysisOnly || transfer?{mode:'plan',projectMode:space.mode}:{}),
+    ...(transfer?{transfer}:{}),...(commands?{commands:true}:{})}
 }
 export function forJob(db,job) {
   const space=executionSpace(db,job.space,job.environment,job.agent)
   if (job.origin==='mission.step') return {...space,workflow:true}
   if (job.origin==='session.turn' || !job.plan) return space
-  return taskSpace(space,!!JSON.parse(job.plan)?.projectMode)
+  const plan=JSON.parse(job.plan)
+  return taskSpace(space,!!plan?.projectMode,plan || {})
 }
 export function reserveCopy(db,job,runId) {
   if (!job.environment) return

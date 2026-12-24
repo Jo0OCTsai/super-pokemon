@@ -92,6 +92,8 @@
     "test:syntax": "node scripts/syntax.mjs",
     "test:ui-onboarding": "node scripts/smoke-onboarding.mjs",
     "test:m3": "node --test test/first-task.test.mjs test/evidence.test.mjs test/discovery-recommend.test.mjs test/recommend-m3.test.mjs",
+    "test:ui-m4": "node scripts/smoke-harness.mjs",
+    "test:m4": "node --test test/*m4.test.mjs",
     "test:discovery": "node --test test/discovery*.test.mjs",
     "test:discovery-agents": "node scripts/smoke-discovery.mjs",
     "test:ui-m3": "node scripts/smoke-first-task.mjs",

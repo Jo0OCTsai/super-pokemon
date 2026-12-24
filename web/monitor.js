@@ -180,7 +180,46 @@ function routeChanged(route) {
   if(route.followup) return different(route.followup,route.selected)
   return different(route.recommendation,route.initial) || different(route.initial,route.selected)
 }
+function harnessTrace(j) {
+  const {recommendation:r,task:{decision:d},selected,followup,promptEdited,reviews}=j.route
+  const {original,policy}=d
+  const label=key=>key?HarnessUI.label(key):'未决定'
+  const row=(name,text)=>`<span>${name}</span><div>${esc(text)}</div>`
+  const strategy=p=>({smart:'智能选择',fixed:'固定使用',prefer:'优先使用'}[p.mode] || '原设置')+
+    (p.preferred?' · '+label(p.preferred):'')
+  const auth=j.authorization
+  const why=followup || r
+  const project=why.space && why.space!==selected.space?'原建议 '+labelOf(why.space)+'，已手选 '+labelOf(selected.space):
+    why.kind==='transfer'?'沿用原任务的项目':ruleText(why)
+  const history=d.history?' · 参考认可记录 #'+d.history:''
+  const fees=auth?.provider==='loopback'?'本机服务，上游费用未知':auth?.provider==='openai'?
+    (auth.method==='apiKey'?'OpenAI API 按量计费':'ChatGPT 套餐额度'):'原工具配置，费用未知'
+  return `<div class="trace-grid selectable">
+    ${row('实际项目',labelOf(selected.space))}
+    ${row('项目依据',project)}
+    ${row('最初推荐',label(original.recommended)+' · '+original.summary)}
+    ${original.policy.revision!==policy.revision?row('原项目策略',strategy(original.policy)):''}
+    ${row('项目策略',strategy(policy)+(policy.history?'':' · 工具历史影响已关闭'))}
+    ${row('可用范围',(policy.allowed?policy.allowed.map(label).join('、') || '未允许任何工具':'未限定名单')+
+      (policy.excluded.length?' · 排除 '+policy.excluded.map(label).join('、'):''))}
+    ${d.preference?row('全局偏好',label(d.preference)):''}
+    ${row('确认时推荐',label(d.recommended)+' · '+d.basis+history)}
+    ${d.changes.map(({from,to,reason})=>row('选择变化',label(from)+' → '+label(to)+' · '+reason)).join('')}
+    ${row(d.mode==='manual'?'用户指定':'本次选择',label(d.selected)+' · '+d.summary)}
+    ${auth?row(j.dispatch?.dispatched?'派发实例':'批准目标',label(auth.instance || j.agent+':command')+
+      (auth.version?' · '+auth.version:'')+(auth.model?' · '+auth.model:'')+' · '+fees):''}
+    ${auth?row('批准范围',(auth.mode==='work'?'可修改项目文件':'分析模式')+
+      (auth.transfer?' · 仅附所选交接材料':auth.personal?' · 允许个人上下文':' · 关闭个人上下文')+
+      (auth.commands?' · 要求支持命令':'')+ ' · 未授权自动改派'):''}
+    ${(j.route.withdrawn || []).map(w=>row('已失效的批准',formatTime(w.withdrawn)+' · '+labelOf(w.space)+' · '+
+      strategy(w.policy)+' · '+label(w.selected)+(w.authorization.version?' '+w.authorization.version:'')+
+      (w.authorization.mode==='work'?' · 可修改文件':' · 分析模式')+' · '+w.reason)).join('')}
+    ${reviews?row('退回核对',reviews+' 次，每次均须重新确认'):''}
+    ${promptEdited?row('任务内容','已编辑，最初推荐对应编辑前的内容'):''}
+    </div>`
+}
 function routeTrace(j) {
+  if (j.route?.task?.decision) return harnessTrace(j)
   if(!j.route) return hint('旧任务未记录完整路由。'+(j.reason?'原备注为「'+j.reason+'」。':''))
   const {recommendation:r,initial,selected,followup,promptEdited,reviews}=j.route
   const source={followup:'单次追问',related:'关联任务',rules:'规则推荐',semantic:'语义路由',direct:'提交时指定',plan:'智能分工',retry:'重试来源'}[r.kind]
@@ -225,7 +264,8 @@ function executionInfo(item,kind,expanded=false,process='') {
   const prior=item.parent?action('job/'+item.parent,'查看原任务 #'+item.parent,'link','retry'):''
   const advice=item.route?.followup||item.route?.recommendation
   const label=held?'待核实':e.issue==='timeout'?'已超时':e.issue==='interrupted'?'已中断':
-    plan?executionTheme(item)[2]:!item.route?'历史记录':routeChanged(item.route)?(advice.space?'手动改派':'手动选择'):
+    plan?executionTheme(item)[2]:!item.route?'历史记录':item.route.task?.decision?
+      (item.route.task.transfer?'独立复核':item.route.task.selection==='manual'?'本次指定':'按工具策略选择'):routeChanged(item.route)?(advice.space?'手动改派':'手动选择'):
     ({followup:'单次追问',related:'关联任务',rules:'规则推荐',semantic:'语义路由',plan:'智能分工',direct:'指定目标',retry:'重试任务'})[advice.kind]
   const wait=e.queued && (queued||e.started||e.finished)?duration(e.queued,e.started||e.finished):'未记录'
   const disconnected=held || item.dispatch?.basis==='verified'
