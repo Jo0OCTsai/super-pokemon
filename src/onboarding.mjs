@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
 import { check, folder, foldedPath, registeredRoot } from './common.mjs'
-import { inspectLocal, saveSpace, separateSpace } from './spaces.mjs'
+import { inspectLocal, packageHead, saveSpace, separateSpace } from './spaces.mjs'
+import { projectProfile } from './project-files.mjs'
 import { destination } from './targets.mjs'
 import { toolInstances } from './tool-registry.mjs'
 
@@ -35,9 +36,8 @@ function projectId(store, label) {
   return id
 }
 
-// One explicit folder today. Future M2B candidates must pass through the
-// same inspection and confirmation boundary, independent of their source.
-export function inspectProject(store, path) {
+// Both paths recheck the physical root and the same bounded input at commit.
+export function inspectProject(store, path, detailed=false) {
   check(!store.demo,'请先退出演示，再添加自己的项目。')
   let root
   try { root = realpathSync.native(folder(path)) }
@@ -46,18 +46,22 @@ export function inspectProject(store, path) {
   const existing = store.spaces().find(s=>s.kind==='local' && foldedPath(s.root)===foldedPath(root) && registeredRoot(s.root)===root)
   if (existing) return { root, existing }
   const { dev, ino } = statSync(root,{bigint:true})
-  const info = inspectLocal(root)
-  const stamp = createHash('sha256').update(JSON.stringify([String(dev),String(ino),info])).digest('hex')
+  const docs={}
+  const scan = inspectLocal(root,docs,detailed)
+  const manifest=detailed && scan.markers.includes('package.json') ? packageHead(root) : ''
+  const info=detailed ? projectProfile(scan,docs,manifest) : scan
+  const stamp = createHash('sha256').update(JSON.stringify([String(dev),String(ino),info,docs,manifest])).digest('hex')
   return {...info,stamp}
 }
 
-export function addProject(store, data) {
+export function addProject(store, data, detailed=false) {
   return store.tx(()=>{
-    const info = inspectProject(store,data.path)
+    const info = inspectProject(store,data.path,detailed)
     check(!info.existing && data.stamp===info.stamp,'文件夹或项目资料已变化，请重新预览。')
     const project = saveSpace(store,{ id:projectId(store,info.label), root:info.root,
       label:data.label || info.label, summary:data.summary ?? info.summary,
-      policy:info.policy, refs:info.refs, mode:'plan', personal:false })
+      keywords:detailed ? data.keywords ?? info.keywords : '',
+      policy:info.policy, refs:info.refs, mode:'plan', personal:false },false,info)
     if (store.get('directoryHint')?.path===project.root) store.set('directoryHint',null)
     return project
   })

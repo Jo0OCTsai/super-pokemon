@@ -1,4 +1,5 @@
-import { existsSync, realpathSync, lstatSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs'
+import { realpathSync, lstatSync, openSync, closeSync, fstatSync, readSync, constants } from 'node:fs'
+import { projectMarkers } from './project-files.mjs'
 import { basename, join, isAbsolute } from 'node:path'
 import { destination, cliVersion } from './targets.mjs'
 import { blockingJob } from './scheduler.mjs'
@@ -6,7 +7,6 @@ import { bound, folder, check, line, clean, redact, contains, now, foldedPath, r
 
 const known = ['AGENTS.md', 'README.md', 'README.zh.md', 'CLAUDE.md', 'MEMORY.md', 'CONTRIBUTING.md',
   'docs/index.md', 'docs/README.md', 'docs/architecture.md', 'docs/decisions/README.md', '.github/copilot-instructions.md']
-const markers = ['.git', 'package.json', 'go.mod', 'pyproject.toml', 'Cargo.toml', 'pom.xml', 'Package.swift']
 
 export function documentPath(root, ref) {
   check(typeof ref === 'string' && ref.length <= 400 && !isAbsolute(ref) &&
@@ -19,15 +19,22 @@ export function documentPath(root, ref) {
 
 // Read only the head of a regular, in-bounds file. Skip missing files and symlinks.
 export function excerpt(root, ref, bytes = 12288) {
+  return readHead(root,ref,bytes)
+}
+export function packageHead(root) {
+  return readHead(root,'package.json',16384,true)
+}
+function readHead(root, ref, bytes, manifest=false, strict=manifest) {
   let fd
   try {
-    const path = documentPath(root, ref)
+    const path = manifest ? join(root,ref) : documentPath(root, ref)
     const original = lstatSync(path, { bigint:true })
-    if (!original.isFile() || !contains(root, realpathSync(path))) return ''
+    const inBounds=()=>strict?realpathSync(path)===path:contains(root,realpathSync(path))
+    if (!original.isFile() || (strict && original.nlink!==1n) || (manifest && original.size>BigInt(bytes)) || !inBounds()) return ''
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const opened = fstatSync(fd, { bigint:true })
     if (!opened.isFile() || original.dev !== opened.dev || original.ino !== opened.ino ||
-      !contains(root, realpathSync(path))) return ''
+      (strict && opened.nlink!==1n) || !inBounds()) return ''
     const buf = Buffer.alloc(bytes)
     const length = readSync(fd, buf, 0, bytes, 0)
     const data = buf.toString('utf8', 0, length)
@@ -37,23 +44,27 @@ export function excerpt(root, ref, bytes = 12288) {
   finally { if (fd !== undefined) closeSync(fd) }
 }
 
-export function inspectLocal(path) {
+export function inspectLocal(path, docs, discovery=false) {
   const root = folder(path)
-  const refs = known.filter(ref => Boolean(excerpt(root, ref, 400)))
-  const found = markers.filter(marker => existsSync(join(root, marker)))
+  const refs = known.filter(ref => {
+    if (discovery && ref==='MEMORY.md') return false
+    const value=readHead(root,ref,docs && ref.startsWith('README')?2048:400,false,discovery)
+    if (value && docs) docs[ref]=value
+    return Boolean(value)
+  })
+  const {markers:found,type,gitFile}=projectMarkers(root)
   const readme = refs.find(ref => ref.startsWith('README'))
-  const heading = readme && excerpt(root, readme, 2048).split('\n')
+  const heading = readme && (docs?.[readme] || excerpt(root, readme, 2048)).split('\n')
     .map(s => s.replace(/^#+\s*/, '').trim())
     .find(s => s.length > 1 && !/^[<![\-`]/.test(s))
   return { root, label: line(basename(root), 60), refs,
     summary: line(heading || (found.length ? '项目标记 ' + found.join('、') : ''), 300),
-    policy: refs.length || found.length ? 'hybrid' : 'vault', markers: found }
+    policy: refs.length || found.length ? 'hybrid' : 'vault', markers: found, type, gitFile }
 }
 
 // A direct registration must never turn a managed mount, a profile or the
 // database directory into a second path around its lifecycle and policies.
-export function separateSpace(store,place) {
-  if (store.demo) return
+export function protectedSpaceRoots(store,place={kind:'local',ssh:''}) {
   const roots=new Set()
   if (place.kind==='local') {
     roots.add(store.home)
@@ -69,8 +80,13 @@ export function separateSpace(store,place) {
         '托管容器不能再次登记为直接执行目标')
     } else roots.add(plan.storage.root)
   }
+  return [...roots]
+}
+
+export function separateSpace(store,place) {
+  if (store.demo) return
   const root=foldedPath(place.root)
-  for (const path of roots) check(typeof path==='string' && !contains(foldedPath(path),root) && !contains(root,foldedPath(path)),
+  for (const path of protectedSpaceRoots(store,place)) check(typeof path==='string' && !contains(foldedPath(path),root) && !contains(root,foldedPath(path)),
     '工作区不可与工作台数据目录或受管副本目录重叠')
 }
 
@@ -91,7 +107,7 @@ function agentPins(store,place,primary,value={}) {
   return JSON.stringify(pins)
 }
 
-export function saveSpace(store, input, edit = false) {
+export function saveSpace(store, input, edit = false, inspected) {
   const id = bound('工作区 ID', input.id)
   const before = store.space(id)
   check(edit ? before : !before, edit ? '未找到工作区' : '工作区 ID 已存在')
@@ -99,7 +115,8 @@ export function saveSpace(store, input, edit = false) {
   const { kind, ssh, container, containerId, resource, root:path, runner = '', runnerId = '', agentVersion = '' } = place
   if (!before) separateSpace(store,kind==='local'?{...place,root:realpathSync.native(folder(path))}:place)
   const scan = kind === 'local' ? (before || input.policy === 'vault' ?
-    { root:folder(path), label:line(basename(path),60), refs:[] } : inspectLocal(path)) : null
+    { root:folder(path), label:line(basename(path),60), refs:[] } :
+    inspected?.root===path ? inspected : inspectLocal(path)) : null
   const root = scan && !before ? realpathSync.native(scan.root) : scan?.root ?? path
   if (root !== path) destination({ root })
   if (before) check(before.root === root && before.ssh === ssh && before.container === container &&

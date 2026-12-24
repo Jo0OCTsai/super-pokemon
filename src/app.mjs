@@ -21,6 +21,7 @@ import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planO
 import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
 import { availability, capabilities, protocolFor } from './harness.mjs'
 import { addProject, inspectProject, onboarding, toolChoices } from './onboarding.mjs'
+import { discoveryApi, projectRecommend, projectUpdate } from './discovery.mjs'
 import { toolInstance } from './tool-registry.mjs'
 import { toolsFor } from './tools.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
@@ -136,6 +137,7 @@ function projectPreview(store,data) {
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
 export function perform(store, action, data = {},openLogin) {
   const id = data.id
+  if (/^discovery/.test(action)) return discoveryApi(store,action,data)
   if (/^(mission|handoff)/.test(action)) return missionApi(store,action,data)
   switch (action) {
     case 'onboarding':
@@ -151,6 +153,8 @@ export function perform(store, action, data = {},openLogin) {
     case 'toolCancel': return toolsFor(store).cancel(data.id)
     case 'inspectProject': return inspectProject(store,data.path)
     case 'addProject': return addProject(store,data)
+    case 'projectRecommend': return store.read(()=>projectRecommend(store,data))
+    case 'projectUpdate': return store.tx(()=>projectUpdate(store,data))
     case 'projectPreview': return store.read(()=>projectPreview(store,data))
     case 'projectDraft': return store.tx(()=>{
       const current = projectPreview(store,data)

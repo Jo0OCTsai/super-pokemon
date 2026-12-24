@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { root, check } from '../src/common.mjs'
 
-export function buildNative(directory = process.env.SPM_BUILD_DIR || join(root, '.build')) {
+export function buildNative(directory = process.env.SPM_BUILD_DIR || join(root, '.build','m2b','native')) {
   check(process.platform === 'darwin', '浮窗支持 macOS；其他系统可用 start --headless')
   const source = join(root, 'native', 'SuperPokemon.swift')
   const platform = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx13.0'

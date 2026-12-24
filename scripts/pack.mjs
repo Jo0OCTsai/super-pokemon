@@ -13,7 +13,7 @@ import { buildNative } from './build-native.mjs'
 const meta=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
 check(/^\d+\.\d+\.\d+$/.test(meta.version),'请核对发行版本号')
 const dist=releaseDirectory(meta.version)
-const build=join(root,'.build')
+const build=join(root,'.build','m2b')
 for(const dir of [join(root,'dist'),dist,build]) {
   mkdirSync(dir,{recursive:true})
   check(lstatSync(dir).isDirectory(),'构建目录必须是普通目录')
@@ -86,7 +86,7 @@ try {
       CFBundleName:'Super Pokémon',CFBundleDisplayName:'Super Pokémon',CFBundleIdentifier:'super-pokemon',
       CFBundlePackageType:'APPL',CFBundleInfoDictionaryVersion:'6.0',CFBundleExecutable:'SuperPokemon',
       CFBundleVersion:meta.version,CFBundleShortVersionString:meta.version,CFBundleIconFile:'SuperPokemon',
-      SPMMilestone:'M2A',
+      SPMMilestone:'M2B',
       CFBundleDevelopmentRegion:'zh_CN',NSPrincipalClass:'NSApplication',LSMinimumSystemVersion:runtime.minOS,
       SPMRuntimeSHA256:runtime.bundledSha256,SPMRuntimeVersion:runtime.version,
     }

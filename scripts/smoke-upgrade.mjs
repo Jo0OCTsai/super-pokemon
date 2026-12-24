@@ -1,5 +1,5 @@
 // Rehearse an in-place 1.0.0 upgrade without reading the user's data.
-// Provide the two local application bundles explicitly. Only temporary
+// By default cover all earlier kits. Optionally pass two bundles. Only temporary
 // profiles and files are created, and both bundles are read-only inputs.
 import assert from 'node:assert/strict'
 import { spawnSync, execFileSync } from 'node:child_process'
@@ -9,9 +9,19 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { until } from '../test/fixture.mjs'
 import { isolation } from './smoke-onboarding.mjs'
+import { releaseDirectory } from './release-files.mjs'
+import { root } from '../src/common.mjs'
 
+if (process.argv.length===2) {
+  const current=join(releaseDirectory('1.0.0'),'super-pokemon.app')
+  for (const kit of ['1.0.0','1.0.0-m1','1.0.0-m2a','1.0.0-m2a-r2']) {
+    console.log('核对 '+kit)
+    execFileSync(process.execPath,[process.argv[1],join(root,'dist',kit,'super-pokemon.app'),current],{stdio:'inherit'})
+  }
+  process.exit(0)
+}
 const [prior,updated]=process.argv.slice(2).map(p=>realpathSync(resolve(p)))
-assert.ok(prior && updated && prior!==updated,'请指定原 1.0.0 或 M1 应用，以及 M2A 应用的两个不同路径')
+assert.ok(prior && updated && prior!==updated,'请指定原 1.0.0、M1 或 M2A 应用，以及 M2B 应用的两个不同路径')
 const resources=bundle=>join(bundle,'Contents/Resources')
 const load=(bundle,module)=>import(pathToFileURL(join(resources(bundle),'src',module+'.mjs')))
 for(const bundle of [prior,updated]) {
@@ -19,7 +29,8 @@ for(const bundle of [prior,updated]) {
   assert.equal(JSON.parse(readFileSync(join(resources(bundle),'package.json'),'utf8')).version,'1.0.0')
 }
 const m1=existsSync(join(resources(prior),'src/onboarding.mjs'))
-assert.ok(!existsSync(join(resources(prior),'src/tools.mjs')) && existsSync(join(resources(updated),'src/tools.mjs')))
+const m2a=existsSync(join(resources(prior),'src/tools.mjs'))
+assert.ok(!existsSync(join(resources(prior),'src/discovery.mjs')) && existsSync(join(resources(updated),'src/discovery.mjs')))
 const base=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-upgrade-')))
 const home=join(base,'profile'),project=join(base,'已有项目')
 const env={HOME:base,CFFIXED_USER_HOME:base,PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',SUPER_POKEMON_HOME:home,TMPDIR:base}
@@ -44,7 +55,7 @@ try {
     [table,store.many('SELECT * FROM '+table).map(row=>({...row}))]))
   let expected
   try {
-    saveSpace(old,{id:'api',label:'旧项目',agent:'pi',mode:'work',personal:true,root:project})
+    saveSpace(old,{id:'api',label:'旧项目',agent:'pi',mode:'work',personal:true,root:project,keywords:'保留旧资料'})
     sessionEvent(old,{id:'history',header:{cwd:project}},{seq:1,type:'turn/end',data:{reason:{kind:'completed'}}})
     newSession(old,{space:'api',agent:'pi',title:'升级前绑定的会话'})
     const {id}=createMission(old,{goal:'核对订单',acceptance:['人工确认'],scope:{spaces:['api'],agents:['pi']}})
@@ -61,6 +72,7 @@ try {
       assert.equal(old.job(2).agent,null)
     }
     old.set('nickname','风铃')
+    if (m2a) old.set('toolTips',false)
     old.set('paused',true)
     old.service('desktop','已停止')
     expected=rows(old)
@@ -86,9 +98,21 @@ try {
     assert.equal(job.status,'proposed')
     assert.equal(job.route.recommendation.agent,'claude')
     assert.deepEqual(rows(store),expected)
+    if (m2a) assert.equal(state.toolTips,false)
+    const {session}=perform(store,'discoveryOpen')
+    const {operation}=perform(store,'discoveryStart',{session,type:'choose',paths:[project,project]})
+    const list=await until(()=>perform(store,'discoveryStatus',{session,operation}).rows)
+    assert.equal(list.length,1)
+    assert.equal(list[0].existing,'api')
+    const items=perform(store,'discoveryPreview',{session,ids:[list[0].id]})
+    assert.equal(items[0].existing.keywords,'保留旧资料')
+    assert.ok(perform(store,'discoveryCommit',{session,items,confirm:true})[0].error)
+    await perform(store,'discoveryClear',{session})
+    await perform(store,'discoveryClose',{session})
+    assert.deepEqual(rows(store),expected)
     assert.equal(readFileSync(join(project,'README.md'),'utf8'),'# 订单查询')
     assert.equal(store.one('PRAGMA quick_check').quick_check,'ok')
-    console.log('✓ '+(m1?'M1':'原版 1.0.0')+' 资料库可直接启动 M2A 工作台，项目、会话、授权、个人笔记、草稿、路由、暂停和桌宠偏好保持不变')
+    console.log('✓ '+(m2a?'M2A':m1?'M1':'原版 1.0.0')+' 资料库直接启动 M2B，重新发现、重复提交和清除后，项目、会话、授权、笔记、草稿、路由、暂停和偏好保持不变')
   } finally {
     if(store.services().daemon?.owner) {
       store.set('stopRequested',store.services().daemon.owner)

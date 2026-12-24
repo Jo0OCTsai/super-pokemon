@@ -4,6 +4,7 @@ window.Guide = (() => {
   const host = document.getElementById('guide')
   let screen, tools, agent, project, scan, prompt, preview, practice, practicePrompt, serial=0, busy=false
   let catalog,focus,confirmation,poll,returnDraft,service='unsure'
+  let discoveryFrom
   const detected = () => tools.filter(AITools.canChoose)
   const focused=()=>tools.find(t=>t.instance===focus)
   function applyCatalog(data) {
@@ -70,6 +71,8 @@ window.Guide = (() => {
     return `<section class="hero guide-hero"><canvas aria-hidden="true" class="view"></canvas>
       <div class="hero-copy"><h1>你想先做什么？</h1><p>${summary}</p></div>
       ${action('pet',sprite('happy'),'hero-pet','','aria-label="和桌宠互动"')}</section>
+      ${action('guide/discover',`<span class="guide-icon">${icon('search',21)}</span><strong>找回我使用过的项目</strong>
+        <span class="grow">从 AI 工具或多个文件夹中选择，批量添加。</span>${icon('next',18)}`,'guide-discover')}
       <div class="guide-grid">${entries}</div>
       <p class="guide-note">${icon('shield',15)}只在你选择后打开项目。随时可以从工作台重新进入引导。</p>`
   }
@@ -82,6 +85,7 @@ window.Guide = (() => {
       <section class="panel guide-picker">${round('local','good')}<h2>选择一个熟悉的文件夹</h2>
         <p>先在本机查看常见说明文件的开头和项目标记。确认后才添加。</p>
         ${action('guide/choose','选择文件夹','btn','local')}
+        ${action('guide/discover','找回已有项目或批量添加','link','search')}
         <details><summary>或输入文件夹位置</summary><div class="flex">
           <input id="guidePath" aria-label="文件夹位置" placeholder="粘贴完整路径">${action('guide/inspect','查看','ghost','eye')}</div></details></section>
       ${dir?`<section class="panel between"><div class="grow"><h3>刚才打开的目录</h3>
@@ -124,6 +128,7 @@ window.Guide = (() => {
     const s=preview.space
     return `<div class="guide-title"><div class="between"><h1>任务预览</h1>${chip('仅在本机 · 尚未执行','good')}</div></div>
       <div class="panel col guide-preview"><div><h3>${esc(s.label)}</h3><p class="path sub">${esc(s.root)}</p></div>
+        ${preview.match?hint(preview.match):''}
         <p class="reading">${esc(prompt)}</p>
         <div class="tags">${chip(tool?name(tool)+(ready?tool.available?' · '+AITools.label(tool.state):' · 账号未验证':' · 当前未找到'):'AI 工具待选择')}${chip(s.mode==='plan'?'分析模式':'允许修改文件',s.mode==='plan'?'good':'warm')}
           ${chip(s.personal?'已允许个人资料':'不附带个人资料')}</div>
@@ -145,7 +150,7 @@ window.Guide = (() => {
     const end=sample?`<label class="group"><input type="checkbox" id="practiceTips" ${state.practiceTips?'checked':''}>桌宠提醒</label>
       ${action('guide/welcome','退出练习','ghost','close')}`:
       action('guide/exit',top?'跳过，进入工作台':'进入工作台','link','arrow')
-    const renderers={welcome,learn:Practice.introduction,tools:()=>AITools.hub(catalog,service,project || returnDraft),
+    const renderers={welcome,discover:Discovery.render,learn:Practice.introduction,tools:()=>AITools.hub(catalog,service,project || returnDraft),
       manage:()=>AITools.detail(catalog,focused(),service),
       confirm:()=>AITools.confirm(catalog,focused(),confirmation.action,confirmation.version),project:projectPage,inspect:inspectPage,task:taskPage,
       preview:previewPage,practice:()=>Practice.render(practice,practicePrompt)}
@@ -156,6 +161,7 @@ window.Guide = (() => {
     host.hidden=false
     document.body.classList.add('guiding')
     host.scrollTop=0
+    Discovery.mounted(screen==='discover')
     schedule()
     drawArt(host)
     const heading=host.querySelector('h1')
@@ -163,6 +169,8 @@ window.Guide = (() => {
     heading.focus({preventScroll:true})
   }
   function reset() {
+    Discovery.close()
+    discoveryFrom=null
     serial++
     busy=false
     screen=tools=agent=project=scan=prompt=preview=practice=practicePrompt=null
@@ -195,14 +203,27 @@ window.Guide = (() => {
     line.hidden=false
     line.scrollIntoView({block:'nearest'})
   }
-  async function handle(command) {
+  async function handle(command,paths) {
     const [kind,cmd,arg,index]=command.split('/')
     if (busy || state.demo) return
+    const before=screen
+    if (kind==='discover' && screen!=='discover') return
     if (!screen) open()
     const current=serial
     busy=true
     $('#guideError').hidden=true
     try {
+      if (kind==='discover') {
+        const task=await Discovery.handle(cmd,arg,paths)
+        if (current!==serial || !task?.project) return
+        const result=await rpc('projectPreview',{space:task.project.id,...AITools.selection(task.agent),prompt:task.prompt})
+        if (current!==serial) return
+        project=task.project
+        agent=task.agent
+        prompt=task.prompt
+        preview={...result,match:task.reason}
+        return show('preview')
+      }
       if (kind==='practice') {
         if (!practice) return
         if (cmd==='source') practicePrompt=val('practiceText')
@@ -223,11 +244,26 @@ window.Guide = (() => {
         practice=practicePrompt=null
       }
       switch(cmd) {
+        case 'discover': {
+          discoveryFrom=before
+          await Discovery.open(()=>show('discover'),reportError)
+          if (current===serial) show('discover')
+          return
+        }
         case 'back':
+          if (screen==='discover') {
+            if (await Discovery.back()) return
+            if (current!==serial) return
+            Discovery.close()
+            project=agent=prompt=preview=null
+            if (!discoveryFrom) {reset();render();return}
+            return show(discoveryFrom)
+          }
+          if (screen==='preview' && Discovery.active()) return show('discover')
           if (screen==='tools' && returnDraft) return await resumeDraft(returnDraft.id)
           return show(({manage:'tools',confirm:'manage',preview:'task',inspect:'project',task:'project',tools:project?'task':'welcome'})[screen] || 'welcome')
         case 'exit': return await leave(screen==='welcome'?'skipped':'completed')
-        case 'welcome': case 'learn': case 'task': return show(cmd)
+        case 'welcome': case 'learn': case 'task': return show(cmd==='task' && Discovery.active()?'discover':cmd)
         case 'practice': {
           const result=await rpc('practice',{action:'start'})
           if (current!==serial) return
@@ -310,7 +346,12 @@ window.Guide = (() => {
     if (!screen) return
     serial++
     busy=false
-    if (practice) {
+    if (Discovery.active()) {
+      Discovery.close()
+      project=agent=prompt=preview=null
+      if (!discoveryFrom) {reset();render();return}
+      show('welcome')
+    } else if (practice) {
       practice=practicePrompt=null
       show('welcome')
     } else if (['tools','manage','confirm'].includes(screen)) {
@@ -330,6 +371,6 @@ window.Guide = (() => {
     agent=value
     return handle('guide/tools')
   }
-  return {open,handle,connect,boardClosed,active:()=>!!screen,
+  return {open,handle,connect,boardClosed,active:()=>!!screen,drop:paths=>handle('discover/drop',paths),
     escape:()=>handle(screen==='welcome'?'guide/exit':practice?'guide/welcome':'guide/back')}
 })()

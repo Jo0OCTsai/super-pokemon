@@ -10,6 +10,7 @@ import { bubbleGenerator } from './bubbles.mjs'
 import { buildNative } from '../scripts/build-native.mjs'
 import { startPractice } from './practice.mjs'
 import { prepareOnboarding } from './onboarding.mjs'
+import { stopDiscovery } from './discovery.mjs'
 import { toolsFor } from './tools.mjs'
 import { bundledRuntime, searchPath } from './runtime.mjs'
 
@@ -61,6 +62,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
     let view
     if (data.action==='start') {
       check(!practice,'请先退出当前练习。')
+      void stopDiscovery(store)
       practice = startPractice()
       view = practice.view
     } else {
@@ -106,7 +108,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
         '请先退出离线练习，再操作真实项目。')
       // Recheck known installation directories created since Finder launch.
       // This only updates the private daemon, never shell startup files.
-      if (['localTools','toolStatus'].includes(req.action) && bundledRuntime) process.env.PATH=searchPath()
+      if (['localTools','toolStatus','discoveryOpen','discoveryRefresh'].includes(req.action) && bundledRuntime) process.env.PATH=searchPath()
       const pending=perform(store,req.action,req.data,url=>{
         send({type:'officialLogin',url})
         toolTip('waiting')
@@ -116,7 +118,8 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       if (stopped) return
       if (id) send({ type: 'reply', id, value: value ?? null })
       if (req.action === 'localTools') return update()
-      if (['inspectProject','projectPreview','toolStatus','toolStart','toolCancel'].includes(req.action)) return
+      if ((req.action.startsWith('discovery') && req.action!=='discoveryCommit') ||
+        ['inspectProject','projectPreview','projectRecommend','toolStatus','toolStart','toolCancel'].includes(req.action)) return
       if (!['missions','mission','missionReport','missionDecisions','missionAttempt','missionTemplate','missionTemplates','handoffs','handoff','environmentDetail','environmentPreview','environmentTemplates','environmentCapabilities','environmentOrphans',
         'environments','artifacts','artifactSummary','artifactShow','artifactDiff','sessions','sessionOptions','session','approvals','approval','monitor', 'job', 'executionEvents', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
         'previewBubbles', 'generateBubbles', 'cancelBubbles', 'inspect'].includes(req.action)) onAction(req.action)
@@ -128,6 +131,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   child.once('error', e => console.error('桌宠进程启动失败', e.code))
   child.once('close', (code, signal) => {
     requests.close()
+    void stopDiscovery(store)
     endPractice()
     if (!stopped) {
       stopped = true
@@ -138,6 +142,6 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
   })
   return {
     update,
-    close() { stopped = true; endPractice(); child.stdin.end(); child.kill('SIGTERM') },
+    close() { stopped = true; endPractice(); void stopDiscovery(store); child.stdin.end(); child.kill('SIGTERM') },
   }
 }

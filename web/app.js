@@ -97,6 +97,10 @@ window.receive = message => {
     pending.delete(message.id)
     if(message.error) call.reject(new Error(message.error))
     else call.resolve(message.value)
+  } else if(message.type==='projectDrop') {
+    void Guide.drop(message.paths)
+  } else if(message.type==='projectDrag') {
+    Discovery.highlight(message.active)
   } else if(message.type === 'skin') {
     frames = message.images
     if(state) drawArt()
@@ -186,7 +190,7 @@ function renderRail() {
   $('#top').innerHTML = `<div class="flex"><h1 class="ell">${esc(title)}</h1>
     ${page==='home'&&!focusSpace ? `<small class="date">${new Date().toLocaleDateString('zh-CN',{month:'short',day:'numeric',weekday:'short'})}</small>` : ''}</div>
     <div class="group">${state.demo?chip('演示模式'):''}
-    ${page==='home' && !state.demo?group(action('guide/tools','AI 工具','link','layers'),action('guide/welcome','上手引导','link','leaf')):''}
+    ${page==='home' && !state.demo?group(action('guide/discover','发现项目','link','search'),action('guide/tools','AI 工具','link','layers'),action('guide/welcome','上手引导','link','leaf')):''}
     ${page==='plans' && state.spaces.length ? action('mission/new','新建超级任务','btn','plus'):''}
     ${page==='sessions' && state.spaces.length ? action('chat/new','新建会话','btn','plus'):''}
     ${page==='environments'?action('copy/new','新建环境','btn','plus'):''}
@@ -416,7 +420,7 @@ function spacePage() {
       <div class="between space-card-actions">${action('focus/'+s.id,'查看任务 ('+total+')','link','arrow')}${total?action('newJob/'+s.id,'新建任务','small-btn','plus'):action('starter/'+s.id,'起步引导','small-btn','leaf')}</div>
     </section>`
   }).join('')
-  return `<div class="between">${hint('每个工作区独立管理任务、资料和默认 Agent。')}${action('spaceNew','添加工作区','btn','plus')}</div>
+  return `<div class="between wrap">${hint('每个工作区独立管理任务、资料和默认 Agent。')}${group(state.demo?'':action('guide/discover','发现项目','ghost','search'),action('spaceNew','添加工作区','btn','plus'))}</div>
     ${rows?`<div class="grid">${rows}</div>`:empty('添加你的第一个工作区','支持本地目录、SSH 和 Docker。',action('spaceNew','选择目录','ghost','local'))}`
 }
 
@@ -871,7 +875,7 @@ function dshSheet() {
 
 async function handle(cmd) {
   const [key,arg]=cmd.split('/'), id=Number(arg)
-  if(key==='guide' || key==='practice') return Guide.handle(cmd)
+  if(key==='guide' || key==='practice' || key==='discover') return Guide.handle(cmd)
   if(Guide.active() && key!=='pet') return
   if(modal.open) $('#inline-error')?.classList.remove('on')
   switch(key) {

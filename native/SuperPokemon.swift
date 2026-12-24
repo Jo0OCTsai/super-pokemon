@@ -66,6 +66,51 @@ final class TitleDrag: NSView {
         else { window?.performDrag(with: event) }
     }
 }
+// A browser File object cannot provide a trustworthy absolute Finder path.
+// Accept only local file URLs, and only while the discovery list is open.
+final class ProjectView: WKWebView {
+    var drop: (([String]) -> Void)?
+    var highlight: ((Bool) -> Void)?
+    var acceptsProjects = false {
+        didSet {
+            if acceptsProjects { registerForDraggedTypes([.fileURL]) }
+            else if oldValue { highlight?(false) }
+        }
+    }
+    func takeProjects(_ board: NSPasteboard) -> Bool {
+        guard acceptsProjects, let urls = board.readObjects(forClasses:[NSURL.self],
+            options:[.urlReadingFileURLsOnly:true]) as? [URL], !urls.isEmpty,
+            urls.allSatisfy({ $0.isFileURL && ($0.host == nil || $0.host == "" || $0.host == "localhost") }) else { return false }
+        drop?(urls.prefix(101).map { $0.path })
+        return true
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard acceptsProjects, sender.draggingPasteboard.types?.contains(.fileURL) == true else {
+            return super.draggingEntered(sender)
+        }
+        highlight?(true)
+        return .copy
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if acceptsProjects && sender.draggingPasteboard.types?.contains(.fileURL) == true { return .copy }
+        return super.draggingUpdated(sender)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if acceptsProjects { highlight?(false) }
+        else { super.draggingExited(sender) }
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if acceptsProjects && sender.draggingPasteboard.types?.contains(.fileURL) == true { return true }
+        return super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if acceptsProjects && sender.draggingPasteboard.types?.contains(.fileURL) == true {
+            highlight?(false)
+            return takeProjects(sender.draggingPasteboard)
+        }
+        return super.performDragOperation(sender)
+    }
+}
 final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
     let webRoot: URL
     let showAtStart: Bool
@@ -157,7 +202,17 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, name:"superPokemon")
-        let view = WKWebView(frame: parent.bounds, configuration:config)
+        let view = ProjectView(frame: parent.bounds, configuration:config)
+        if page == "index.html" {
+            view.drop = { [weak self] paths in
+                guard let self = self, !self.practicing else { return }
+                self.send(["type":"projectDrop","paths":paths], to:self.main)
+            }
+            view.highlight = { [weak self] active in
+                guard let self = self else { return }
+                self.send(["type":"projectDrag","active":active], to:self.main)
+            }
+        }
         view.autoresizingMask = [.width, .height]
         view.navigationDelegate = self
         view.setValue(false, forKey:"drawsBackground")
@@ -177,7 +232,7 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         if loaded.count == 2 { post(["action":"ready"]) }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if webView === main { endPractice() }
+        if webView === main { endPractice(); endDiscovery() }
         loaded.remove(ObjectIdentifier(webView))
         webView.reload()
     }
@@ -305,15 +360,26 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
                 input["key"] = field.stringValue
                 post(["action":"toolStart","id":id,"data":input])
             }
+        case "projectDropTarget":
+            (main as? ProjectView)?.acceptsProjects = !practicing && data["on"] as? Bool == true
+            answer()
+        case "testProjectDrop":
+            if testFolder != nil, let paths = data["paths"] as? [String] {
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                board.writeObjects(paths.map { NSURL(fileURLWithPath:$0, isDirectory:true) })
+                answer((main as? ProjectView)?.takeProjects(board) == true)
+            }
         case "choose":
             let picker = NSOpenPanel()
             picker.canChooseFiles = data["images"] as? Bool == true
             if picker.canChooseFiles { picker.allowedContentTypes = [.png, .gif, .folder] }
             picker.canChooseDirectories = true
-            picker.allowsMultipleSelection = false
+            picker.allowsMultipleSelection = !picker.canChooseFiles && data["multiple"] as? Bool == true
             picker.prompt = "选择"
             picker.beginSheetModal(for: board) { result in
-                if result == .OK, let path = picker.url?.path { answer(path) } else { answer() }
+                if result == .OK && picker.allowsMultipleSelection { answer(picker.urls.prefix(101).map { $0.path }) }
+                else if result == .OK, let path = picker.url?.path { answer(path) } else { answer() }
             }
         case "vault": openVault(); answer()
         case "showConfig":
@@ -358,6 +424,9 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         case "testDone":
             if testFolder != nil {
                 if let error = data["error"] as? String { logFailure(error); exit(3) }
+                if let ms = data["journeyMs"] as? Int, ms >= 0 {
+                    FileHandle.standardError.write(Data("自动化点击到首次预览 \(ms) ms\n".utf8))
+                }
                 exit(0)
             }
         default: post(req)
@@ -407,9 +476,14 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
         // A close immediately after starting can race the first reply.
         post(["action":"practice","data":["action":"exit"]])
     }
+    func endDiscovery() {
+        (main as? ProjectView)?.acceptsProjects = false
+        post(["action":"discoveryClose","data":[:]])
+    }
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow, window === board {
             endPractice()
+            endDiscovery()
             send(["type":"boardClosed"], to:main)
         }
     }

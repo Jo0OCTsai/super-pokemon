@@ -36,15 +36,16 @@ export function overlap(a, b) {
 }
 
 // A weak match is a suggestion only. Automatic routing never grants permission to run.
-export function assessRules(store, text, cwd = null) {
+export function assessRules(store, text, cwd = null, projects = null) {
   const here = findSpace(store, cwd)
   const query = terms(text)
   const lower = text.toLowerCase()
-  const scored = store.spaces().map(s => {
-    const names = [...new Set([s.id, s.label, ...s.keywords.split(/[\s,，、]+/u)])]
+  const scored = store.spaces().filter(s=>!projects || projects.has(s.id)).map(s => {
+    const names = [...new Set([...(projects?[]:[s.id]), s.label, ...s.keywords.split(/[\s,，、]+/u)])]
     const match = names.find(word => word.length >= 2 && (/[\u3400-\u9fff]/u.test(word) ?
       lower.includes(word.toLowerCase()) : query.has(word.toLowerCase())))
-    const best = store.many("SELECT prompt,agent FROM jobs WHERE space=? AND feedback='useful' ORDER BY id DESC LIMIT 25", s.id)
+    // The discovery handoff scores only confirmed project information.
+    const best = !projects && store.many("SELECT prompt,agent FROM jobs WHERE space=? AND feedback='useful' ORDER BY id DESC LIMIT 25", s.id)
       .map(row => ({ ...row, points: overlap(query, terms(row.prompt)) })).sort((a, b) => b.points - a.points)[0]
     const learned = best && best.points >= 2
     const topic = overlap(query, terms(s.summary))

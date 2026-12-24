@@ -88,7 +88,7 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
     checkWindow()
     const stream = dialog ?? (spec.protocol && spec.protocol !== 'text'
       ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent,onIssue:spec.onIssue}) : null)
-    const childEnv = childEnvironment(spec)
+    const childEnv = childEnvironment(spec, spec.isolated ? {} : process.env)
     const group = process.platform !== 'win32'
     if (!gate) permit()
     const proc = spawnChild(spec.bin, spec.args, {
@@ -273,6 +273,9 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         else if (local && (code != null && !sig || (dialog && stopped && proc.pid))) failure.evidence = 'local_exit'
         return reject(failure)
       }
+      // Isolated metadata probes have their own byte limit. Never insert
+      // display truncation markers in a structured response.
+      if (spec.isolated && spec.probe) return resolve(result)
       resolve(result.length > 48000 ? result.slice(0, 45000) + '\n…中间内容已截断…\n' + result.slice(-2700) : result)
     })
     proc.stdin.on('error', e => { if (gate || e.code !== 'EPIPE') pipeError() })

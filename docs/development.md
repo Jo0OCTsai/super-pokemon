@@ -2,28 +2,39 @@
 
 ## 独立应用构建
 
-M2A 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M2A` 标记应用。本地默认写到 `dist/1.0.0-m2a-r2/`，保留 `dist/1.0.0/`、`dist/1.0.0-m1/` 和已有 `dist/1.0.0-m2a/`。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
+M2B 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M2B` 标记应用。原生编译缓存和打包暂存放在 `.build/m2b/`，本地输出默认写到 `dist/1.0.0-m2b/`，保留原版、M1、M2A 和 M2A-R2 套件。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
 
 ```sh
 mkdir -p .build
-work="$(mktemp -d "$PWD/.build/verify-m2a-XXXXXX")"
+work="$(mktemp -d "$PWD/.build/verify-m2b-XXXXXX")"
 export SPM_BUILD_DIR="$work/native" SPM_UI_SCREEN_DIR="$work/screens"
 export SPM_DIST_DIR="$work/kit"
 mkdir -p "$work/home"
 export HOME="$work/home" CFFIXED_USER_HOME="$work/home"
-unset CODEX_HOME CODEX_API_KEY OPENAI_API_KEY OPENAI_BASE_URL SUPER_POKEMON_HOME
+unset CODEX_HOME CODEX_SQLITE_HOME CODEX_API_KEY OPENAI_API_KEY OPENAI_BASE_URL SUPER_POKEMON_HOME
+unset DSH_HOME CLAUDE_CONFIG_DIR PI_CODING_AGENT_DIR PI_CODING_AGENT_SESSION_DIR
 npm run build
 npm run test:syntax
 npm run test:onboarding
 npm run test:tools
+npm run test:discovery
 npm test
 npm run test:ui-onboarding
 npm run test:ui-tools
+SPM_ONLY_MANUAL=1 npm run test:ui-discovery
 npm run pack:plugin
 npm run test:release
 ```
 
-如需测试升级，另备可信的原版应用，执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。这些脚本使用临时目录和独立配置。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+升级测试可执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。不带参数时依次用 dist 中 1.0.0、M1、M2A 和 M2A-R2 的旧包准备临时资料，经新版启动，发现、重试和清除后比较原有数据。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+
+### 项目发现专项验证
+
+- `npm run test:discovery` 包含目录边界、真实临时 Git 工作树、失效预览、重复提交、协议拒绝、去重和本地任务推荐。新问题在 `test/discovery-recommend.test.mjs`，项目资料在 `scripts/discovery-samples.mjs`。不要把题目写回资料。全量 `npm test` 包含这些用例。
+- `npm run test:discovery-agents` 需要 macOS 和已验证的外部 Codex。脚本只写自己创建的临时 HOME。由官方程序在禁网环境初始化空索引，用合成记录验证分页、不同安装的数据边界和读前读后的内容及修改时间。使用可见的受支持 dsh、Desktop、Pi 和可选 Claude SDK。用 `npm run test:discovery-agents -- /缓存目录` 增测下文两个官方托管包。仅该测试进程替换下载流，不下载模型。
+- `npm run test:ui-discovery` 先在没有工具和外网的沙箱验证手动流程，再用独立临时 HOME、真实 Codex 列表与合成记录走工作台。真实列表进程自行启用每个来源的只读沙箱。手动部分设置 `SPM_ONLY_MANUAL=1`，仅工具部分设置 `SPM_ONLY_HISTORY=1`。可带参数 `-- "$SPM_DIST_DIR/super-pokemon.app"`，使用实际包内运行时、后端和原生窗口。测试脚本和截图不注入生产应用。计时从首次点击到首次任务预览，包含脚本等待和中途截图，不计真人阅读、选择与思考。
+- 可选 Claude 适配器只接受官方 `@anthropic-ai/claude-agent-sdk@0.3.357` 中已固定大小和 SHA-256 的 `sdk.mjs`。应用识别与 npm 版 Claude Code 相邻的 SDK，也可在**启动工作台的进程**中显式提供 `SPM_CLAUDE_SDK` 的绝对路径。发现流程不会安装它。切换 SDK 或 CLI 版本须先核实[能力和读取范围](project-discovery.md)，用隔离样本重跑再更新允许列表。
+- 新增来源时，从后端安装实例确定历史范围，不接收界面给出的程序、参数或任意历史路径。只返回受限的目录、时间和去重键。保留序号取消、撤回和单项事务。不要把目录发现加入后台快照、执行审批或会话恢复。
 
 ### 接入工具与更新发行清单
 
