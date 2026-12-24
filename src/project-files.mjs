@@ -1,6 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { line, redact } from './common.mjs'
+import { line, redact, registeredRoot } from './common.mjs'
 
 // Marker checks never open the files, run Git, or follow a link to a manifest.
 const types = new Map([
@@ -73,4 +73,29 @@ export function projectProfile(info, docs, manifest) {
   if (!keywords.length && summary) keywords=tagsFrom(suggestedWords(summary))
   const basis=[...info.refs,...info.markers]
   return {...info,summary,keywords:keywords.join('，'),basis}
+}
+
+// The starter uses only registered descriptions and fixed top-level markers.
+// It never enumerates directories, runs Git, opens source files or calls AI.
+export function taskIdeas(space) {
+  const info=space.kind==='local' && registeredRoot(space.root)?projectMarkers(space.root):null
+  const docs=space.policy==='hybrid'?space.refs:[]
+  const readme=docs.find(name=>/^README\b/i.test(name))
+  const marker=info?.markers.find(name=>name!=='.git')
+  const software=marker || info?.markers.length || docs.some(r=>/AGENTS|CLAUDE|CONTRIBUTING|architecture/.test(r)) ||
+    /代码|源码|构建|研发|开发|程序|应用|客户端|前端|移动端|后端|服务端/.test(space.summary)
+  const suggestions=!software?[
+    ['概括资料','总结现有资料的主要内容，指出每份资料的用途。'],
+    ['整理待办','根据现有资料整理未完成事项，区分明确约定和仍需确认的安排。'],
+    ['找出缺口','找出资料中相互矛盾或缺失的信息，列出需要核实的问题。'],
+  ]:readme?[
+    ['了解项目','对照 '+readme+' 和源码，梳理主要功能、代码结构和关键入口。'],
+    ['启动与测试','核对启动方式和测试方法，标出文档与实际配置不一致的地方。'],
+    ['模块依赖','选取一条核心功能路径，梳理主要模块、依赖关系和相关测试。'],
+  ]:[
+    ['从源码入手','根据'+(marker?marker+' 和':'构建清单和')+'源码梳理项目用途，列出仍需核实的事项。'],
+    ['定位入口','找出主要运行入口、核心模块和一个可以跟读的调用链。'],
+    ['查找测试','找出一项能用已有测试验证的行为，以及尚未覆盖的边界。'],
+  ]
+  return suggestions.map(([title,text])=>({title,prompt:text+' 只读分析，附可核对的文件路径和行号，不确定的地方请标明。不要修改文件或调用外部服务。'}))
 }

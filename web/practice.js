@@ -71,7 +71,7 @@ window.Practice = (() => {
         return `<div class="practice-complete">${sprite('success')}<h1>离线练习完成了</h1>
           <p>你查看了文件依据，${s.rejected?'拒绝后重新提出要求，':''}允许了一次改动，也检查了结果。</p>
           <p>临时文件已清理。可以接入 AI 工具，或先选自己的文件夹保存任务草稿。</p>
-          <div class="group">${action('guide/tools','开始使用真实 AI','btn','arrow')}${action('guide/project','打开我的项目','ghost','local')}</div>
+          <div class="group">${action('guide/write','开始真实任务','btn','arrow')}${action('guide/tools','接入 AI 工具','ghost','layers')}${action('guide/project','打开我的项目','ghost','local')}</div>
           <div class="group">${action('guide/practice','再练一次','link','retry')}${action('guide/exit','返回工作台','link','home')}</div></div>`
     }
   }

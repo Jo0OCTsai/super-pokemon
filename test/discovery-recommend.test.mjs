@@ -1,11 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+import { root as repository } from '../src/common.mjs'
 import { fixture, until } from './fixture.mjs'
 import { profiles } from '../scripts/discovery-samples.mjs'
 import { perform } from '../src/app.mjs'
 import { approve } from '../src/jobs.mjs'
+
+const prior=join(repository,'dist/1.0.0-m2b/super-pokemon.app/Contents/Resources/src/router.mjs')
+const baseline=existsSync(prior)?(await import(pathToFileURL(prior))).assessRules:null
 
 // Held out from the three profiles. The expected owner is the part the
 // user meant to investigate, which can be implicit or ambiguous in the text.
@@ -48,21 +53,25 @@ test('发现 G · 固定资料的新问题评估，命中、手动改选、并�
   assert.equal(store.one('SELECT count(*) n FROM jobs').n,0)
   assert.equal(store.config.semanticRouting.enabled,false)
   const ask=prompt=>perform(store,'projectRecommend',{spaces,prompt})
-  const outcomes={hit:0,corrected:0,tie:0,weak:0}
+  const outcomes={hit:0,corrected:0,tie:0,weak:0,conflict:0}
+  const before={hit:0,corrected:0,tie:0,weak:0}
+  const key=(m,owner)=>m.space===spaces[owner]?'hit':m.space==null?m.code:'corrected'
   for (const [owner,prompt] of examples) {
     assert.ok(!JSON.stringify(profiles).includes(prompt))
     const m=ask(prompt)
     assert.ok(m.reason && !('agent' in m) && m.matches.every(r=>!('agent' in r)))
     const rank=spaces.indexOf(m.space)
-    const kind=rank===owner?'hit':rank<0?m.code:'corrected'
+    const kind=key(m,owner)
+    if (baseline) before[key(baseline(store,prompt,null,new Set(spaces)).route,owner)]++
     t.diagnostic([kind,projects[owner].label,projects[rank]?.label??'—',m.reason,prompt].join(' | '))
     outcomes[kind]++
     const preview=perform(store,'projectPreview',{space:spaces[owner],prompt})
     assert.equal(preview.space.id,spaces[owner])
     assert.equal(preview.agent,null)
   }
-  t.diagnostic(JSON.stringify(outcomes))
-  assert.ok(outcomes.hit>=10 && outcomes.corrected<=1)
+  if (baseline) assert.deepEqual(before,{hit:10,corrected:1,tie:1,weak:4})
+  t.diagnostic(JSON.stringify({M2B:baseline?before:undefined,M3:outcomes}))
+  assert.ok(outcomes.hit>=11 && outcomes.corrected===0)
   assert.ok(outcomes.tie && outcomes.weak)
   assert.equal(store.one('SELECT count(*) n FROM jobs').n,0)
   assert.equal(ask('通知').code,'tie')
@@ -71,7 +80,11 @@ test('发现 G · 固定资料的新问题评估，命中、手动改选、并�
   local('unrelated',{keywords:'转账、失败、客户、打印、回滚'})
   assert.equal(ask('打印').space,null)
   const [expected,prompt]=examples[9]
-  assert.equal(ask(prompt).space,spaces[1])
+  assert.equal(ask(prompt).space,spaces[expected])
+  const ambiguous=ask('订单页面闪退')
+  assert.equal(ambiguous.space,null)
+  assert.equal(ambiguous.code,'conflict')
+  assert.deepEqual(new Set(ambiguous.matches.map(m=>m.space)),new Set(spaces.slice(1)))
   const chosen=projects[expected]
   const data={space:chosen.id,prompt,agent:null}
   const first=perform(store,'projectPreview',data)

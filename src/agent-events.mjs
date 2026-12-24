@@ -7,6 +7,13 @@ const actions = {
   command:'执行命令', test:'运行测试', web:'网络搜索', fetch:'访问网页', mcp:'调用 MCP 工具',
   agent:'调用子 Agent', plan:'更新计划', other:'调用工具',
 }
+// Store only a fixed category for a reported test command. Its arguments,
+// environment, filenames, process output and tool-provided title stay private.
+export const testCommands=Object.freeze([
+  'node --test','npm test','npm run test','pnpm test','pnpm run test','yarn test','yarn run test',
+  'pytest','python -m pytest','python3 -m pytest','go test','cargo test','swift test','xcodebuild test',
+  'mvn test','gradle test','./gradlew test','dotnet test',
+])
 const messages = {
   session_started:['Agent 会话已启动','info'], turn_started:['开始处理本轮任务','running'],
   message_delta:['正在生成回复','running'], message_completed:['收到 Agent 消息','completed'],
@@ -72,7 +79,8 @@ export function agentActivity(input) {
       if (typeof toolCallId === 'string' && /^t[1-9]\d{0,4}$/.test(toolCallId)) row.toolCallId = toolCallId
       const action = typeof m?.action === 'string' && Object.hasOwn(actions,m.action) ? m.action : 'other'
       const path = ['read','list','search','edit','write'].includes(action) ? reference(m?.path) : ''
-      const metadata = {action,...(path ? {path} : {})}
+      const testCommand = action==='test' && testCommands.includes(m?.testCommand)?m.testCommand:''
+      const metadata = {action,...(path ? {path} : {}),...(testCommand?{testCommand}:{})}
       if (type === 'file_changed') {
         const changes = {add:'新增',delete:'删除',update:'修改'}
         if (typeof m?.change === 'string' && Object.hasOwn(changes,m.change)) metadata.change = m.change
@@ -82,7 +90,7 @@ export function agentActivity(input) {
       const start = type === 'tool_started'
       if (!start) row.durationMs = count(durationMs) && durationMs <= 86400000 ? durationMs : null
       const status = start ? 'running' : failed ? 'failed' : input.status === 'completed' ? 'completed' : 'warning'
-      return {...row,status,summary:actions[action]+(path?' '+path:''),metadata}
+      return {...row,status,summary:actions[action]+(testCommand?' · '+testCommand:path?' '+path:''),metadata}
     }
   }
 }

@@ -13,7 +13,7 @@
     mission_plan:'计划等待确认',mission_execute:'有步骤需要你批准',mission_handoff:'交接范围待确认',
     mission_result:'有成果等待验收',mission_test:'测试发现问题',mission_attention:'超级任务需要处理',
     mission_final:'等待最终验收',mission_done:'超级任务已完成' }
-  const notice = event => event.text || (event.kind==='attention' && state.counts?.requests ?
+  const notice = event => event.hasCandidate && state.taskTips?'结果就绪，有知识待审核':event.text || (event.kind==='attention' && state.counts?.requests ?
     state.counts.questions?'会话等待补充信息':'会话等待审批':'') || messages[event.kind] || '工作台有新动态'
   function speak(text, duration = 3800, mood, eventId, tool=false) {
     clearTimeout(timer)
@@ -51,13 +51,22 @@
       const old = state
       state = msg.state
       const e = state.latest
-      if (quiet() || (guided && !(guided==='tool'?state.toolTips:state.practiceTips)) || (showing && showing !== e?.id)) speak('')
+      if (quiet() || (guided && !(guided==='tool'?state.toolTips:guided==='task'?state.taskTips:state.practiceTips)) || (showing && showing !== e?.id)) speak('')
       else if (showing) speech.firstChild.textContent = notice(e)
       else if (old.touchText !== state.touchText || old.hoverText !== state.hoverText) speak('')
       if (e && e.id !== last && !quiet() && (!last || e.id > last) &&
         (e.created > Date.now()-30000 || !old.now && e.kind === 'proposal')) {
         const mood = {mission_done:'success',mission_test:'error',success:'success',error:'error',message:'waiting',attention:'waiting',proposal:'waiting',note:'waiting',plan:'waiting'}[e.kind]
         speak(notice(e), 8500, mood, e.id)
+      }
+      if (state.taskTips && old.now && !showing && (!guided || guided==='task') && !quiet()) {
+        const phase=!old.hasProject && state.hasProject?'首个项目已准备好':
+          !old.counts?.running && state.counts?.running?'任务正在处理':
+          (state.counts?.proposed||0)>(old.counts?.proposed||0)?'任务等待确认':''
+        if (phase) {
+          speak(phase,3600,state.counts?.running?'busy':'waiting')
+          guided='task'
+        }
       }
       if (e) last = Math.max(e.id, last || 0)
       render()
@@ -68,10 +77,10 @@
     }
     if (msg.type === 'hover') {
       host.dataset.look = msg.on ? 1 : 0
-      if (msg.on && !speech.classList.contains('on') && !quiet()) {
-        const n = state.counts?.proposed
-        const text=state.counts?.requests?'有会话等待回应':state.counts?.missions?'有超级任务待处理':state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
-          state.counts?.issues?'执行中有异常提示':state.counts?.tools?'正在使用工具':'双击打开工作台 · 右键菜单'
+      if (msg.on && (!speech.classList.contains('on') || guided==='task' && state.hoverText) && !quiet()) {
+        const n = state.taskTips===false?0:state.counts?.proposed
+        const text=state.counts?.requests?'有会话等待回应':state.counts?.missions?'有超级任务待处理':state.taskTips!==false && state.counts?.unverified?'有任务待核实':n?n+' 个任务等你确认':
+          state.taskTips!==false && state.counts?.issues?'执行中有异常提示':state.taskTips!==false && state.counts?.tools?'正在使用工具':'双击打开工作台 · 右键菜单'
         speak(state.hoverText || text,2600,state.tipPose)
       }
     }

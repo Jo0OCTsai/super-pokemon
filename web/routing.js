@@ -21,7 +21,7 @@ function routingCard(s) {
 }
 function routingSheet() {
   const {enabled,agent,spaces}=state.semanticRouting
-  const resume=currentSheet?.kind==='draft'?{job:draft,prompt:val('prompt'),agent:val('agent')}:null
+  const resume=currentSheet?.kind==='draft'?taskState():null
   const agents=Object.entries(state.agents).filter(([,a])=>!a.custom)
     .map(([id,a])=>[id,agentLabel(id)+(a.path||state.demo?'':' · 未检测到')])
   const choices=state.spaces.map(s=>`<label class="check-line row">
@@ -53,7 +53,7 @@ async function saveRouting() {
 function routingHelp() {
   const route=draft.suggestion
   const config=state.semanticRouting
-  if (!route || draft.space || draft.parent || draft.direct || !val('prompt').trim() ||
+  if (draft.batch || !route || draft.space || draft.parent || draft.direct || !val('prompt').trim() ||
     !(route.kind==='semantic' || ['weak','tie'].includes(route.code))) return scopeSummary()
   if (!config.enabled) return `<div class="tint between route-help">
     ${hint('可手动选择，或启用智能语义路由，请 Agent 根据工作区职责推荐。')}
@@ -85,6 +85,7 @@ function resetRouting() {
 }
 function applySuggestion(route) {
   draft.suggestion=route
+  if (!state.demo && val('space')!==(route.space || '')) draft.write=false
   $('#space').value=route.space||''
   $('#agent').innerHTML=draftOptions(space(route.space),route.agent)
   // Refresh eligible cards without replacing a saved explanation or treating
@@ -97,7 +98,14 @@ function applySuggestion(route) {
 function showRouteText(route,text) {
   const el=$('#route')
   el.classList.toggle('semantic',route?.kind==='semantic')
-  el.textContent=text
+  if (route?.kind==='rules' && route.space && text.includes('匹配分')) {
+    const summary=text.replace(/ · 匹配分 \d+.*$/u,'').replace(/ \+\d+/gu,'')
+      .replace('命中关键词','匹配').replace('另有匹配词','也提到了').replace('概况匹配','符合项目职责')
+    const open=el.querySelector('details')?.open
+    el.innerHTML='<details'+(open?' open':'')+'><summary>'+esc(summary)+'</summary>'+hint(text)+'</details>'
+  } else if (!draft.fixed && route?.kind==='rules' && !route.space) {
+    el.textContent=({empty:'添加项目后即可预览。',weak:'线索不足，请选择项目或补充说明。',tie:'多个项目匹配度并列，请选择一个。'})[route.code] || route.reason
+  } else el.textContent=text
 }
 async function requestSuggestion() {
   const scopeStamp=draft.routingScope?.stamp

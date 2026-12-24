@@ -22,14 +22,12 @@ window.Discovery=(()=>{
     mounted(false)
     if (!d) return
     clearTimeout(d.timer)
-    clearTimeout(d.recommend)
     if (d.session) void call(d,'Close').catch(()=>{})
   }
   async function open(refresh,error) {
     close()
     const d=current={step:'choose',refresh,error,selected:new Set(),allowed:new Set(),added:new Map(),
-      review:[],paste:'',scan:'',depth:'4',order:'default',search:'',source:'',status:{},prompt:'',
-      agent:'',project:'',manual:false,match:null,revision:0}
+      review:[],paste:'',scan:'',depth:'4',order:'default',search:'',source:'',status:{}}
     const view=await rpc('discoveryOpen')
     if (d!==current) return void rpc('discoveryClose',{session:view.session}).catch(()=>{})
     Object.assign(d,view)
@@ -39,8 +37,6 @@ window.Discovery=(()=>{
     if (current!==d) return
     const scroll=host.scrollTop
     d.step=step
-    d.revision++
-    clearTimeout(d.recommend)
     d.refresh()
     if (retain) host.scrollTop=scroll
   }
@@ -152,39 +148,13 @@ window.Discovery=(()=>{
       const error=host.querySelector('.error-text')
       if (error && error.getBoundingClientRect().bottom>host.getBoundingClientRect().bottom)
         error.scrollIntoView({block:'center'})
-    } else task(d)
-  }
-  function decision(d) {
-    if (current!==d || d.step!=='task' || !$('#discoverMatch')) return
-    $('#discoverProject').value=d.project
-    $('#discoverMatch').innerHTML=pages.suggestion(d)
-    control('preview').disabled=!d.project || !d.prompt.trim() || !!d.editing
-  }
-  async function recommend(d) {
-    const revision=++d.revision
-    const prompt=d.prompt
-    d.match=null
-    if (!d.manual) d.project=d.added.size===1?[...d.added.keys()][0]:''
-    decision(d)
-    if (!prompt.trim()) return
-    try {
-      const match=await rpc('projectRecommend',{spaces:[...d.added.keys()],prompt})
-      if (d!==current || revision!==d.revision) return
-      d.match=match
-      if (!d.manual && d.added.size>1) d.project=match.space || ''
-      decision(d)
-    } catch(error) { if (current===d && d.revision===revision) d.error(error) }
+    } else return task(d)
   }
   function task(d,selected) {
-    if (selected) {
-      d.added.set(selected.id,selected)
-      d.project=selected.id
-      d.manual=true
-    }
-    d.editing=''
-    show(d,'task')
-    void recommend(d)
-    $('#discoverPrompt')?.focus({preventScroll:true})
+    if (selected) d.added.set(selected.id,selected)
+    const projects=[...d.added.values()]
+    if (!projects.length) throw new Error('请先确认要使用的项目。')
+    return {projects,target:selected?.id || (projects.length===1?projects[0].id:'')}
   }
   async function handle(cmd,arg,paths) {
     const d=current
@@ -263,21 +233,6 @@ window.Discovery=(()=>{
         return task(d,project)
       }
       case 'task': return task(d)
-      case 'auto': d.manual=false;d.editing='';return task(d)
-      case 'edit': d.editing=d.project;return show(d,'task',true)
-      case 'editCancel': d.editing='';return show(d,'task',true)
-      case 'update': {
-        const {id,touched}=d.added.get(d.editing)
-        const result=await rpc('projectUpdate',{id,touched,summary:val('roleEdit'),keywords:val('wordsEdit')})
-        if (current!==d) return
-        d.added.set(id,result)
-        return task(d)
-      }
-      case 'preview': {
-        const project=d.added.get(d.project)
-        if (!project || !d.prompt.trim()) throw new Error('请先指定项目并写下任务。')
-        return {project,prompt:d.prompt,agent:val('discoverAgent'),reason:pages.matchText(d)}
-      }
     }
   }
   async function back() {
@@ -286,7 +241,6 @@ window.Discovery=(()=>{
     if (d.step==='progress') await cancel(d)
     else if (d.step==='choose') return false
     else if (d.step==='results') {d.allowed.clear();show(d,'choose')}
-    else if (d.editing) {d.editing='';show(d,'task')}
     else show(d,'results')
     return true
   }
@@ -309,14 +263,6 @@ window.Discovery=(()=>{
     if (el.id==='discoverSource') {d.source=el.value;show(d,'results')}
     if (el.id==='discoverOrder') {d.order=el.value;filter(d)}
     if (el.id==='discoverDepth') d.depth=el.value
-    if (el.id==='discoverAgent') d.agent=el.value
-    if (el.id==='discoverProject') {
-      d.manual=!!el.value
-      d.project=el.value
-      if (d.editing) {d.editing='';show(d,'task',true)}
-      if (d.manual) decision(d)
-      else void recommend(d)
-    }
   })
   function onInput(event) {
     const el=event.target,d=current
@@ -324,13 +270,6 @@ window.Discovery=(()=>{
     if (el.id==='discoverPaste') {d.paste=el.value;control('paste').disabled=!el.value.trim()}
     if (el.id==='discoverRoot') {d.scan=el.value;control('scan').disabled=!el.value.trim()}
     if (el.id==='discoverSearch' && !event.isComposing) {d.search=el.value;filter(d)}
-    if (el.id==='discoverPrompt') {
-      d.prompt=el.value
-      d.revision++
-      clearTimeout(d.recommend)
-      control('preview').disabled=true
-      if (!event.isComposing) d.recommend=setTimeout(()=>recommend(d),160)
-    }
     const card=el.closest('[data-candidate]')
     if (card) {
       const item=d.review.find(p=>p.id===card.dataset.candidate)

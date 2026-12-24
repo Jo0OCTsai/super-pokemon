@@ -36,6 +36,14 @@ function updateActivities() {
       live.innerHTML=liveActivity(row)
       live.dataset.seq=String(row.activity?.seq)
     }
+    const stage=$('#jobPhase')
+    if (stage && currentSheet?.kind==='result' && currentSheet.id===row.id && row.status==='running') {
+      const key=String(row.activity?.seq)+'/'+row.connection
+      if (stage.dataset.stage!==key) {
+        stage.dataset.stage=key
+        stage.innerHTML='<b>'+esc(taskPhase(row))+'</b>'+liveActivity(row)
+      }
+    }
     const view=currentSheet?.timeline
     if(view && view.runId===row.activity?.runId && view.lastSeq<row.activity.seq) {
       view.lastSeq=row.activity.seq
@@ -48,7 +56,7 @@ function timelinePanel(j) {
   if (!j.attempts.length) return j.status==='queued' ? '' : hint('没有保留这次任务的执行过程。')
   const selectRun=j.attempts.length>1 ? `<select aria-label="查看执行尝试" id="timelineRun">${options(
     j.attempts.map((r,i)=>[r.runId,(i?'此前检查':'最近执行')+' · '+traceTime(r.started)+' · '+agentLabel(r.agent)]),j.activity.runId)} </select>` : ''
-  const open=j.status!=='succeeded'||page==='monitor'
+  const open=state.demo && j.status!=='succeeded' || ['failed','unverified'].includes(j.status) || page==='monitor'
   return `<details id="timeline" ${open?'open':''}>
     <summary>执行过程 <span id="timelineStatus"></span>${j.activity.simulated?chip('模拟活动','warm'):''}</summary>
     ${selectRun}

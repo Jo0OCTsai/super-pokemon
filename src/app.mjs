@@ -4,25 +4,25 @@ import { sessionList, sessionOptions, sessionDetail, newSession, sendMessage, ch
   requestList, requestInfo, answerRequest } from './sessions.mjs'
 import { environmentBoard, environmentHistory, environmentList, environmentTemplates, capabilitiesFor, environmentAction, artifactAction,
   artifactList, orphans, previewEnvironment, createEnvironment } from './environments.mjs'
-import { executionSpace } from './environment-ledger.mjs'
+import { preview, projectInput, saveDraft, dispatchDraft, draftRevision, suppliedMaterials } from './task-flow.mjs'
 import { jobTurn } from './session-ledger.mjs'
 import { join } from 'node:path'
-import { createHash } from 'node:crypto'
-import { now, line, check, clean, redact, configAt } from './common.mjs'
+import { now, line, check, clean, redact } from './common.mjs'
 import { approvedDestination, location } from './targets.mjs'
 import { saveSpace, suggest, inspectLocal } from './spaces.mjs'
-import { initialRoute, routeRecord } from './router.mjs'
+import { routeRecord } from './router.mjs'
 import { semanticRouter } from './semantic.mjs'
 import { bubbleGenerator, bubbleOptions, bubbleSettings, bubbleTones, petBubbles, previewBubbles } from './bubbles.mjs'
 import { executionDetail, executionMonitor } from './monitor.mjs'
 import { attempts, currentActivity, executionEvents } from './activity.mjs'
 import { probeSpace, runnerCheck, runnerStatus } from './runner-sync.mjs'
-import { submit, approve, retry, feedback, cancel, verify, dispatchRecord, planOf, jobView } from './jobs.mjs'
-import { contextFor, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
-import { availability, capabilities, protocolFor } from './harness.mjs'
+import { submit, retry, feedback, cancel, verify, dispatchRecord, jobView } from './jobs.mjs'
+import { openEvidence, resultFacts, noteSource } from './evidence.mjs'
+import { projectKnowledge, proposeNote, reviewNote, recentNotes, recall, vault, syncVault, workspaceIndex, auditMemory, readNote } from './memory.mjs'
+import { availability } from './harness.mjs'
+import { taskIdeas } from './project-files.mjs'
 import { addProject, inspectProject, onboarding, toolChoices } from './onboarding.mjs'
 import { discoveryApi, projectRecommend, projectUpdate } from './discovery.mjs'
-import { toolInstance } from './tool-registry.mjs'
 import { toolsFor } from './tools.mjs'
 import { requestPlan, getPlan, cancelPlan } from './plans.mjs'
 import { loginStatus, setLogin } from './login.mjs'
@@ -66,6 +66,7 @@ function boardState(store) {
   const quiet = store.get('quiet', 0)
   const hidden = store.get('hidden', false)
   const smartBubbles = bubbleSettings(store)
+  const taskTips=store.get('taskTips',true)
   counts.missions=missions.pending.length+missions.requests.length
   const waiting = counts.missions || counts.requests || counts.unverified || sessions.some(s => s.phase !== 'busy')
   const activity = monitor.running.length || sessions.length
@@ -75,63 +76,17 @@ function boardState(store) {
     spaces, jobs, plans, missions, notes, events, sessions, managedSessions, environments, environmentHistory, unread, counts, paused, quiet, mood, monitor, demo: store.demo === true,
     directoryHint, onboarding:onboarding(store,agents,spaces.length||jobs.length||plans.length||notes.length||events.length,directoryHint),
     practiceTips:store.get('practiceTips',true),
-    toolTips:store.get('toolTips',true),
+    toolTips:store.get('toolTips',true),taskTips,
     agents, services: store.services(), skins: skins(store), skin: currentSkin(store),
     hidden, compact: store.get('compact', false), reduced: store.get('reduced', false),
     smartBubbles, bubbleTones:Object.entries(bubbleTones),
-    bubble:petBubbles(smartBubbles, { events, counts, sessions, monitor, paused, quiet, hidden }),
+    bubble:petBubbles(smartBubbles, { taskTips, events, counts, sessions, monitor, paused, quiet, hidden }),
     login: loginStatus(store),
     position: store.get('position'), open: store.get('openRequested', 0), nickname: store.get('nickname', '') || currentSkin(store),
     vault: join(store.config.vault || join(store.home, 'vault'), 'SuperPokemon'),
     vaultCustom: !!store.config.vault, home: store.home, feishu: store.config.feishu, parallel: store.config.parallel,
     semanticRouting:store.config.semanticRouting, configPath: join(store.home, 'config.json'), now: now(),
   }
-}
-
-function draftRoute(store, data, prompt) {
-  if (data.routeToken) {
-    check(!data.direct, '指定工作区时不能请求语义推荐')
-    return semanticRouter(store).resolve(data.routeToken, { prompt, id:data.id })
-  }
-  if (data.id) return null
-  return data.direct === true && data.space
-    ? initialRoute(store,{space:data.space,agent:data.agent,prompt})
-    : suggest(store,prompt)
-}
-function commitDraft(store, data, write) {
-  // A stale preview can be refreshed and retried. Only a committed write
-  // consumes the recommendation, so replay cannot create a second job.
-  const job = store.tx(write)
-  if (data.routeToken) semanticRouter(store).discard(data.routeToken)
-  return jobView(job)
-}
-function preview(store,data,firstProject=false) {
-  const job=data.id && store.job(data.id)
-  const space=executionSpace(store,data.space,data.environment || job?.environment,data.agent || job?.agent)
-  const prompt=clean(data.prompt ?? job?.prompt,6001)
-  check(prompt.length<=6000 && redact(prompt)===prompt,'请检查任务长度和敏感信息')
-  const deferred=!data.agent && (firstProject ||
-    job?.space && !job.agent && routeRecord(store,job)?.recommendation.kind==='direct')
-  if (deferred) check(space.kind==='local' && !space.environment,'请先为这份草稿选择 AI 工具')
-  const route=firstProject && deferred ? {kind:'direct',space:space.id,agent:null,reason:'已选择项目，AI 工具待选择'}
-    : draftRoute(store,data,prompt)
-  const prior=job && (!job.space || job.space===space.id) && job.agent
-  const agent=deferred ? null : data.agent || (space.environment?space.agent:prior || (route?.space===space.id && route.agent) || space.agent)
-  check(deferred || store.agents.includes(agent),'请选择可用的 Agent')
-  const payload=contextFor(store,space,prompt).payload
-  const instance=Object.hasOwn(data,'instance')?data.instance:job && routeRecord(store,job)?.instance
-  const plan=planOf(store,space,agent,prompt,payload.items,true,instance)
-  const stamp=createHash('sha256').update(JSON.stringify([plan,data.id||null,route])).digest('hex')
-  if (deferred) return {...payload,stamp,space,route,agent,agentInfo:null}
-  const protocol=protocolFor(store.config,agent,space)
-  const info=instance?toolInstance(store,instance):availability(store)[agent]
-  return {...payload,stamp,space,route,agent,agentInfo:{...info,protocol,capabilities:capabilities(protocol)}}
-}
-
-function projectPreview(store,data) {
-  const input = {space:data.space,agent:data.agent || null,instance:data.instance,prompt:data.prompt,direct:true}
-  check(!store.demo && store.requireSpace(input.space).kind==='local','请选择自己的本地项目。')
-  return preview(store,input,true)
 }
 
 // All local clients use these operations. There is no shell or arbitrary file-read RPC.
@@ -144,6 +99,7 @@ export function perform(store, action, data = {},openLogin) {
       check(['skipped','completed'].includes(data.status),'无效的引导状态')
       return store.set('onboarding',data.status)
     case 'practiceTips':
+    case 'taskTips':
     case 'toolTips':
       check(typeof data.on==='boolean','请选择是否开启提醒')
       return store.set(action,data.on)
@@ -151,16 +107,13 @@ export function perform(store, action, data = {},openLogin) {
     case 'toolStatus': return toolsFor(store).status()
     case 'toolStart': return toolsFor(store).start(data,openLogin)
     case 'toolCancel': return toolsFor(store).cancel(data.id)
-    case 'inspectProject': return inspectProject(store,data.path)
-    case 'addProject': return addProject(store,data)
+    case 'taskIdeas': return taskIdeas(store.requireSpace(data.space))
+    case 'inspectProject': return inspectProject(store,data.path,data.profile===true)
+    case 'addProject': return addProject(store,data,data.profile===true)
     case 'projectRecommend': return store.read(()=>projectRecommend(store,data))
     case 'projectUpdate': return store.tx(()=>projectUpdate(store,data))
-    case 'projectPreview': return store.read(()=>projectPreview(store,data))
-    case 'projectDraft': return store.tx(()=>{
-      const current = projectPreview(store,data)
-      check(current.stamp===data.stamp,'项目资料或工具已变化，请重新预览。')
-      return jobView(submit(store,{space:current.space.id,agent:current.agent,instance:data.instance,prompt:data.prompt},current.route))
-    })
+    case 'projectPreview': return store.read(()=>preview(store,projectInput(store,data)))
+    case 'projectDraft': return saveDraft(store,projectInput(store,data),true)
     case 'inspect': return inspectLocal(data.path)
     case 'dismissHint': return store.set('directoryHint',null)
     case 'space': {
@@ -170,7 +123,7 @@ export function perform(store, action, data = {},openLogin) {
     }
     case 'suggest': {
       const prompt = clean(data.prompt,6000)
-      return data.withScope ? semanticRouter(store).preview({prompt,id}) : suggest(store,prompt)
+      return data.withScope ? semanticRouter(store).preview({prompt,id,clarify:data.clarify}) : suggest(store,prompt)
     }
     case 'semanticSuggest': return semanticRouter(store).suggest({
       prompt:data.prompt, id, space:data.space, agent:data.agent, request:data.request, expected:data.expected,
@@ -217,22 +170,19 @@ export function perform(store, action, data = {},openLogin) {
     })
     case 'requestPlan': return requestPlan(store,data)
     case 'cancelPlan': return cancelPlan(store,id)
-    case 'propose': return commitDraft(store,data,()=>submit(store, { space: data.space, agent: data.agent, instance:data.instance,prompt: data.prompt, environment:data.environment },
-      draftRoute(store,{...data,id:null},clean(data.prompt,6000))))
-    case 'dispatch': {
-      return commitDraft(store,data,()=>{
-        if (!store.demo) store.config=configAt(store.home)
-        const current=preview(store,data)
-        check(current.agent,'请先为这份草稿选择 AI 工具')
-        check(data.stamp===current.stamp,'工作区、资料或程序配置有变化。请核对更新后的预览再确认。')
-        const job=id?store.job(id):submit(store,{space:data.space,agent:current.agent,prompt:data.prompt},current.route)
-        return approve(store,job.id,{...data,agent:current.agent},id ? current.route : null,current.items)
-      })
-    }
+    case 'propose': return saveDraft(store,data)
+    case 'dispatch': return dispatchDraft(store,data)
     case 'cancel': return jobView(cancel(store, id))
     case 'verify': return jobView(verify(store, id, data))
-    case 'retry': return jobView(retry(store, id, data.correction))
+    case 'retry': return store.tx(()=>{
+      const next=retry(store,id,data.correction)
+      if (data.revise===true) feedback(store,id,'revise')
+      return jobView(next)
+    })
     case 'feedback': return jobView(feedback(store, id, data.value))
+    case 'jobMaterials': return store.read(()=>suppliedMaterials(store,id))
+    case 'jobEvidence': return store.read(()=>openEvidence(store,data))
+    case 'projectKnowledge': return projectKnowledge(store,data)
     case 'job': return store.read(()=>{
       const item=store.one("SELECT i.plan,i.position,i.after_job AS afterJob,p.goal,j.feedback AS priorFeedback " +
         "FROM plan_items i JOIN plans p ON p.id=i.plan LEFT JOIN jobs j ON j.id=i.after_job WHERE i.job=?",id)
@@ -243,7 +193,12 @@ export function perform(store, action, data = {},openLogin) {
       const runner = runnerStatus(store,id,{...job,plan})
       const sessionId=jobTurn(store,id)?.session
       const step=job.environment && store.one('SELECT mission,step FROM step_attempts WHERE job=?',id)
-      return {...job,item,destination,dispatch,runner,...step,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
+      const review=!sessionId && !step && job.status==='succeeded'?{
+        ...resultFacts(store,{...job,plan}),
+        notes:store.many("SELECT * FROM notes WHERE job=? AND scope=? AND status IN ('pending','saved') ORDER BY id DESC LIMIT 25",job.id,job.space)
+          .map(n=>({...readNote(store,n),evidence:noteSource(store,n)})),
+      }:null
+      return {...job,item,destination,dispatch,runner,review,revision:job.status==='proposed'?draftRevision(store,job):undefined,...step,...(sessionId?{sessionId}:{}),route:routeRecord(store,job),execution:executionDetail(store,'job',job),
         activity:currentActivity(store,id),attempts:attempts(store,id)}
     })
     case 'context': return store.read(()=>preview(store,data))
@@ -253,12 +208,15 @@ export function perform(store, action, data = {},openLogin) {
     case 'login': return setLogin(store,!!data.on)
     case 'getNote': {
       const n=check(store.one("SELECT * FROM notes WHERE id=? AND status IN ('pending','saved')",id),'笔记已移除或归档')
-      return readNote(store,n)
+      return {...readNote(store,n),evidence:noteSource(store,n)}
     }
     case 'note': {
       const job = data.job ? store.job(data.job) : null
+      if (job) check(job.status==='succeeded' && job.space===data.scope && !['session.turn','mission.step'].includes(job.origin),
+        '只能从已完成的普通任务保存到原项目。')
       const note = proposeNote(store, { scope: data.scope, kind: data.kind, body: data.body,
         job: job?.id ?? null, origin: job?.agent || 'manual' })
+      if (job || note.job) check(job?.id===note.job,'这条内容已有其他来源，请在原任务中核对。')
       if (note.status === 'pending' && data.save === true) return reviewNote(store, note.id, 'save')
       return note
     }

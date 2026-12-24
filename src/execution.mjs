@@ -82,7 +82,6 @@ export class Workers {
       if (tool && !simulated) {
         try {
           spec=await prepareTool(store,tool,spec,AbortSignal.any([signal,AbortSignal.timeout(deadline-Date.now())]))
-          spec.onIssue=value=>{toolIssue=value}
         } catch {
           throw new TargetChanged('AI 工具、账号或模型未能重新核实。未发送任务，请在 AI 工具中检查后重新确认。')
         }
@@ -90,6 +89,7 @@ export class Workers {
       if (missionJob(job) && store.one("SELECT 1 FROM step_attempts WHERE job=? AND kind='test'",job.id)) {
         if (!simulated) spec.observeExit=(code,out)=>{ observation={exitCode:code,output:clean(redact(out),4000)} }
       }
+      if (!simulated) spec.onIssue=value=>{toolIssue=value}
       const beforeSend = (containerId, checkWindow) => {
         sent = store.tx(() => {
           signal.throwIfAborted()
@@ -128,7 +128,7 @@ export class Workers {
       flush()
       if (observation) store.run('UPDATE step_attempts SET observation=? WHERE job=? AND run_id=?',
         JSON.stringify(observation),job.id,job.runId)
-      const settled=settle(store, job.id, status, result, failure, issue, evidence)
+      const settled=settle(store, job.id, status, result, failure, issue || (failure && toolIssue) || null, evidence)
       if (tool && sent && this.runner===runProcess) {
         const outcome=store.job(job.id).status
         if (outcome==='succeeded' || outcome==='failed')

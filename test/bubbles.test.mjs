@@ -291,6 +291,18 @@ test('桌宠沿用通知时限，更新语气不重播，已读、静音和隐�
   send(undefined,{unread:0})
   assert.equal(visible,false)
   assert.ok(messages.every(m=>m.action==='bubble' && typeof m.data.on==='boolean' && typeof m.data.tip==='boolean' && Object.keys(m.data).length===2))
+  const task={taskTips:true,hasProject:true,counts:{running:0,proposed:0}}
+  send(undefined,task)
+  assert.equal(speech.firstChild.textContent,'首个项目已准备好')
+  send(undefined,{...task,counts:{proposed:1}})
+  assert.equal(speech.firstChild.textContent,'任务等待确认')
+  send(undefined,{...task,counts:{running:1}})
+  assert.equal(speech.firstChild.textContent,'任务正在处理')
+  send(undefined,{...task,taskTips:false})
+  assert.equal(visible,false)
+  send({...event,id:14,kind:'success',hasCandidate:true},task)
+  assert.equal(speech.firstChild.textContent,'结果就绪，有知识待审核')
+  assert.ok(messages.every(m=>m.action==='bubble'))
   send(undefined,{toolTips:true})
   window.receive({type:'toolTip',phase:'waiting',account:'sensitive',url:'private'})
   assert.equal(speech.firstChild.textContent,'请在浏览器登录')
@@ -302,4 +314,16 @@ test('桌宠沿用通知时限，更新语气不重播，已读、静音和隐�
     window.receive({type:'toolTip',phase:'verified'})
     assert.equal(visible,false)
   }
+})
+
+test('M3 桌宠 · 关闭任务提醒后，智能气泡和手动悬停都不泄露任务，正式审批仍保持独立',()=>{
+  const args={taskTips:false,events:[{job:7,id:9,kind:'success',body:'敏感正文',title:'账号和路径'}],
+    counts:{running:1,proposed:1,pending:1,tools:1,issues:1},sessions:[],monitor:{running:[{}],queued:[{}]}}
+  const options={enabled:true,tone:'warm',packs:{}}
+  const pet=petBubbles(options,args)
+  assert.equal(pet.target,'home')
+  assert.equal(pet.id,undefined)
+  assert.doesNotMatch(JSON.stringify(pet),/任务|账号|敏感|路径|知识|工具/)
+  args.counts.requests=1
+  assert.equal(petBubbles(options,args).target,'approvals')
 })

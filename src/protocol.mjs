@@ -1,5 +1,5 @@
 import { TextDecoder } from 'node:util'
-import { agentActivity, reference } from './agent-events.mjs'
+import { agentActivity, reference, testCommands } from './agent-events.mjs'
 import { clean, now, redact } from './common.mjs'
 
 // stdout is untrusted. A transport report, run identity, clock, or approval
@@ -26,7 +26,8 @@ function commandAction(command) {
   if (!/[;&|<>\x00-\x1f$()'"\x60\\]/.test(text)) {
     if (/^(?:rg|grep|find|git grep) /.test(text)) return { action:'search' }
     if (/^ls(?: |$)/.test(text)) return { action:'list' }
-    if (/^(?:(?:npm|pnpm|yarn) (?:run )?test|node --test|pytest|go test|cargo test)(?: |$)/.test(text)) return { action:'test' }
+    const testCommand=testCommands.find(label=>text===label || text.startsWith(label+' '))
+    if (testCommand) return { action:'test', testCommand }
     const file = /^cat (?:-- )?([^ -]\S*)$/.exec(text)?.[1]
     if (file) return { action:'read', file }
   }
@@ -35,11 +36,11 @@ function commandAction(command) {
 export function describe(name, input, root) {
   const key = typeof name === 'string' && name.length <= 80 ? name.toLowerCase() : ''
   let action = Object.hasOwn(toolNames,key) ? toolNames[key] : key.startsWith('mcp__') ? 'mcp' : 'other'
-  let file
-  if (action === 'command') ({ action, file } = commandAction(input?.command))
+  let file,testCommand
+  if (action === 'command') ({ action, file, testCommand } = commandAction(input?.command))
   else if (['read','edit','write','list','search'].includes(action)) file = input?.file_path ?? input?.path
   const path = reference(file,root)
-  return { action, ...(path ? {path} : {}) }
+  return { action, ...(path ? {path} : {}), ...(testCommand ? {testCommand} : {}) }
 }
 const booleanStatus = error => error === true ? 'failed' : error === false ? 'completed' : 'warning'
 const toolStatus = status => status === 'completed' ? 'completed' :
@@ -49,7 +50,7 @@ const codexTools = {command_execution:'command',web_search:'web',mcp_tool_call:'
 // Only stable categories cross the diagnostic boundary. A generic 429
 // alone can mean a temporary rate limit and is not proof of exhausted funds.
 export function modelIssue(message) {
-  const text=typeof message==='string'?message.slice(0,2048):''
+  const text=typeof message==='string'?message.slice(-8192):''
   if (/insufficient[_ ]quota|exceeded your current quota|usage limit (?:has been )?reached|hit your usage limit|credit balance is too low|out of credits/i.test(text)) return 'quota'
   if (/forbidden|permission denied|access denied|\b403\b/i.test(text)) return 'permission'
   if (/unauthorized|invalid_api_key|\b401\b/i.test(text)) return 'authFailed'

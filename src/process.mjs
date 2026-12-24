@@ -86,8 +86,11 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
       sent = true
     }
     checkWindow()
+    // A CLI may log a failed WebSocket fallback before an authoritative
+    // provider error. Prefer the structured terminal event over stderr.
+    let reportedIssue
     const stream = dialog ?? (spec.protocol && spec.protocol !== 'text'
-      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent,onIssue:spec.onIssue}) : null)
+      ? createStream(spec.protocol,{root:spec.cwd || spec.root,onEvent,onIssue:value=>{reportedIssue=value}}) : null)
     const childEnv = childEnvironment(spec, spec.isolated ? {} : process.env)
     const group = process.platform !== 'win32'
     if (!gate) permit()
@@ -265,7 +268,8 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         if (code===0 && !result) result='验证程序正常退出，无标准输出'
       }
       if (code !== 0 || !result) {
-        if (spec.onIssue && modelIssue(err)) spec.onIssue(modelIssue(err))
+        const cause=reportedIssue || modelIssue(err)
+        if (cause) spec.onIssue?.(cause)
         const unsupported = stream && /unknown (argument|option)|unexpected argument|unrecognized (argument|option)|invalid (flag|option)/i.test(err)
         const failure = new Error(unsupported ? '目标 CLI 不支持当前参数，请检查版本或将工作区设为文本模式。未自动重试。' :
           code !== 0 ? diagnostic(err, agent, code, sig) : streamError?.message || 'Agent 未返回内容，请检查凭据和执行方式')

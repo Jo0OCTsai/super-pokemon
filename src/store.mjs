@@ -53,6 +53,15 @@ const trackingSchema = `
     recommendation TEXT NOT NULL, initial_space TEXT, initial_agent TEXT,
     prompt_edited INTEGER NOT NULL DEFAULT 0, reviews INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS job_evidence (
+    job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, recorded INTEGER NOT NULL, claims TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS note_sources (
+    note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, evidence TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS draft_requests (
+    request TEXT PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS execution_records (
     kind TEXT NOT NULL, ref INTEGER NOT NULL, queued INTEGER, started INTEGER, finished INTEGER,
     timeout_seconds INTEGER, issue TEXT, PRIMARY KEY(kind,ref)

@@ -11,7 +11,8 @@ import { availability } from '../src/execution.mjs'
 import { inspectLocal, saveSpace, suggest } from '../src/spaces.mjs'
 import { location } from '../src/targets.mjs'
 import { runnerCheck } from '../src/runner-sync.mjs'
-import { initialRoute } from '../src/router.mjs'
+import { initialRoute, routeRecord } from '../src/router.mjs'
+import { commitDraftRequest } from '../src/task-flow.mjs'
 import { semanticRouter } from '../src/semantic.mjs'
 import { proposeNote, reviewNote, recentNotes, recall, syncVault, vault, workspaceIndex, auditMemory } from '../src/memory.mjs'
 import { receive, feishuMessage } from '../src/events.mjs'
@@ -177,8 +178,9 @@ function routingCommand(store, operation, args) {
     enabled:true, agent:args.agent ?? current.agent, spaces:args.space.split(',').map(id=>id.trim()),
   })
 }
-function preview(store, space, prompt, agent,environment) {
-  const result=perform(store,'context',{space,prompt,agent:agent || (!environment?store.requireSpace(space).agent:undefined),environment,direct:true})
+function preview(store, space, prompt, agent,environment,stampHint,binding) {
+  const result=perform(store,'context',{space,prompt,agent:agent || (!environment?store.requireSpace(space).agent:undefined),
+    environment,direct:true,stamp:stampHint,instance:binding?.instance,analysisOnly:binding?.task?.analysisOnly})
   const s=result.space
   const {workspace,overview,references,items,stamp}=result
   return {workspace,overview,references,items,stamp,agent:result.agent,destination:location(s),
@@ -197,10 +199,11 @@ function approveCommand(store, id, args) {
       const job=store.job(id)
       const space=args.space||job.space
       const agent=args.agent||((!job.space||job.space===space)&&job.agent)||undefined
-      current=preview(store,space,job.prompt,agent,args.environment || job.environment)
+      current=preview(store,space,job.prompt,agent,args.environment || job.environment,args.stamp,routeRecord(store,job))
       check(current.stamp===args.stamp,'预览已变化，请重新核对目标、权限和资料')
     }
-    return jobView(approve(store,id,{space:args.space,agent:args.agent,environment:args.environment},null,current?.items))
+    const accept=()=>approve(store,id,{space:args.space,agent:args.agent,environment:args.environment},null,current?.items)
+    return jobView(current?commitDraftRequest(store,{stamp:args.stamp},accept):accept())
   })
 }
 async function routeCommand(store, action, prompt, args) {

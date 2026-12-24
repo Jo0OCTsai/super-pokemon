@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from 'node:fs'
 import { check, which } from './common.mjs'
-import { availability } from './harness.mjs'
+import { availability, adapter } from './harness.mjs'
 import { hashOf, profileIdentity, builtinSessions } from './session-spec.mjs'
 import { installation, installIdentity, managedPath, toolRoot, supported, release, versions } from './tool-install.mjs'
 
@@ -16,6 +16,14 @@ function externalIdentity(path) {
   const file=realpathSync(path)
   const st=statSync(file,{bigint:true})
   return hashOf([file,st.dev+':'+st.ino+':'+st.size+':'+st.ctimeNs,profileIdentity()])
+}
+// A one-off command has no account protocol. Bind the resolved executable and
+// profile roots without guessing a service, login, or command version.
+export function commandIdentity(store,space,agent) {
+  if (!agent) return
+  const spec=adapter(store.config,agent,space)
+  const path=which(spec.bin)
+  return hashOf([spec,path?externalIdentity(path):null,profileIdentity()])
 }
 function row(store,id,info,source,build) {
   const instance=instanceId(id,source)

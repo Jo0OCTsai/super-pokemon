@@ -291,16 +291,28 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
             item?.button?.title = n > 0 && !quiet ? " \(min(n,99))" : ""
             item?.menu = menu()
             first = false
-            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden","practiceTips","toolTips"]
+            let fields = ["mood","skin","quiet","unread","nickname","reduced","compact","now","counts","hidden","practiceTips","toolTips","taskTips"]
             var reduced = data.filter { fields.contains($0.key) }
             let bubble = data["bubble"] as? [String:Any]
             reduced["touchText"] = bubble?["touch"] as? String
             reduced["hoverText"] = bubble?["hover"] as? String
             reduced["tipPose"] = bubble?["pose"] as? String
-            if let e = (data["events"] as? [[String:Any]])?.first(where: { ($0["seen"] as? Int) == 0 }) {
+            // The pet receives only flags and aggregate counts. No job, path,
+            // account, note or approval payload crosses this boundary.
+            let taskTips = data["taskTips"] as? Bool ?? true
+            reduced["hasProject"] = (data["spaces"] as? [Any])?.isEmpty == false
+            if let e = (data["events"] as? [[String:Any]])?.first(where: {
+                ($0["seen"] as? Int) == 0 && (taskTips || !($0["job"] is Int) || $0["kind"] as? String == "attention")
+            }) {
                 var latest = e.filter { ["id","kind","created"].contains($0.key) }
                 if let id = e["id"] as? Int, id == bubble?["id"] as? Int {
                     latest["text"] = bubble?["text"] as? String
+                }
+                if let job = e["job"] as? Int, e["kind"] as? String == "success",
+                   (data["notes"] as? [[String:Any]])?.contains(where: {
+                       $0["job"] as? Int == job && $0["status"] as? String == "pending" && $0["kind"] as? String == "knowledge"
+                   }) == true {
+                    latest["hasCandidate"] = true
                 }
                 reduced["latest"] = latest
             }

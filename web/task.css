@@ -1,0 +1,85 @@
+/* Local task editor and evidence review */
+#sheet:has(.task-input), #sheet:has(.job-review){width:min(706px,94vw);max-height:calc(100dvh - 34px)}
+#sheet:has(.task-input) .content{gap:12px}
+.task-input textarea{min-height:84px;height:84px;line-height:1.5}
+#taskIdeas{gap:8px;margin-top:7px}
+#taskIdeas:empty,#taskClarify:empty,#preview:empty,#scopeSummary:empty{display:none}
+.idea-link{font-size:12px;padding:4px 10px;background:#f1f6ed;color:var(--green);border-radius:14px}
+.idea-link:hover,.task-option:hover{background:#e8f2db}
+.task-fields .link{font-size:12px;margin:4px 14px 0 0}
+.task-fields small,.task-fields label,.task-scope,.task-excerpt,.task-option{overflow-wrap:anywhere}
+#route{margin-top:4px;color:var(--green)}
+#writeBox{margin-top:9px}
+#sheet [hidden]{display:none!important}
+.task-clarify{background:#fffaed;border-radius:12px;padding:11px 12px;margin-top:8px}
+.task-clarify b{color:#814516}
+.task-options{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-top:8px}
+.task-option{background:white;padding:8px 10px;display:block;white-space:normal;text-align:left;border:1px solid #eee5d6;border-radius:9px}
+.task-option small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.task-scope{border-radius:12px;padding:12px 15px;background:#f1f6ed;line-height:1.6;color:#284a3a}
+.task-scope .path{font-size:12.5px}
+.task-scope small{color:#486353}
+#scopeSummary{gap:8px}
+#taskContext,#taskAdvanced{padding:10px 14px}
+#taskContext summary{color:var(--dark)}
+#taskContext .path{font-size:12px}
+.task-excerpt .reading{margin-top:4px}
+#taskAdvanced summary{font-weight:500}
+@media(max-height:650px){
+  #sheet:has(.task-input) .head,#sheet:has(.job-review) .head{padding-block:10px}
+  #sheet:has(.task-input) .foot,#sheet:has(.job-review) .foot{padding-block:10px}
+  #sheet:has(.task-input) .content,#sheet:has(.job-review) .content{padding-block:11px;gap:9px}
+  .task-input textarea{min-height:80px;height:80px;padding-block:7px}
+  .task-scope{padding-block:8px}
+}
+@supports (field-sizing:content){
+  .task-input textarea{field-sizing:content;height:auto;max-height:30dvh}
+}
+
+.job-phase,.result-knowledge,.file-claims{display:flex;flex-direction:column;gap:10px;background:#f3f7ef;padding:14px 16px;border-radius:12px}
+.job-phase{background:#f1f6f7}
+.job-phase .live-text{display:flex;align-items:center;gap:7px}
+.job-goal,.carry-snippet{max-height:108px;overflow:auto}
+#sheet .job-review{gap:12px}
+.job-review>*{flex:none;min-width:0}
+.job-review ul{font-size:13px;line-height:1.7;padding-left:20px;overflow-wrap:anywhere}
+.job-review details{padding:9px 14px}
+.job-review #output{padding:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;user-select:text;-webkit-user-select:text}
+.job-review #output.shortened{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:8}
+.job-review .link{align-self:start}
+.claim-row{border-top:1px solid #dce6d8;padding-top:9px}
+.claim-content:not(:empty),.claim-content>*+*,.saved-fact>*+*{margin-top:6px}
+.source-window{background:white;max-height:248px;overflow:auto;overscroll-behavior:contain;border-radius:9px;border:1px solid #dbe6d5;padding:7px 0}
+.source-line{display:flex;gap:10px;font:12px/1.7 Menlo,monospace;padding:0 12px 0 6px}
+.source-line span{min-width:42px;flex:none;text-align:right;color:#799383;user-select:none;-webkit-user-select:none}
+.source-line code{background:none;padding:0;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;tab-size:4}
+.source-line.cited{background:#fdf4d7}
+.observations{display:flex;flex-wrap:wrap;align-items:center;gap:8px 22px;font-size:13px;color:var(--muted)}
+.observations svg{margin-right:6px}
+.result-knowledge{background:#f6f7f3}
+#proposedFact .reading,.saved-fact .reading{max-height:136px;overflow:auto}
+.note-provenance small{overflow-wrap:anywhere}
+#sheet:has(.job-review) .foot{flex-wrap:wrap}
+#sheet:has(#factEditor:not([hidden])) .foot [data-action^="extract/"]{display:none}
+#sheet:has(.job-review) .content{gap:11px}
+@media(max-height:650px){
+  #sheet:has(#jobPhase .live-text){max-height:calc(100dvh - 28px)}
+  #sheet:has(#jobPhase .live-text) :is(.head,.foot){padding-block:9px}
+  #sheet:has(#jobPhase .live-text) .content{gap:8px;padding-block:9px}
+  #jobPhase:has(.live-text){flex-direction:row;align-items:center;padding:8px 12px;min-width:0}
+  #jobPhase:has(.live-text) b{font-size:13px;flex:none;max-width:52%;overflow-wrap:anywhere}
+  #jobPhase .live-text{min-width:0}
+  #sheet:has(#jobPhase .live-text) #runContext{padding-block:6px}
+}
+
+#route{font-size:12.5px;line-height:1.6}
+#route details{border:0;background:transparent;padding:0}
+#route summary{font-size:12.5px;font-weight:500;line-height:1.6}
+#route details[open] summary{margin-bottom:5px}
+#route details small{padding:7px 10px;background:#f6f8f5;border-radius:7px}
+.preview-source:not(:empty){margin:10px 0;background:white;border-radius:10px;padding:10px;border:1px solid #dbe6d5}
+.preview-source .col{gap:9px}
+.preview-source .link{align-self:start}
+#comparedItems>*{margin-top:8px}
+
+.observations .reported-failure{color:#9d4115;font-weight:600}

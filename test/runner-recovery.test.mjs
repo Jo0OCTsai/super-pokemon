@@ -98,6 +98,8 @@ test('CLI、本机 daemon 与节点服务先后 SIGKILL，独立进程离线交�
   assert.ok(preview.runnerCheck.checked)
   assert.equal(preview.destination.runnerId,f.policy.instance)
   const a=run(['ask',prompt,'--space','remote','--run','--stamp',preview.stamp])
+  assert.match(run(['ask',prompt,'--space','remote','--run','--stamp',preview.stamp],1),/确认已处理/)
+  assert.equal(store.one('SELECT count(*) n FROM jobs').n,1)
   const b=run(['ask','同一资源','--space','mirror','--run'])
   const c=run(['ask','独立工作','--space','independent','--run'])
   const daemon=await startClient()

@@ -11,6 +11,7 @@ import { buildNative } from './build-native.mjs'
 export const isolation = `(version 1)
 (allow default)
 (deny network-outbound network-inbound)
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.akd"))
 (deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "/Applications") (subpath "/Library/Developer/CommandLineTools"))
 (deny process-exec (literal "/usr/bin/git") (literal "/usr/bin/xcrun") (literal "/usr/bin/swiftc") (literal "/usr/bin/clang") (literal "/usr/bin/node"))`
 

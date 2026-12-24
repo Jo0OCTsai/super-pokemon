@@ -70,7 +70,7 @@ window.AITools=(()=>{
       return `<div class="row"><i class="dot ${state==='verified'?'':!t.detected || state==='detected'?'off':'warm'}"></i>
         <div class="grow"><h3>${esc(t.detected?title(t):name(t))}</h3>${hint(description)}</div>
         ${t.detected || t.connected?action('guide/manage/'+(t.detected?t.instance:managed),t.detected?'查看':'安装','small-btn'):''}
-        ${canChoose(t) && !phaseFor(data,t)?action('guide/select/'+i,'选择','small-btn'):''}</div>`
+        ${canChoose(t) && !phaseFor(data,t)?action('guide/select/'+i,t.connected && !t.available?'按命令行配置使用':'选择','small-btn'):''}</div>`
     }).join('')
     const reason=other?({company:'请只选公司指定的程序和账号。找不到时可请管理员安装，再重新检测。',
       deepseek:'请选择已有的 DeepSeek Harness 或配置过 DeepSeek 的 Pi。请先在对应工具里登录。',claude:'请选择已有的 Claude Code。请先在官方工具里检查账号与团队授权。'})[service]:
@@ -183,5 +183,6 @@ window.AITools=(()=>{
       </div></details>`:''}
       <div class="guide-footer">${own?step('tools','更换工具'):step('manage/'+managed,'查看独立托管版')}${rates()}</div>`
   }
-  return {hub,detail,confirm,name,title,choice,selection,label,canChoose,scope}
+  return {hub,detail,confirm,name,title,choice,selection,label,canChoose,scope,
+    diagnostic:key=>(status[key] || status.unknown).join(' · ')}
 })()

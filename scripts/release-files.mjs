@@ -2,7 +2,7 @@ import { join, resolve } from 'node:path'
 import { root } from '../src/common.mjs'
 
 // Keep the 1.0.0 acceptance kit intact while the milestone is in development.
-export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m2b'))
+export const releaseDirectory = version => resolve(process.env.SPM_DIST_DIR || join(root,'dist',version+'-m3'))
 export const onboardingResources=[
   'bin/super-pokemon.mjs','src/runtime.mjs','src/demo.mjs','src/desktop.mjs','src/app.mjs',
   'src/onboarding.mjs','src/practice.mjs','src/jobs.mjs','src/spaces.mjs','src/login.mjs',
@@ -10,12 +10,20 @@ export const onboardingResources=[
   'web/index.html','web/app.js','web/onboarding.js','web/practice.js','web/onboarding.css',
   'src/discovery.mjs','src/discovery-sources.mjs','src/discovery-protocol.mjs','src/discovery-candidates.mjs',
   'src/discovery-files.mjs','src/discovery-worker.mjs','src/discovery-claude.mjs','src/discovery-pi.mjs',
-  'src/project-files.mjs','src/router.mjs','web/discovery.js','web/discovery-view.js','web/discovery.css',
+  'src/project-files.mjs','src/project-match.mjs','src/router.mjs','web/discovery.js','web/discovery-view.js','web/discovery.css',
+  'src/task-flow.mjs','src/evidence.mjs','src/memory.mjs','web/task.js','web/result.js','web/task.css',
 ]
 export const onboardingGuides=[
+  'examples/移动端/README.md','examples/移动端/Package.swift',
+  'examples/移动端/Sources/Network/ImageLoader.swift','examples/移动端/Checks/main.swift',
   'docs/onboarding-roadmap.md','docs/onboarding.md','docs/verification-m1.md',
   'docs/harness-selection.md','docs/verification-m2a.md',
   'docs/project-discovery.md','docs/discovery-guide.md','docs/verification-m2b.md',
+  'docs/first-task.md','docs/verification-m3.md','docs/screens/pet-m3-result.png',
+  ...['clarify-small','describe-small','docs-small','draft-small','evidence','evidence-small','failure-small','followup-small',
+    'ideas','knowledge-small','long-small','manage-knowledge','materials','new-user-second','no-tools','practice',
+    'preview','recall-source','recall','recheck','repair-small','result','running','second',
+    'source-only-small','stale','test-record-small','welcome'].map(name=>'docs/screens/m3-'+name+'.png'),
   ...['welcome','sources','sources-small','manual-small','decline','codex','multiple','selected-small','existing-small',
     'unavailable-small','scan-small','scroll-small','review','review-small','retry-small','task','clarify-small',
     'preview','preview-small','approval','home','home-small'].map(name=>'docs/screens/m2b-'+name+'.png'),

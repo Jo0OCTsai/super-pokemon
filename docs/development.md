@@ -2,11 +2,11 @@
 
 ## 独立应用构建
 
-M2B 保留 1.0.0 的包版本、会话握手和数据库格式，用 `SPMMilestone=M2B` 标记应用。原生编译缓存和打包暂存放在 `.build/m2b/`，本地输出默认写到 `dist/1.0.0-m2b/`，保留原版、M1、M2A 和 M2A-R2 套件。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
+M3 保留 1.0.0 的包版本、会话握手与 v8 兼容格式，按需增建三张表。用 `SPMMilestone=M3` 标记应用。原生编译缓存和打包暂存放在 `.build/m3/`，本地输出默认写到 `dist/1.0.0-m3/`，保留原版、M1、M2A、M2A-R2 和 M2B 套件。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
 
 ```sh
 mkdir -p .build
-work="$(mktemp -d "$PWD/.build/verify-m2b-XXXXXX")"
+work="$(mktemp -d "$PWD/.build/verify-m3-XXXXXX")"
 export SPM_BUILD_DIR="$work/native" SPM_UI_SCREEN_DIR="$work/screens"
 export SPM_DIST_DIR="$work/kit"
 mkdir -p "$work/home"
@@ -18,15 +18,32 @@ npm run test:syntax
 npm run test:onboarding
 npm run test:tools
 npm run test:discovery
+npm run test:m3
 npm test
+npm run test:ui
 npm run test:ui-onboarding
 npm run test:ui-tools
-SPM_ONLY_MANUAL=1 npm run test:ui-discovery
+npm run test:ui-discovery
+npm run test:ui-codex
 npm run pack:plugin
+npm run test:ui-m3 -- "$SPM_DIST_DIR/super-pokemon.app"
+npm run test:ui-m3-new -- "$SPM_DIST_DIR/super-pokemon.app"
+npm run test:upgrade-onboarding
 npm run test:release
 ```
 
-升级测试可执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。不带参数时依次用 dist 中 1.0.0、M1、M2A 和 M2A-R2 的旧包准备临时资料，经新版启动，发现、重试和清除后比较原有数据。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+升级测试可执行 `npm run test:upgrade-onboarding -- dist/1.0.0/super-pokemon.app "$SPM_DIST_DIR/super-pokemon.app"`。不带参数时依次用 dist 中 1.0.0、M1、M2A、M2A-R2 和 M2B 的旧包准备临时资料，经新版启动，发现、重试和清除后比较原有数据。在安装对应工具的机器上另跑 `npm run test:dsh` 和 `npm run test:desktop`。前台窗口测试串行运行。不要直接把个人数据目录作为夹具。
+
+### 首次任务专项验证
+
+完整验证需要一台可显示原生窗口的 Apple Silicon Mac、已有兼容的官方 Codex 程序和五个历史安装包。干净环境可以只跑离线测试和 `SPM_ONLY_MANUAL=1 npm run test:ui-discovery`。请用清空环境后仅保留必要工具路径的临时 HOME，避免继承私人配置、服务地址或令牌。窗口测试由开发脚本启动，在副本中注入驱动，不修改签名资源。
+
+- `npm run test:m3` 覆盖首次预览与恢复、范围、授权期间内容变化、重复确认、文件和笔记生命周期及推荐对照。`scripts/recommend-cases.mjs` 保存新增问题，规则冻结后独立编写。保留 `dist/1.0.0-m2b/super-pokemon.app` 可在同轮只读加载旧版路由，缺少时只对当前实现做断言。
+- 随包的 `examples/移动端` 可以复制到临时目录，用 `swift run CheckCache` 检查相同、不同和空 ID。无需 XCTest 或外部依赖。不要直接在套件里生成构建文件。
+- `npm run test:ui-m3` 使用源码，也可指定应用。先从上述样例复制源码和检查程序，向副本追加随机标记并在独立目录编译运行，用 `node --test` 单独核验无 README 的项目。在临时库生成三条合成历史，通过真实程序发现，走澄清、草稿和重启。只允许访问回环，使用虚构登录、固定回答和只能读取指定样本的本地工具。在无 README 项目让 Codex 尝试运行 `node --test`。校验工具调用的真实回执与页面状态，单列 macOS 拒绝嵌套沙箱的情况。宿主独立测试结果不能填充工具记录。脚本核对两次送给服务的输入、文件标记、知识与 HTTP 额度故障。修改原始依据后再次启动，检查停止召回、重新核对、编辑、归档、删除和无额外派发。
+- `npm run test:ui-m3-new -- "$SPM_DIST_DIR/super-pokemon.app"` 使用已打包应用。先在独立空库从无项目草稿开始，重开后添加文档目录、套用建议并往返工具页。再换一套全新资料，首轮隐藏系统开发工具，完成练习。第二次使用原资料库和临时安装的官方程序完成两项任务。托管包的下载、安装和取消登录另见下文。自动化不使用用户账号，不承担真人计时或模型质量验收。
+- `scripts/ui-first-task.js` 负责真实窗口点击、中文输入、大小切换和截图。`scripts/smoke-first-task.mjs` 在宿主校验服务请求和数据库。打开回归截图检查文字、滚动及关闭弹窗后的恢复。截图仅使用临时样本，见[实测记录](verification-m3.md)。
+- 改动 `web/task.js` 和 `src/task-flow.mjs` 时保留原 `projectPreview`、`projectDraft`、CLI 预览摘要和队列校验。改动 `src/project-match.mjs` 时对照批次与日常两种范围，先冻结规则再测一组新题。增加可查看文件类型时先补 `test/evidence.test.mjs` 的越界、文件替换、凭据及过期用例。`web/result.js` 不解释回答为真实事件。
 
 ### 项目发现专项验证
 

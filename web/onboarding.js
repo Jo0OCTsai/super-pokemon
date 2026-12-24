@@ -2,7 +2,7 @@
 
 window.Guide = (() => {
   const host = document.getElementById('guide')
-  let screen, tools, agent, project, scan, prompt, preview, practice, practicePrompt, serial=0, busy=false
+  let screen, tools, agent, scan, practice, practicePrompt, serial=0, busy=false
   let catalog,focus,confirmation,poll,returnDraft,service='unsure'
   let discoveryFrom
   const detected = () => tools.filter(AITools.canChoose)
@@ -38,20 +38,32 @@ window.Guide = (() => {
     clearTimeout(poll)
     if (['tools','manage'].includes(screen) && catalog?.operation) poll=setTimeout(refreshOperation,450)
   }
-  async function resumeDraft(id) {
-    const saved=await rpc('job',{id})
-    if(saved.status!=='proposed' || saved.environment || space(saved.space)?.kind!=='local') throw new Error('草稿状态已变化，请回到工作台检查。')
-    const chosen=AITools.selection(agent)
-    const edited=returnDraft?.id===id?returnDraft.prompt:saved.prompt
+  async function startTask(projects=[],target,fromDiscovery=false) {
+    const resume=returnDraft
+    const job=resume?.job || {}
+    const tool=agent ?? resume?.tool
+    const batch=fromDiscovery?projects.map(s=>s.id):resume?.batch
     await leave('completed')
-    jobDraft({...saved,prompt:edited},'',null,chosen.instance || chosen.agent)
+    for (const item of projects) if (!space(item.id)) state.spaces.push(item)
+    const selected=target ?? (fromDiscovery && !batch.includes(resume?.selected)?'':resume?.selected || '')
+    jobDraft(job,target,{...resume,selected,batch,
+      write:resume && selected!==resume.selected?false:resume?.write,
+      fixed:target!==undefined || !selected?!!target:resume?.fixed,fromGuide:true},tool)
+  }
+  async function resumeDraft(id) {
+    if (returnDraft) return startTask()
+    const saved=await rpc('job',{id})
+    if (saved.status!=='proposed' || saved.environment || saved.space && space(saved.space)?.kind!=='local')
+      throw new Error('草稿状态已变化，请回到工作台检查。')
+    const chosen=agent
+    await leave('completed')
+    jobDraft(saved,'',null,chosen)
   }
   function useTool(t) {
     agent=AITools.choice(t)
-    if (returnDraft) return resumeDraft(returnDraft.id)
-    show(project?'task':'project')
+    if (returnDraft) return startTask()
+    show('project')
   }
-  const name=AITools.title
   function welcome() {
     const available=detected()
     const summary = available.length?'检测到 '+available.length+' 个 AI 工具，可直接选择项目。':'无需安装工具或登录账号，从一次离线练习开始。'
@@ -69,7 +81,7 @@ window.Guide = (() => {
           <span class="guide-copy">${copy}</span></span>${icon('next',18)}`,'guide-choice '+key+(key===recommended?' recommended':''))
     }).join('')
     return `<section class="hero guide-hero"><canvas aria-hidden="true" class="view"></canvas>
-      <div class="hero-copy"><h1>你想先做什么？</h1><p>${summary}</p></div>
+      <div class="hero-copy"><h1>你想先做什么？</h1><p>${summary}</p>${action('guide/write','先描述任务','btn','edit')}</div>
       ${action('pet',sprite('happy'),'hero-pet','','aria-label="和桌宠互动"')}</section>
       ${action('guide/discover',`<span class="guide-icon">${icon('search',21)}</span><strong>找回我使用过的项目</strong>
         <span class="grow">从 AI 工具或多个文件夹中选择，批量添加。</span>${icon('next',18)}`,'guide-discover')}
@@ -77,9 +89,10 @@ window.Guide = (() => {
       <p class="guide-note">${icon('shield',15)}只在你选择后打开项目。随时可以从工作台重新进入引导。</p>`
   }
   function projectPage() {
-    const drafts=agent?state.jobs.filter(j=>j.status==='proposed' && !j.environment && space(j.space)?.kind==='local' && j.origin==='manual').slice(0,3):[]
+    const drafts=agent && !returnDraft?state.jobs.filter(j=>j.status==='proposed' && !j.environment && (!j.space || space(j.space)?.kind==='local') && j.origin==='manual').slice(0,3):[]
     const dir=state.directoryHint
     return `<div class="guide-title"><h1>打开我的项目</h1><p>代码仓库或普通文件夹都可以。文件留在原处，不用先整理资料。</p></div>
+      ${agent && !returnDraft?action('guide/write','先描述任务，再推荐项目','ghost','edit'):''}
       ${drafts.length?`<section class="rows guide-recent">${drafts.map(j=>`<button class="row" data-action="guide/resume/${j.id}">
         ${icon('inbox')}<span class="grow ell">继续草稿 #${j.id} · ${esc(labelOf(j.space))}　${esc(j.prompt)}</span>${icon('next')}</button>`).join('')}</section>`:''}
       <section class="panel guide-picker">${round('local','good')}<h2>选择一个熟悉的文件夹</h2>
@@ -99,47 +112,12 @@ window.Guide = (() => {
       <section class="panel col">
         ${field('项目名称','guideName',scan.label,'给项目起个名字','maxlength="64"')}
         ${field('项目简介（选填）','guideSummary',scan.summary,'例如，帮助徒步者在山里查看路线','maxlength="800"')}
+        ${field('关键词（选填）','guideWords',scan.keywords,'可补充业务词或常用缩写','maxlength="360"')}
         <div class="sep"></div><h3>本机识别依据</h3>
         <div class="tags">${[...scan.refs.map(ref=>chip(ref,'sky')),...scan.markers.map(marker=>chip(marker))].join('')||hint('没有找到常见说明文件或项目标记。空文件夹也可以继续。')}</div>
         ${hint('说明文件只读取开头。初始权限为分析模式，不附带个人资料。')}
       </section>
       <div class="guide-footer">${action('guide/project','换个文件夹','ghost','back')}${action('guide/add','添加并准备任务','btn','arrow')}</div>`
-  }
-  function taskPage() {
-    const choices=detected()
-    const options=choices.map(t=>[AITools.choice(t),name(t)])
-    if (agent && !options.some(([id])=>id===agent)) options.unshift([agent,'原工具不可用，请重新选择'])
-    const policy=project.mode==='plan'?'分析模式':'允许修改项目文件'
-    const toolsField=choices.length?select('这次用哪个 AI 工具','guideAgent',[['','稍后选择'],...options],agent):
-      notice((tools.some(t=>t.detected)?'已有程序还需检查。':'本机未检测到 AI 工具。')+'可以先预览并保存草稿，以后再选择工具。','leaf')
-    return `<div class="guide-title"><h1>试着描述第一项任务</h1><p>本地预览不会启动 AI 工具，也不会产生模型费用。</p></div>
-      <div class="panel col guide-task">
-        <div class="between"><div class="grow"><h3>${esc(project.label)}</h3><p class="path sub">${esc(project.root)}</p></div>
-          ${action('guide/changeProject','换个项目','link','local')}</div>
-        ${area('你想完成什么？','guidePrompt',prompt,'例如，找出还没做完的工作，并给出文件依据。')}
-        ${toolsField}
-        <div class="between">${hint(policy+' · '+(project.personal?'可附带个人资料':'不附带个人资料'))}
-          ${action('guide/tools','查看工具','link','search')}</div>
-      </div><div class="guide-footer">${hint('需要时可以编辑上面这句话。')}${action('guide/preview','本地预览','btn','eye')}</div>`
-  }
-  function previewPage() {
-    const tool=tools.find(t=>AITools.choice(t)===agent)
-    const ready=!!tool && !!preview.agentInfo?.path
-    const s=preview.space
-    return `<div class="guide-title"><div class="between"><h1>任务预览</h1>${chip('仅在本机 · 尚未执行','good')}</div></div>
-      <div class="panel col guide-preview"><div><h3>${esc(s.label)}</h3><p class="path sub">${esc(s.root)}</p></div>
-        ${preview.match?hint(preview.match):''}
-        <p class="reading">${esc(prompt)}</p>
-        <div class="tags">${chip(tool?name(tool)+(ready?tool.available?' · '+AITools.label(tool.state):' · 账号未验证':' · 当前未找到'):'AI 工具待选择')}${chip(s.mode==='plan'?'分析模式':'允许修改文件',s.mode==='plan'?'good':'warm')}
-          ${chip(s.personal?'已允许个人资料':'不附带个人资料')}</div>
-        ${preview.overview?`<p class="reading">项目简介　${esc(preview.overview)}</p>`:''}
-        ${hint('可参考的文件　'+(preview.references.join('、')||'无'))}
-        ${preview.items.length?contextPreview(preview):hint('没有匹配的摘录，可以继续。')}</div>
-      ${ready?notice('真正运行时，工具可能读取项目文件、将内容发送到模型服务并产生费用。需要在工作台另行确认。','shield','warm'):
-        tool?notice('已选程序当前不可用。可以保留原选择保存草稿，或返回修改任务，换个工具。','leaf'):
-        notice('先保存草稿。之后可从工作台的「待确认」中打开，选择 AI 工具。','leaf')}
-      <div class="guide-footer">${action('guide/task','修改任务','ghost','back')}
-        ${group(action('guide/save','保存草稿',ready?'ghost':'btn','check'),ready?action('guide/review','去工作台确认','btn','arrow'):'')}</div>`
   }
   function show(next) {
     screen=next
@@ -149,11 +127,11 @@ window.Guide = (() => {
         action('guide/back','返回','link','back')
     const end=sample?`<label class="group"><input type="checkbox" id="practiceTips" ${state.practiceTips?'checked':''}>桌宠提醒</label>
       ${action('guide/welcome','退出练习','ghost','close')}`:
-      action('guide/exit',top?'跳过，进入工作台':'进入工作台','link','arrow')
-    const renderers={welcome,discover:Discovery.render,learn:Practice.introduction,tools:()=>AITools.hub(catalog,service,project || returnDraft),
+      action('guide/exit',returnDraft?'返回任务':top?'跳过，进入工作台':'进入工作台','link','arrow')
+    const renderers={welcome,discover:Discovery.render,learn:Practice.introduction,tools:()=>AITools.hub(catalog,service,returnDraft),
       manage:()=>AITools.detail(catalog,focused(),service),
-      confirm:()=>AITools.confirm(catalog,focused(),confirmation.action,confirmation.version),project:projectPage,inspect:inspectPage,task:taskPage,
-      preview:previewPage,practice:()=>Practice.render(practice,practicePrompt)}
+      confirm:()=>AITools.confirm(catalog,focused(),confirmation.action,confirmation.version),project:projectPage,inspect:inspectPage,
+      practice:()=>Practice.render(practice,practicePrompt)}
     host.innerHTML=`<div class="guide-shell ${top?'wide':''}" data-screen="${screen}">
       <div class="guide-bar between">${nav}<div class="group">${end}</div></div>
       <div class="guide-content">${renderers[screen]()}</div>
@@ -173,7 +151,7 @@ window.Guide = (() => {
     discoveryFrom=null
     serial++
     busy=false
-    screen=tools=agent=project=scan=prompt=preview=practice=practicePrompt=null
+    screen=tools=agent=scan=practice=practicePrompt=null
     clearTimeout(poll)
     returnDraft=catalog=focus=confirmation=null
     service='unsure'
@@ -188,9 +166,7 @@ window.Guide = (() => {
   }
   function selectProject(item) {
     if (!item || item.kind!=='local') throw new Error('项目已变化，请重新选择文件夹。')
-    if (project?.id!==item.id) prompt='请梳理这个项目的用途和未完成的工作，附上文件依据。不确定的地方请标明，不要修改文件。'
-    project=item
-    show('task')
+    return startTask([item],item.id)
   }
   function open() {
     tools=state.onboarding.tools
@@ -215,14 +191,8 @@ window.Guide = (() => {
     try {
       if (kind==='discover') {
         const task=await Discovery.handle(cmd,arg,paths)
-        if (current!==serial || !task?.project) return
-        const result=await rpc('projectPreview',{space:task.project.id,...AITools.selection(task.agent),prompt:task.prompt})
-        if (current!==serial) return
-        project=task.project
-        agent=task.agent
-        prompt=task.prompt
-        preview={...result,match:task.reason}
-        return show('preview')
+        if (current!==serial || !task?.projects) return
+        return await startTask(task.projects,task.target,true)
       }
       if (kind==='practice') {
         if (!practice) return
@@ -233,10 +203,6 @@ window.Guide = (() => {
         if (current!==serial) return
         practice=result
         return show('practice')
-      }
-      if (screen==='task') {
-        prompt=val('guidePrompt')
-        agent=val('guideAgent')
       }
       if (practice) {
         await rpc('practice',{action:'exit'})
@@ -255,15 +221,15 @@ window.Guide = (() => {
             if (await Discovery.back()) return
             if (current!==serial) return
             Discovery.close()
-            project=agent=prompt=preview=null
+            if (!returnDraft) agent=null
             if (!discoveryFrom) {reset();render();return}
             return show(discoveryFrom)
           }
-          if (screen==='preview' && Discovery.active()) return show('discover')
-          if (screen==='tools' && returnDraft) return await resumeDraft(returnDraft.id)
-          return show(({manage:'tools',confirm:'manage',preview:'task',inspect:'project',task:'project',tools:project?'task':'welcome'})[screen] || 'welcome')
-        case 'exit': return await leave(screen==='welcome'?'skipped':'completed')
-        case 'welcome': case 'learn': case 'task': return show(cmd==='task' && Discovery.active()?'discover':cmd)
+          if (['tools','project','welcome'].includes(screen) && returnDraft) return await startTask()
+          return show(({manage:'tools',confirm:'manage',inspect:'project',tools:'welcome'})[screen] || 'welcome')
+        case 'exit': return returnDraft?await startTask():await leave(screen==='welcome'?'skipped':'completed')
+        case 'welcome': case 'learn': return show(cmd)
+        case 'write': return await startTask()
         case 'practice': {
           const result=await rpc('practice',{action:'start'})
           if (current!==serial) return
@@ -303,38 +269,25 @@ window.Guide = (() => {
           return
         case 'useTool': if (detected().includes(focused())) return await useTool(focused());return
         case 'resume': return await resumeDraft(Number(arg))
-        case 'changeProject': return show('project')
-        case 'project': if(returnDraft) return await resumeDraft(returnDraft.id)
-          return show(screen==='tools' && project?'task':'project')
+        case 'project':
+          if (screen==='tools' && returnDraft) return await startTask()
+          return show('project')
         case 'choose': case 'inspect': case 'hint': {
           const path=cmd==='choose'?await rpc('choose'):cmd==='hint'?state.directoryHint?.path:val('guidePath').trim()
           if (current!==serial || !path && cmd==='choose') return
           if (!path) throw new Error('请选择文件夹或输入完整路径。')
-          const info=await rpc('inspectProject',{path})
+          const info=await rpc('inspectProject',{path,profile:true})
           if (current!==serial) return
-          if (info.existing) return selectProject(info.existing)
+          if (info.existing) return await selectProject(info.existing)
           scan=info
           return show('inspect')
         }
         case 'add': {
-          const item=await rpc('addProject',{path:scan.root,stamp:scan.stamp,label:val('guideName'),summary:val('guideSummary')})
-          if (current===serial) selectProject(item)
+          const item=await rpc('addProject',{path:scan.root,stamp:scan.stamp,label:val('guideName'),summary:val('guideSummary'),keywords:val('guideWords'),profile:true})
+          if (current===serial) await selectProject(item)
           return
         }
-        case 'existing': return selectProject(space(arg))
-        case 'preview': {
-          if(!prompt.trim()) throw new Error('先写一句想完成的事。')
-          const result=await rpc('projectPreview',{space:project.id,...AITools.selection(agent),prompt})
-          if (current!==serial) return
-          preview=result
-          return show('preview')
-        }
-        case 'review': case 'save': {
-          const job=await rpc('projectDraft',{space:project.id,...AITools.selection(agent),prompt,stamp:preview.stamp})
-          await leave('completed')
-          if (cmd==='review') return await showJob(job.id)
-          toast('草稿已保存到「待确认」，尚未执行。')
-        }
+        case 'existing': return await selectProject(space(arg))
       }
     } catch (error) {
       if (current===serial) reportError(error)
@@ -348,7 +301,7 @@ window.Guide = (() => {
     busy=false
     if (Discovery.active()) {
       Discovery.close()
-      project=agent=prompt=preview=null
+      if (!returnDraft) agent=null
       if (!discoveryFrom) {reset();render();return}
       show('welcome')
     } else if (practice) {
@@ -366,10 +319,10 @@ window.Guide = (() => {
     if(event.target.id==='toolTips') rpc('toolTips',{on:event.target.checked}).catch(reportError)
     if(event.target.id==='practiceTips') rpc('practiceTips',{on:event.target.checked}).catch(reportError)
   })
-  function connect(job,value) {
+  function connect(job,value,project=false) {
     returnDraft=job
     agent=value
-    return handle('guide/tools')
+    return handle(project?'guide/project':'guide/tools')
   }
   return {open,handle,connect,boardClosed,active:()=>!!screen,drop:paths=>handle('discover/drop',paths),
     escape:()=>handle(screen==='welcome'?'guide/exit':practice?'guide/welcome':'guide/back')}

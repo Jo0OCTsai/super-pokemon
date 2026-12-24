@@ -156,3 +156,10 @@ body.guiding{display:block}
  .guide-tools .row{min-height:45px;padding-inline:13px}
  .guide-tools .row small{font-size:12px}
 }
+
+.guide-hero .hero-copy>.btn{margin-top:13px}
+@media(max-height:650px) {
+  .guide-shell[data-screen="inspect"] .panel{gap:9px}
+  .guide-shell[data-screen="inspect"]{padding-block:21px 12px}
+  .guide-hero .hero-copy>.btn{margin-top:8px;min-height:32px}
+}

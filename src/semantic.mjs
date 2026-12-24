@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { check, clean, configAt, line, now, redact } from './common.mjs'
 import { advisorySpec, ExecutionTimeout, runProcess } from './execution.mjs'
-import { assessRules, initialRoute } from './router.mjs'
+import { assessRules, initialRoute, routeRecord } from './router.mjs'
 import { demoRoute } from './demo.mjs'
 
 const minConfidence = 0.75
@@ -24,11 +24,12 @@ const failures = {
 function assessment(store, config, { prompt, cwd, id }) {
   if (id != null) {
     const job = store.job(id)
+    check(!routeRecord(store,job)?.task?.batch,'本批仅按本机已确认资料推荐。')
     check(job.status === 'proposed' && !job.space && !job.parent, '仅可为尚无工作区的待确认任务请求建议')
   }
   const { route, scored } = assessRules(store, prompt, cwd)
   const options = config.semanticRouting
-  if (!options.enabled || !['weak','tie'].includes(route.code)) return { route }
+  if (!options.enabled || !['weak','tie'].includes(route.code)) return { route, scored }
   const candidates = scored.filter(r => options.spaces.includes(r.space) &&
     (route.code !== 'tie' || r.score === route.score))
   const cards = candidates.map(({ space }) => {
@@ -40,7 +41,7 @@ function assessment(store, config, { prompt, cwd, id }) {
   const fingerprint = createHash('sha256').update(JSON.stringify([
     prompt, id ?? null, route, options, overridden, candidates, cards,
   ])).digest('hex')
-  return { route, candidates, cards, router, overridden, fingerprint, config }
+  return { route, scored, candidates, cards, router, overridden, fingerprint, config }
 }
 
 export function routingPrompt(prompt, workspaces) {
@@ -115,9 +116,11 @@ export class SemanticRouter {
     this.run = run
   }
   preview(data) {
-    const { route, cards, router, overridden, fingerprint } = this.assess(data, this.store.config)
-    if (!fingerprint) return { route }
-    return { route, scope:{ agent:router, cards, overridden, stamp:fingerprint } }
+    const { route, scored, cards, router, overridden, fingerprint } = this.assess(data, this.store.config)
+    const result={route}
+    if (data.clarify) result.matches=scored.filter(r=>r.score>0).slice(0,4).map(({space,reason})=>({space,reason}))
+    if (fingerprint) result.scope={agent:router,cards,overridden,stamp:fingerprint}
+    return result
   }
   assess(data, config) {
     const store = this.store

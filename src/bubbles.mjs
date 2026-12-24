@@ -94,10 +94,10 @@ function notification(options, event, counts) {
 
 // Only the current display strings go to the pet. Never interpolate an event
 // title, source name, task, workspace, nickname or other free-form input.
-export function petBubbles({ enabled, tone, packs }, { events, counts, sessions, monitor, paused, quiet, hidden }) {
+export function petBubbles({ enabled, tone, packs }, { taskTips=true, events, counts, sessions, monitor, paused, quiet, hidden }) {
   if (!enabled || hidden || quiet > now()) return null
   const options = { tone, lines:packs[tone]?.lines }
-  const event = events.find(e=>!e.seen)
+  const event = events.find(e=>!e.seen && (taskTips || !e.job || e.kind==='attention'))
   const notice = event ? { id:event.id, text:notification(options,event,counts) } : {}
   // Interactions describe current work, which may differ from the latest
   // unread event. Keep the click destination on the workbench side.
@@ -108,16 +108,16 @@ export function petBubbles({ enabled, tone, packs }, { events, counts, sessions,
   if (counts.requests) return tip('attention','approvals',counts.questions?'会话等待补充信息':count(counts.requests)+' 项操作待审批')
   if (counts.missions) return tip('message','approvals',count(counts.missions)+' 个超级任务待处理')
   if (sessions.some(s=>s.phase !== 'busy')) return tip('attention','home')
-  if (counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
+  if (taskTips && counts.unverified) return tip('attention','monitor',count(counts.unverified)+' 个任务待核实')
   if (counts.environmentIssues) return tip('error','environments',count(counts.environmentIssues)+' 个环境待核实')
   if (counts.review) return tip('success','environments',count(counts.review)+' 份成果待验收')
-  if (counts.proposed) return tip('proposal','proposed',count(counts.proposed)+' 个任务待确认')
-  if (counts.issues) return tip('error','monitor','执行中有异常提示')
-  if (counts.tools) return tip('busy','monitor',count(counts.tools)+' 项工具调用中')
-  if (monitor.running.length) return tip('busy','monitor',count(monitor.running.length)+' 项工作进行中')
-  if (monitor.queued.length) return tip('queued','monitor',paused ? '分发已暂停' : count(monitor.queued.length)+' 项工作排队中')
+  if (taskTips && counts.proposed) return tip('proposal','proposed',count(counts.proposed)+' 个任务待确认')
+  if (taskTips && counts.issues) return tip('error','monitor','执行中有异常提示')
+  if (taskTips && counts.tools) return tip('busy','monitor',count(counts.tools)+' 项工具调用中')
+  if (taskTips && monitor.running.length) return tip('busy','monitor',count(monitor.running.length)+' 项工作进行中')
+  if (taskTips && monitor.queued.length) return tip('queued','monitor',paused ? '分发已暂停' : count(monitor.queued.length)+' 项工作排队中')
   if (sessions.length) return tip('busy','home','会话进行中')
-  if (counts.pending) return tip('note','notes',count(counts.pending)+' 条笔记待审核')
+  if (taskTips && counts.pending) return tip('note','notes',count(counts.pending)+' 条笔记待审核')
   if (event) return { ...notice, touch:notice.text, hover:notice.text, pose:scenes[event.kind]?.pose || 'idle', target:'latest' }
   return { ...tip('idle','home'), hover:'双击打开工作台 · 右键菜单' }
 }

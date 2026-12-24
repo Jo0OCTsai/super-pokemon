@@ -119,7 +119,7 @@ export function attachDesktop(store, { binary, show, testDir, onQuit, onAction, 
       if (id) send({ type: 'reply', id, value: value ?? null })
       if (req.action === 'localTools') return update()
       if ((req.action.startsWith('discovery') && req.action!=='discoveryCommit') ||
-        ['inspectProject','projectPreview','projectRecommend','toolStatus','toolStart','toolCancel'].includes(req.action)) return
+        ['inspectProject','projectPreview','projectRecommend','taskIdeas','jobEvidence','jobMaterials','getNote','toolStatus','toolStart','toolCancel'].includes(req.action)) return
       if (!['missions','mission','missionReport','missionDecisions','missionAttempt','missionTemplate','missionTemplates','handoffs','handoff','environmentDetail','environmentPreview','environmentTemplates','environmentCapabilities','environmentOrphans',
         'environments','artifacts','artifactSummary','artifactShow','artifactDiff','sessions','sessionOptions','session','approvals','approval','monitor', 'job', 'executionEvents', 'event', 'plan', 'atlas', 'context', 'recall', 'suggest', 'semanticSuggest', 'cancelSemantic',
         'previewBubbles', 'generateBubbles', 'cancelBubbles', 'inspect'].includes(req.action)) onAction(req.action)

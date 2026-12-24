@@ -170,46 +170,5 @@ window.DiscoveryPages=(()=>{
         <div class="group">${d.added.size?button('task','先用已添加项目','ghost','arrow'):''}
         ${pending?button('commit','确认添加 '+pending+' 个项目','btn','check'):button('results','返回清单','ghost','back')}</div></div>`
   }
-  function matchText(d) {
-    const m=d.match,chosen=d.added.get(d.project)
-    if (!m) return d.manual && chosen?'已指定 '+chosen.label:'输入任务后，根据项目名称、职责和关键词匹配。'
-    const recommended=m.space && d.added.get(m.space)
-    const explain=recommended?'推荐 '+recommended.label+' · '+m.reason:
-      m.code==='tie'?'有多个项目同分，请选择一个。':'线索不足，请选择项目或补充职责。'
-    return explain+(d.manual && chosen?'　已指定 '+chosen.label:'')
-  }
-  function suggestion(d) {
-    const s=d.added.get(d.project)
-    const m=d.match
-    const uncertain=m && !m.space
-    const info=d.rows.find(r=>r.existing===d.project)
-    return `<div class="discover-decision ${uncertain?'unsure':''}">
-        <div class="between"><div class="grow">${icon(uncertain?'search':'leaf',16)} ${esc(matchText(d))}</div>
-          ${d.manual && m?.space?button('auto','采用推荐','link','retry'):''}</div>
-        ${uncertain && m.matches.length?`<p>${m.matches.slice(0,3).map(r=>esc(d.added.get(r.space).label+' · '+r.reason)).join('　')}</p>`:''}
-      </div>
-      ${s?`<div class="between"><div class="grow"><span class="path">${esc(s.root)}</span>
-        <p>${esc(s.mode==='plan'?'分析模式':'允许修改文件')} · ${s.personal?'可附带个人资料':'个人上下文关闭'}${info?.count?' · 曾用 '+esc(info.sources.filter(i=>i.includes(':')).map(i=>name(d,i)).join('、')):''}</p>
-      </div>${button('edit','补充职责','link','edit')}</div>`:''}`
-  }
-  function task(d) {
-    const projects=[...d.added.values()]
-    const candidates=state.onboarding.tools.filter(AITools.canChoose)
-    const choices=candidates.map(t=>[AITools.choice(t),AITools.title(t)])
-    const existing=d.editing && d.added.get(d.editing)
-    return title(3,projects.length===1?'项目已就绪':projects.length+' 个项目已就绪','直接写下第一项任务，或先指定项目。只在这份清单中推荐，不调用模型。')+`
-      <section class="panel col discover-task">
-        ${area('你想完成什么？','discoverPrompt',d.prompt,'例如，排查退款回调重复，列出可能的原因和依据。')}
-        <div class="discover-task-options">
-          ${select('项目','discoverProject',[['','根据任务推荐'],...projects.map(s=>[s.id,s.label+' · '+s.root])],d.project)}
-          ${select('这次使用的 AI 工具','discoverAgent',[['','稍后选择，先保存草稿'],...choices],d.agent)}
-        </div>
-        <div id="discoverMatch" class="col" aria-live="polite">${suggestion(d)}</div>
-        ${existing?`<div class="discover-edit col"><h3>${esc(existing.label)}</h3>${profileFields(existing,'Edit')}
-          <div class="group end">${button('editCancel','取消','ghost')}${button('update','保存并重新匹配','btn','check')}</div></div>`:''}
-      </section>
-      <div class="discover-footer between">${hint(candidates.length?'需要另行确认才会执行，历史工具不会自动选中。':'没有可用工具也能预览任务和保存草稿。')}
-        ${button('preview','本地预览','btn','eye',!d.prompt.trim() || !d.project || !!d.editing)}</div>`
-  }
-  return {choose,results,progress,progressText,filter,candidates,eligible,review,task,suggestion,matchText}
+  return {choose,results,progress,progressText,filter,candidates,eligible,review}
 })()

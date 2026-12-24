@@ -16,7 +16,7 @@ import { toolsFor } from '../src/tools.mjs'
 import { toolInstance, managedId, externalId } from '../src/tool-registry.mjs'
 import { release, profilePath, supported, versions } from '../src/tool-install.mjs'
 
-const policy='(version 1)(allow default)(deny network-outbound network-inbound)(allow network-inbound network-outbound (local ip "localhost:*")(remote ip "localhost:*"))'
+const policy='(version 1)(allow default)(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.akd"))(deny network-outbound network-inbound)(allow network-inbound network-outbound (local ip "localhost:*")(remote ip "localhost:*"))'
 assert.ok(supported && process.argv[2],'请指定 Apple 芯片 Mac 上存放两个版本 .tgz 的缓存目录')
 if (process.argv[2]!=='--child') {
   const base=realpathSync(mkdtempSync(join(tmpdir(),'spm-codex-test-')))

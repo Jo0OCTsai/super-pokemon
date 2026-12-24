@@ -1,28 +1,29 @@
 # Super Pokémon（超级精灵）
 
-**M2B 本地体验版 · 基于 1.0.0**。在 Mac 上用自己的话描述任务，核对 AI 引用的文件，决定是否允许修改。第一次可以只用示例文件。已有工具和项目的用户可以直接进入原工作台。
+**P0 · M3 本地体验版 · 基于 1.0.0**。在 Mac 上用自己的话描述任务，核对 AI 引用的文件，决定是否允许修改。从第一项任务核实一条项目知识，下次就能少解释一次。首次也可以只用示例文件。已有工具和项目的用户可以直接进入原工作台。
 
-[首次使用图解](docs/onboarding.md) · [使用手册](docs/guide.md) · [批量找回项目](docs/discovery-guide.md) · [工具选型](docs/harness-selection.md) · [发现能力矩阵](docs/project-discovery.md) · [M2B 验收记录](docs/verification-m2b.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [变更记录](CHANGELOG.md)
+[首项任务与第二次使用](docs/first-task.md) · [P0 联合验收](docs/verification-m3.md) · [首次使用图解](docs/onboarding.md) · [使用手册](docs/guide.md) · [批量找回项目](docs/discovery-guide.md) · [工具选型](docs/harness-selection.md) · [发现能力矩阵](docs/project-discovery.md) · [M2B 验收记录](docs/verification-m2b.md) · [升级与恢复](docs/upgrade-1.0.0.md) · [变更记录](CHANGELOG.md)
 
 ## 第一次打开
 
-在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m2b/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m3/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
 
-![首次使用，可批量找回项目，也可练习、接入工具或跳过](docs/screens/m2b-welcome.png)
+![首次使用，可批量找回项目，也可练习、接入工具或跳过](docs/screens/m3-welcome.png)
 
+- **先描述任务**　先写一句想做的事，按需添加项目或接入工具。可以随时保存，之后回到同一份草稿。
 - **找回我使用过的项目**　勾选允许读取的工具位置，或直接多选、拖入文件夹、粘贴多行路径。
 - **我第一次使用 AI Agent**　先了解如何描述任务、核对来源和决定权限。
 - **打开我的项目**　选一个文件夹，确认名称，再预览任务。没有工具也能保存到「待确认」。不用配置个人记忆或知识库。
 - **接入我用过的工具**　查看本机找到的程序，选一个准备任务。账号和调用能力仍需核实，选择不会执行任务。
 - **先离线体验**　用「周末漫游」的需求和开发计划练习。点开一处依据，拒绝第一次改动，加上验收要求，允许写入临时文件，查看差异并确认。随时可退出或重练。
 
-已有资料的用户可以直接点 **工作台 → 发现项目**。与旧版共用资料库时，先等任务结束并退出旧后台。M2B 继续使用 1.0.0 的 v8 数据库。
+已有资料的用户可以直接点 **工作台 → 发现项目**。与旧版共用资料库时，先等任务结束并退出旧后台。M3 继续使用 1.0.0 的 v8 数据库。
 
 ## 从三个项目开始
 
 1. 点「发现项目」。检查显示的本地历史位置，按需选择 Codex、DeepSeek Harness、Pi 或有兼容 SDK 的 Claude Code。也可完全跳过历史，指定一个开发目录查找项目。
 2. 按完整路径区分同名目录。只勾选想管理的项目，点「核对项目资料」，可补充一句职责或几个关键词，再批量确认。同一个真实目录只添加一次。
-3. 输入一句任务，核对推荐理由，可改选项目。点「本地预览」。没有工具也能保存草稿，选择工具后仍需另行确认才会执行。
+3. 输入一句任务，核对推荐理由，可改选项目。预览会自动更新。没有工具也能保存草稿，选择工具后仍需另行确认才会执行。
 
 ![从隔离的 Codex 合成记录找回三个分散项目](docs/screens/m2b-codex.png)
 
@@ -30,13 +31,26 @@
 
 ## 开始使用真实 AI
 
-从练习完成页点「开始使用真实 AI」，或点 **工作台 → AI 工具**。选择常用服务，优先复用已有工具。需要新安装时，工作台可以在本机单独管理 Codex。核对来源和费用后下载，使用官方浏览器登录或在系统安全输入框填写 OpenAI API Key。版本与账号检查不调用模型。可选一次单独验证，也可在选择项目、恢复草稿和确认分发后用首次任务验证。
+从练习完成页点「开始真实任务」或「接入 AI 工具」，或点 **工作台 → AI 工具**。选择常用服务，优先复用已有工具。需要新安装时，工作台可以在本机单独管理 Codex。核对来源和费用后下载，使用官方浏览器登录或在系统安全输入框填写 OpenAI API Key。版本与账号检查不调用模型。可选一次单独验证，也可在选择项目、恢复草稿和确认执行后用首次任务验证。
 
 ![托管 Codex 的版本和登录方式，真实签名程序与全新账号目录](docs/screens/m2a-account.png)
 
 下载中退出后可从「继续接入」重新确认。外部工具和托管版各自保留原有配置，更新、修复、回退和卸载见[进阶设置](docs/onboarding.md#需要修复或更换时)。仅收到本机回环或未经核实的程序回复时，界面会单独标明。真实账号和云端调用仍需持有人[手动验收](docs/verification-m2a.md#尚需真实用户验收)。
 
 ChatGPT 使用套餐额度，OpenAI API 按量计费。请先核对[支持地区](https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories)和[使用费用](https://developers.openai.com/codex/pricing/)。中国大陆未列入当前支持范围。已有 DeepSeek Harness、Pi、Claude Code 或组织指定工具可继续按原有方式使用。没有可用账号仍能离线练习和保存草稿。
+
+## 做完第一件事，再问第二个问题
+
+暂时不便使用自己的代码时，可以复制 ZIP 内的 `examples/移动端`，用[随包小项目](docs/first-task.md#先用随包的小项目试一次)核对缓存源码和三个测试。项目内容独立于练习和个人资料。
+
+1. 输入「帮我检查移动端图片缓存和加载逻辑」。任务页会按已知资料提供可编辑的建议。遇到多个合理项目，先选要检查的那一个。手选会保持到你明确要求重新推荐。
+2. 核对目录、安装实例、账号、费用和本次修改权限，展开「随任务发送的资料」。没有命中摘录也可以开始。新项目默认分析，实际限制取决于工具。只有点 **确认执行** 才会排队。
+3. 在结果页点 **核对原文**，对照当前文件的行号。工具回答、事件记录、工作台传递的摘录和独立验证各有不同用途。「有帮助」只记录反馈。核实后点 **保存为项目知识**，改成准确的一句话再确认。
+4. 新建任务问「图片去重有哪些边界条件？」。从理由和摘录核对上次反馈与知识来源。关联文件变化时，知识会暂停召回，需重新核对。也可从结果继续追问，自选要带上的摘录。
+
+![原生工作台核对示例项目的 Swift 行段](docs/screens/m3-evidence-small.png)
+
+[操作、恢复与知识管理](docs/first-task.md) · [本地规则、真实工具回环与真人验收边界](docs/verification-m3.md)
 
 ## 从目标到可验收的版本
 
@@ -67,7 +81,7 @@ ChatGPT 使用套餐额度，OpenAI API 按量计费。请先核对[支持地区
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
-从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m2b/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
+从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m3/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
 
 ## 先试两个 Agent 修改同一项目
 
@@ -100,7 +114,7 @@ spm artifact export "$ARTIFACT_ID"
 
 ## 看 Agent 正在做什么
 
-启动演示，打开溪流 API 的待确认任务，确认分发后进入「执行监控」。演示会模拟读取 README 和搜索文件。任务结束后仍可展开「执行过程」，单独查看回答、核对来源、审核候选笔记。演示库与正式任务隔离。
+启动演示，打开溪流 API 的待确认任务，确认执行后进入「执行监控」。演示会模拟读取 README 和搜索文件。任务结束后仍可展开「执行过程」，单独查看回答、核对来源、审核候选笔记。演示库与正式任务隔离。
 
 ![模拟活动，任务详情中有并行工具、用时和异常定位](docs/screens/timeline.png)
 
@@ -147,17 +161,17 @@ Codex、Claude Code、Pi 和 DSH 使用各自的单次执行协议。ZCode、Qod
 ## 安装到 dsh Desktop
 
 1. 确认位于 `/Applications` 的 DeepSeek Harness 已经启动过一次，保存工作后用 ⌘Q 完全退出。
-2. 保留 `dist/1.0.0-m2b` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
+2. 保留 `dist/1.0.0-m3` 或 ZIP 解压目录里的插件压缩包，双击 `安装到 dsh Desktop.command`。脚本仅使用 Desktop 自带 CLI 安装独立的 `super-pokemon-dsh`，不会主动打开应用、写登录项或迁移旧版数据。
 3. 重新打开 DeepSeek Harness，在 dsh 会话里执行 `/spm status`、`/spm open`。也可以从 Finder 打开超级精灵。两种入口共用同一个本地值守进程。
 
 对应的手动命令在仓库根目录执行。插件由磁盘路径安装，后续更新依赖时可能仍需原路径，请保留压缩包。
 
 ```sh
 harness='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m2b/super-pokemon-dsh-1.0.0.tgz"
+"$harness" plugin --profile desktop add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m3/super-pokemon-dsh-1.0.0.tgz"
 ```
 
-如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m2b/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。仅启动桌宠不会读取 dsh 历史。要查找已有项目，可在「发现项目」单独授权本机 dsh 列表，或用插件的目录建议。
+如果使用终端版 dsh，可在实际使用的配置中单独安装。例如 `dsh plugin --profile web add --offline --ignore-scripts "file:$PWD/dist/1.0.0-m3/super-pokemon-dsh-1.0.0.tgz"`。只监听已加载该插件的进程里的新会话事件。仅启动桌宠不会读取 dsh 历史。要查找已有项目，可在「发现项目」单独授权本机 dsh 列表，或用插件的目录建议。
 
 插件继续使用宿主或外部兼容运行时，随包提供对应架构的预编译桌宠。独立应用使用私有的 Node.js 24.24.0，启动时验证文件摘要。它不会把内部程序加入外部工具的搜索路径。无图形界面的源码环境可用 `node bin/super-pokemon.mjs start --headless`。
 

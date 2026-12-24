@@ -299,3 +299,48 @@ test('无阶段的过程消息和工具之后未再回答的历史不可当成�
     {role:'assistant',content:[{type:'text',text:'先检查'}]},{role:'toolResult',content:[]}]},{type:'agent_settled'}]))
   assert.throws(()=>parser.end(),/完整/)
 })
+
+test('M3 诊断 · 真实子进程的结构化服务错误优先于连接警告，不保留标准错误原文',async t=>{
+  const {root}=fixture(t)
+  const run=async (out,err,expected)=>{
+    const issues=[]
+    const child=['process.stdin.resume()', 'process.stdin.on("end",()=>{',
+      'console.error('+JSON.stringify(err)+' )',
+      ...(out?['console.log('+JSON.stringify(JSON.stringify({type:'turn.failed',error:{message:out}}))+')']:[]),
+      'process.exitCode=1','})'].join('\n')
+    const spec={bin:process.execPath,args:['-e',child],input:'查一下',cwd:root,protocol:'codex',onIssue:x=>issues.push(x)}
+    await assert.rejects(runProcess(spec,{agent:'codex',timeoutMs:5000,signal:new AbortController().signal}),error=>{
+      assert.doesNotMatch(error.message,/PRIVATE|insufficient_quota/)
+      return true
+    })
+    assert.deepEqual(issues,expected?[expected]:[])
+  }
+  const warning='PRIVATE failed to connect to Responses WebSocket'
+  await run('insufficient_quota',warning,'quota')
+  await run('invalid_api_key',warning,'authFailed')
+  await run('403 Forbidden',warning,'permission')
+  await run('',warning,'network')
+  await run('',warning+'x'.repeat(4200)+' Insufficient_quota','quota')
+  await run('429 Too Many Requests','PRIVATE 429',null)
+})
+
+test('M3 活动 · 测试只记录许可名单中的名称与返回状态，不采信参数、命令拼接、输出和自报结果',async()=>{
+  const {agentActivity}=await import('../src/agent-events.mjs')
+  const {parser,types}=stream('codex')
+  const commands=['node --test sensitive-name.test.mjs','/bin/zsh -c \'swift test --filter HiddenSuite\'',
+    'npm run test --private','go test ./hidden/...','echo pytest','pytest && echo injected','npm run tests','cat private | cargo test']
+  for (const [i,command] of commands.entries()) {
+    const item={id:'i'+i,type:'command_execution',command}
+    parser.write(encoded([{type:'item.started',item},{type:'item.completed',item:{...item,exit_code:i===1?1:0,
+      status:'completed',aggregated_output:'自称测试均通过'}}]))
+  }
+  const all=types('tool_completed')
+  assert.equal(all.length,commands.length)
+  assert.deepEqual(all.slice(0,4).map(e=>e.metadata.testCommand),['node --test','swift test','npm run test','go test'])
+  assert.ok(all.slice(4).every(e=>e.metadata.action==='command' && !e.metadata.testCommand))
+  assert.equal(all[1].status,'failed')
+  assert.match(all[1].summary,/swift test/)
+  assert.doesNotMatch(JSON.stringify(all),/sensitive|private|hidden|injected|测试均通过/i)
+  const forged=agentActivity({type:'tool_completed',toolCallId:'t1',metadata:{action:'test',testCommand:'传递私人参数'}})
+  assert.deepEqual(forged.metadata,{action:'test'})
+})

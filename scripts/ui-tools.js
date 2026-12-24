@@ -92,6 +92,8 @@ void (async()=>{
     await wait(()=>val('agent')==='codex:external' && !$('#sendNow').disabled,'返回项目后保留原执行实例')
     await click('sendNow')
     await wait(()=>state.jobs[0].status==='succeeded','真实进程返回')
+    await wait(()=>currentSheet?.kind==='result' && $('#output'),'任务页跟踪到结果')
+    await click('dismiss')
     await click('page/sessions')
     await click('chat/new')
     selectValue('chatSpace',project)
