@@ -115,7 +115,6 @@ async function child(resources,archive) {
     }
     if (existsSync(join(base,'tool.cjs'))) {
       const {perform}=await load('app')
-      assert.equal(perform(store,'toolStatus').supported,process.arch==='arm64')
       const {stamp}=perform(store,'inspectProject',{path:sample})
       const project=perform(store,'addProject',{path:sample,stamp})
       const input={space:project.id,prompt:'检查天气'}
@@ -136,7 +135,7 @@ async function child(resources,archive) {
       assert.deepEqual(calls.filter(m=>['probe','task'].includes(m)),['probe','task'])
       assert.equal(readFileSync(join(sample,'README.md'),'utf8'),original)
       assert.equal(store.one('SELECT count(*) n FROM managed_sessions').n,0)
-      console.log('✓ AI 工具安装可用性、模拟授权、分级验证、确认原草稿后执行，新会话更换项目不改派')
+      console.log('✓ AI 工具安装确认、模拟授权、分级验证、确认原草稿后执行，新会话更换项目不改派')
       return
     }
     const app=startDaemon(store,{binary,show:true,testDir,pollMs:80})

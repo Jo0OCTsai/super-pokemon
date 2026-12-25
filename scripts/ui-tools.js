@@ -48,14 +48,10 @@ void (async()=>{
     assert(!control('guide/manage/pi:external') && $('#guide').textContent.includes('按用量付费'),'按服务筛选并提示费用')
     selectValue('toolService','unsure')
     await click('guide/manage/codex:managed')
-    if ((await rpc('toolStatus')).supported) {
-      await click('guide/confirm/install')
-      assert($('#guide').textContent.includes('registry.npmjs.org') && $('#guide').textContent.includes('按量计费'),'展示下载来源与费用')
-      await shot('install')
-      await click('guide/back')
-    } else {
-      assert(!control('guide/confirm/install') && $('#guide').textContent.includes('托管安装目前只支持 Apple 芯片 Mac'),'Intel Mac 禁用托管安装并说明原因')
-    }
+    await click('guide/confirm/install')
+    assert($('#guide').textContent.includes('registry.npmjs.org') && $('#guide').textContent.includes('按量计费'),'展示下载来源与费用')
+    await shot('install')
+    await click('guide/back')
     await click('guide/back')
     await click('guide/back')
     await wait(()=>$('#preview details'),'返回原草稿')

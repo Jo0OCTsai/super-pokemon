@@ -12,7 +12,7 @@
 
 **想先看 M5 的完整流程**　双击套件的「启动演示.command」，点 **工作概览 → 练习三项目协作**。跟随[订单接口练习](examples/m5-collaboration.md)选择授权摘要，再给运营后台和移动端分别安排开发、测试和审查。这个入口使用临时库与固定演示数据，无需工具账号或 Git。退出演示后台后清理。
 
-从 [GitHub Releases](https://github.com/Jo0OCTsai/super-pokemon/releases) 或 [Actions 构建记录](https://github.com/Jo0OCTsai/super-pokemon/actions/workflows/macos.yml) 选择对应的 macOS 套件。Apple Silicon 下载 `arm64.zip`，Intel 下载 `x64.zip`。解压后双击 **super-pokemon.app**。最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+在 Apple Silicon Mac（macOS 13.5 或更高版本）上，从 [GitHub Releases](https://github.com/Jo0OCTsai/super-pokemon/releases) 或 [Actions 构建记录](https://github.com/Jo0OCTsai/super-pokemon/actions/workflows/macos.yml) 下载文件名以 `macOS-arm64.zip` 结尾的套件，解压后双击 **super-pokemon.app**。应用自带运行时，初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
 
 当前构建使用临时签名，未经 Developer ID 签名和 Apple 公证，macOS 可能阻止打开。请先[核对来源与 SHA-256](docs/development.md#github-actions-与-macos-发布)。
 
@@ -112,7 +112,7 @@ ChatGPT 使用套餐额度，OpenAI API 按量计费。请先核对[支持地区
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
-从源码运行 `npm run pack:plugin` 即可编译 Swift 并制作当前架构的套件，ZIP、应用、离线插件和 `SHA256SUMS` 位于 `dist/1.0.0-m5/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。需要同时打包两种架构、创建草稿或通过版本标签发布，见 [GitHub Actions 与 macOS 发布](docs/development.md#github-actions-与-macos-发布)。
+从源码运行 `npm run pack:plugin` 即可编译 Swift 并制作本地套件，ZIP、应用、离线插件和 `SHA256SUMS` 位于 `dist/1.0.0-m5/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。需要在 GitHub 打包、创建草稿或通过版本标签发布，见 [GitHub Actions 与 macOS 发布](docs/development.md#github-actions-与-macos-发布)。
 
 ## 先试两个 Agent 修改同一项目
 

@@ -2,11 +2,11 @@
 
 ## GitHub Actions 与 macOS 发布
 
-在 [macOS CI and Release](https://github.com/Jo0OCTsai/super-pokemon/actions/workflows/macos.yml) 查看构建。工作流使用 Node.js 24，在 Apple Silicon 上运行 `npm run test:syntax` 和 `npm test`。两台 macOS 构建机分别用 `npm run pack:plugin` 编译对应架构的 Swift 应用、封装运行时和插件，再用 `npm run test:release` 验证解压后的应用和命令行。主项目没有需要安装的 npm 依赖。
+在 [macOS CI and Release](https://github.com/Jo0OCTsai/super-pokemon/actions/workflows/macos.yml) 查看构建。工作流只打包 Apple Silicon（arm64）版本。它使用 Node.js 24，先运行 `npm run test:syntax` 和 `npm test`，然后用 `npm run pack:plugin` 编译 Swift 应用、封装运行时和插件，最后用 `npm run test:release` 验证解压后的应用和命令行。主项目没有需要安装的 npm 依赖。
 
 | 操作 | 结果 |
 | --- | --- |
-| 向 `main` 提交 Pull Request | 运行检查和两种架构的打包验收 |
+| 向 `main` 提交 Pull Request | 运行检查和 macOS 打包验收 |
 | 推送到 `main`，或手动点 **Run workflow** 并留空 `draft_tag` | 可在运行页面的 **Artifacts** 下载通过验收的 ZIP，保留 7 天 |
 | 选择 `main` 手动运行，填写未占用的 `draft_tag`，如 `v1.0.0-m5` | 所有检查通过后生成 [Release 草稿](https://github.com/Jo0OCTsai/super-pokemon/releases)，核对附件后可在 GitHub 发布 |
 | 推送形如 `v1.0.0` 或 `v1.0.0-rc.1` 的 Git 标签 | 所有检查通过后自动公开发布，带后缀的版本标记为预发布 |
@@ -21,10 +21,10 @@ git tag -a "$tag" -m "Super Pokémon $tag"
 git push origin "refs/tags/$tag"
 ```
 
-Release 附件包括两个 ZIP 和一份 `SHA256SUMS`。Apple Silicon 选 `arm64`，Intel 选 `x64`。每个 ZIP 都包含独立应用、对应架构的 dsh 插件、演示脚本、手册和示例。确认下载页面属于 `Jo0OCTsai/super-pokemon`，将所选 ZIP 和同一次发布的 `SHA256SUMS` 放在同一目录，执行以下命令，确认对应文件显示 `OK`。
+Release 附件包括 `super-pokemon-<版本>-macOS-arm64.zip` 和 `SHA256SUMS`。ZIP 内含独立应用、dsh 插件、演示脚本、手册和示例。确认下载页面属于 `Jo0OCTsai/super-pokemon`，将 ZIP 和同一次发布的 `SHA256SUMS` 放在同一目录，执行以下命令，确认对应文件显示 `OK`。
 
 ```sh
-shasum -a 256 -c --ignore-missing SHA256SUMS
+shasum -a 256 -c SHA256SUMS
 ```
 
 直接下载 Actions 产物时，用 `shasum -a 256 文件名.zip` 与该次运行中上传步骤的 SHA-256 比对。GitHub 构建沿用临时签名，尚未接入 Developer ID 和 Apple 公证。校验和用于确认文件完整性，macOS 仍可能阻止打开。正式分发前参见[签名和后续公证](#签名和后续公证)。
