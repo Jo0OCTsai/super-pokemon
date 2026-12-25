@@ -12,7 +12,9 @@
 
 **想先看 M5 的完整流程**　双击套件的「启动演示.command」，点 **工作概览 → 练习三项目协作**。跟随[订单接口练习](examples/m5-collaboration.md)选择授权摘要，再给运营后台和移动端分别安排开发、测试和审查。这个入口使用临时库与固定演示数据，无需工具账号或 Git。退出演示后台后清理。
 
-在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。本地构建在 `dist/1.0.0-m5/super-pokemon.app`。应用自带运行时，最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+从 [GitHub Releases](https://github.com/Jo0OCTsai/super-pokemon/releases) 或 [Actions 构建记录](https://github.com/Jo0OCTsai/super-pokemon/actions/workflows/macos.yml) 选择对应的 macOS 套件。Apple Silicon 下载 `arm64.zip`，Intel 下载 `x64.zip`。解压后双击 **super-pokemon.app**。最低系统版本为 macOS 13.5。初次练习无需 Node.js、Homebrew、Git、开发工具、dsh、模型账号或网络。
+
+当前构建使用临时签名，未经 Developer ID 签名和 Apple 公证，macOS 可能阻止打开。请先[核对来源与 SHA-256](docs/development.md#github-actions-与-macos-发布)。
 
 ![首次使用，可批量找回项目，也可练习、接入工具或跳过](docs/screens/m4-after-welcome.png)
 
@@ -50,7 +52,7 @@
 
 ## 开始使用真实 AI
 
-从练习完成页点「开始真实任务」或「接入 AI 工具」，或点 **工作台 → AI 工具**。选择常用服务，优先复用已有工具。需要新安装时，工作台可以在本机单独管理 Codex。核对来源和费用后下载，使用官方浏览器登录或在系统安全输入框填写 OpenAI API Key。版本与账号检查不调用模型。可选一次单独验证，也可在选择项目、恢复草稿和确认执行后用首次任务验证。
+从练习完成页点「开始真实任务」或「接入 AI 工具」，或点 **工作台 → AI 工具**。选择常用服务，优先复用已有工具。Apple Silicon Mac 还可以在工作台单独管理 Codex。核对来源和费用后下载，使用官方浏览器登录或在系统安全输入框填写 OpenAI API Key。版本与账号检查不调用模型。可选一次单独验证，也可在选择项目、恢复草稿和确认执行后用首次任务验证。
 
 ![托管 Codex 的版本和登录方式，真实签名程序与全新账号目录](docs/screens/m2a-account.png)
 
@@ -110,7 +112,7 @@ ChatGPT 使用套餐额度，OpenAI API 按量计费。请先核对[支持地区
 
 桌宠单击会回应，双击打开工作台，按住可拖动，右键可暂停分发、免打扰或隐藏。通知气泡可打开最近未读项。关掉工作台窗口，后台仍继续运行。要完全退出，请在菜单栏点闪电尾巴图标，再点「退出超级精灵与后台」。
 
-从源码制作本地套件用 `npm run build` 和 `npm run pack:plugin`。Apple Silicon 的 ZIP、应用、离线插件和 `SHA256SUMS` 在 `dist/1.0.0-m5/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。本地包采用临时签名，未经 Developer ID 签名和 Apple 公证。系统可能限制在其他 Mac 上打开。尚未对外发布。
+从源码运行 `npm run pack:plugin` 即可编译 Swift 并制作当前架构的套件，ZIP、应用、离线插件和 `SHA256SUMS` 位于 `dist/1.0.0-m5/`。构建时获取固定的 Node.js 官方归档，也可[指定已下载的归档](docs/development.md#独立应用构建)。需要同时打包两种架构、创建草稿或通过版本标签发布，见 [GitHub Actions 与 macOS 发布](docs/development.md#github-actions-与-macos-发布)。
 
 ## 先试两个 Agent 修改同一项目
 

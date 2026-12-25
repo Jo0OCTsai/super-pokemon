@@ -1,6 +1,6 @@
 # 第一次使用超级精灵
 
-在 Apple Silicon Mac 上解压套件，双击 **super-pokemon.app**。先试一次离线练习，或者直接选自己的项目。打开应用和练习都不需要安装开发工具、开通模型账号或配置个人记忆。
+按 Mac 芯片选择套件，Apple Silicon 使用 `arm64`，Intel 使用 `x64`。解压后双击 **super-pokemon.app**。先试一次离线练习，或者直接选自己的项目。打开应用和练习都不需要安装开发工具、开通模型账号或配置个人记忆。
 
 本地体验版要求 macOS 13.5 或更高版本。它采用本机临时签名，尚未完成 Apple 公证。如果系统阻止打开，请先核实来源和[验收边界](verification-m4.md)，不要关闭系统安全保护。
 
@@ -59,7 +59,7 @@
 
 1. **选常用服务**　不确定时保留推荐。已有程序先点「查看」，核实进阶设置中的位置确实可信，再点「检查版本与账号」。检测只找程序，检查才会启动所选工具。DeepSeek Harness、Pi、Claude Code 可点「检查版本」查看多轮会话的适配范围，账号和费用请在原工具核实。公司有要求时按组织授权选择。
 2. **核对费用与地区**　ChatGPT 使用套餐额度，OpenAI API 单独按量计费。先看[服务地区](https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories)与[费用](https://developers.openai.com/codex/pricing/)。中国大陆未列入当前 OpenAI 支持范围。没有可用服务时仍可练习，或打开项目保存草稿。
-3. **按需安装**　没有可用的 Codex 时，点「了解并安装 → 安装」。确认 OpenAI 官方发行版本、大小和本机位置，再点「确认下载并安装」。中途可取消。托管版使用独立目录，不接管原有安装。已有外部版想另装一份，可点「管理托管版」。
+3. **按需安装**　托管安装仅支持 Apple Silicon，Intel Mac 请接入已有的外部工具。没有可用的 Codex 时，在 Apple Silicon Mac 上点「了解并安装 → 安装」。确认 OpenAI 官方发行版本、大小和本机位置，再点「确认下载并安装」。中途可取消。托管版使用独立目录，不接管原有安装。已有外部版想另装一份，可点「管理托管版」。
 
 ![确认官方来源、安装位置和计费方式](screens/m2a-official.png)
 

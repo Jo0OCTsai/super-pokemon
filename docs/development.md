@@ -1,5 +1,34 @@
 # 开发与验证
 
+## GitHub Actions 与 macOS 发布
+
+在 [macOS CI and Release](https://github.com/Jo0OCTsai/super-pokemon/actions/workflows/macos.yml) 查看构建。工作流使用 Node.js 24，在 Apple Silicon 上运行 `npm run test:syntax` 和 `npm test`。两台 macOS 构建机分别用 `npm run pack:plugin` 编译对应架构的 Swift 应用、封装运行时和插件，再用 `npm run test:release` 验证解压后的应用和命令行。主项目没有需要安装的 npm 依赖。
+
+| 操作 | 结果 |
+| --- | --- |
+| 向 `main` 提交 Pull Request | 运行检查和两种架构的打包验收 |
+| 推送到 `main`，或手动点 **Run workflow** 并留空 `draft_tag` | 可在运行页面的 **Artifacts** 下载通过验收的 ZIP，保留 7 天 |
+| 选择 `main` 手动运行，填写未占用的 `draft_tag`，如 `v1.0.0-m5` | 所有检查通过后生成 [Release 草稿](https://github.com/Jo0OCTsai/super-pokemon/releases)，核对附件后可在 GitHub 发布 |
+| 推送形如 `v1.0.0` 或 `v1.0.0-rc.1` 的 Git 标签 | 所有检查通过后自动公开发布，带后缀的版本标记为预发布 |
+
+先核对 `package.json` 的 `version` 和 `src/session-spec.mjs` 的 `sessionClientVersion` 一致。标签中 `v` 后的三段数字必须与包版本相同。后缀仅用于区分 GitHub 预发布版本，应用内部保留三段数字。草稿和直接推送标签是两种发布入口，同一版本只选一种。工作流使用仓库内置的 `GITHUB_TOKEN`，仅发布任务申请 `contents: write`，不需要配置个人令牌。
+
+例如，从已测试的提交直接发布一个新的候选版，先确认这个标签尚未使用。下列推送会触发公开发布。
+
+```sh
+tag="v$(node -p "require('./package.json').version")-rc.1"
+git tag -a "$tag" -m "Super Pokémon $tag"
+git push origin "refs/tags/$tag"
+```
+
+Release 附件包括两个 ZIP 和一份 `SHA256SUMS`。Apple Silicon 选 `arm64`，Intel 选 `x64`。每个 ZIP 都包含独立应用、对应架构的 dsh 插件、演示脚本、手册和示例。确认下载页面属于 `Jo0OCTsai/super-pokemon`，将所选 ZIP 和同一次发布的 `SHA256SUMS` 放在同一目录，执行以下命令，确认对应文件显示 `OK`。
+
+```sh
+shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+直接下载 Actions 产物时，用 `shasum -a 256 文件名.zip` 与该次运行中上传步骤的 SHA-256 比对。GitHub 构建沿用临时签名，尚未接入 Developer ID 和 Apple 公证。校验和用于确认文件完整性，macOS 仍可能阻止打开。正式分发前参见[签名和后续公证](#签名和后续公证)。
+
 ## 独立应用构建
 
 M5 保留 1.0.0 的包版本、会话握手与 v8 兼容格式，复用现有设置、路由与计划。用 `SPMMilestone=M5` 标记应用。原生编译缓存和打包暂存放在 `.build/m5/`，本地输出默认写到 `dist/1.0.0-m5/`，保留原版、M1、M2A、M2A-R2、M2B、M3 和 M4 套件。构建机需要 Node.js 24+、npm、macOS、Swift 和 Apple Command Line Tools。最终用户打开应用和练习无需这些开发工具。
@@ -149,7 +178,7 @@ npm run test:ui-missions
 - `test:workflow-recovery` 除了故障注入和进程中断，还限制临时 SQLite 的 `max_page_count`，让接收端发布后的回执事务实际遇到 `SQLITE_FULL`。只限制本次测试的连接，无需填满主机磁盘。恢复阶段禁止再次应用同批补丁，检查原接收回执和数据库完整性。
 - `test:superagent` 串联五条完整流程及 `test:ssh-handoffs`。后者把交接逻辑用例切换到私有 OpenSSH 传输。五条流程可单跑 `test:mission-agents`（规划、原生审批、开发、验证、审查）、`test:mission-compare-agents`（同基线双实现和独立测试）、`test:mission-rework-agents`（原生会话内返工）、`test:mission-mixed`（跨节点二进制补丁）与 `test:mission-live-mixed`（本机规划与两个 Harness 经 SSH Runner 和 Docker 接力）。Codex、Claude Code 必须已安装。模型内容由回环服务返回。测试驱动只在隔离会话中回答已核实的预期文件请求。
 - `test:ui-missions` 自动操作真正的 macOS 工作台。第一段用隔离演示，第二段用非演示数据库、临时 Git 项目、自定义 CLI 夹具及 Node 实测，最后建立 64 步的人工计划，操作依赖跳转和最小窗口。需要截图时先指定独立的 `SPM_UI_SCREEN_DIR`。避免并发运行多个前台界面套件。
-- `test/mission-examples.test.mjs` 和 `scripts/release-mission.mjs` 共用 CLI 旅程。验证声明文件、节点策略和三步实际交付。版本修改时同步 `package.json` 与 `sessionClientVersion`，核对插件、握手、CLI 及两个 Info.plist 版本字段。无公开上传或发布步骤。
+- `test/mission-examples.test.mjs` 和 `scripts/release-mission.mjs` 共用 CLI 旅程。验证声明文件、节点策略和三步实际交付。版本修改时同步 `package.json` 与 `sessionClientVersion`，核对插件、握手、CLI 及两个 Info.plist 版本字段。本地测试不会上传或发布。
 
 ```sh
 npm run build
@@ -442,7 +471,7 @@ npm run test:release
   - `node scripts/smoke-agents.mjs --mcp` 在临时配置中登记本机 [Codex MCP](https://developers.openai.com/codex/mcp/) 测试服务。该服务只提供一个[只读工具](https://modelcontextprotocol.io/specification/latest/server/tools)，不能指定路径。Codex 成功读回标记，开始与结束正确配对。活动不含原始工具名及文件正文。
   - `node scripts/smoke-agents.mjs --write` 使用工作模式，让 Claude Code、Pi、DSH 分别在临时目录写入新文件。对照文件实际内容与 `file_changed` 的相对路径和工具编号，检查标记未进入活动。
 - `test:release` 需要 Git 2.40+。两种解包目录分别使用独立的临时数据、真实 Git 工作树和固定 Node 程序，从 CLI 派发任务给后台，验证原暂存区和草稿不变、报告计数、补丁摘要、干净基线上的 `git apply --check`、验收和回收后的读取。
-- `test:release` 还检查校验和与可执行入口，从解包后的插件和应用分别离线验证会话与审批 CLI、环境创建与成果回收闭环、节点升级入口、智能气泡生成与保存、语义推荐、防重复提交，以及 SSH + Docker 任务的容器身份记录、中断恢复和手动核实。用空白的临时 desktop 配置验证安装与卸载命令，并解压 ZIP 验证签名、应用启动、重复唤起、单实例与退出。发布脚本只产生本地文件，不上传到 npm 或 GitHub。
+- `test:release` 还检查校验和与可执行入口，从解包后的插件和应用分别离线验证会话与审批 CLI、环境创建与成果回收闭环、节点升级入口、智能气泡生成与保存、语义推荐、防重复提交，以及 SSH + Docker 任务的容器身份记录、中断恢复和手动核实。有 dsh Desktop 时用空白的临时 desktop 配置验证安装与卸载命令。解压 ZIP 后验证签名、应用启动、重复唤起、单实例与退出。本地打包和验收命令只产生本地文件。
 
 以下集成测试可按需运行。SSH 测试单独的开发依赖不会进入生产包。已有容器直连测试使用本机已经存在的 `alpine:latest`，不拉取镜像，不挂载目录，完成后关闭临时容器。
 
