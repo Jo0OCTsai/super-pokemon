@@ -4,7 +4,7 @@ window.Guide = (() => {
   const host = document.getElementById('guide')
   let screen, tools, agent, scan, practice, practicePrompt, serial=0, busy=false
   let catalog,focus,confirmation,poll,returnDraft,service='unsure'
-  let discoveryFrom
+  let discoveryFrom,pendingNav
   const detected = () => tools.filter(AITools.canChoose)
   const focused=()=>tools.find(t=>t.instance===focus)
   function applyCatalog(data) {
@@ -152,6 +152,7 @@ window.Guide = (() => {
   function reset() {
     Discovery.close()
     discoveryFrom=null
+    pendingNav=null
     serial++
     busy=false
     screen=tools=agent=scan=practice=practicePrompt=null
@@ -184,7 +185,16 @@ window.Guide = (() => {
   }
   async function handle(command,paths) {
     const [kind,cmd,arg,index]=command.split('/')
-    if (busy || state.demo) return
+    if (state.demo) return
+    if (busy) {
+      // Keep a navigation click across async replies. A long remote review
+      // can be interrupted without authorizing the next screen or a write.
+      if (kind==='guide' && (cmd==='exit' || cmd==='back')) {
+        pendingNav=command
+        if (screen==='discover') Discovery.abortCheck()
+      }
+      return
+    }
     const before=screen
     if (kind==='discover' && screen!=='discover') return
     if (!screen) open()
@@ -194,7 +204,7 @@ window.Guide = (() => {
     try {
       if (kind==='discover') {
         const task=await Discovery.handle(cmd,arg,paths)
-        if (current!==serial || !task?.projects) return
+        if (current!==serial || pendingNav || !task?.projects) return
         return await startTask(task.projects,task.target,true)
       }
       if (kind==='practice') {
@@ -293,14 +303,20 @@ window.Guide = (() => {
         case 'existing': return await selectProject(space(arg))
       }
     } catch (error) {
-      if (current===serial) reportError(error)
+      if (current===serial && !pendingNav) reportError(error)
     } finally {
-      if (current===serial) busy=false
+      if (current===serial) {
+        busy=false
+        const nav=pendingNav
+        pendingNav=null
+        if (nav && screen && command!==nav && command!=='guide/exit') await handle(nav)
+      }
     }
   }
   function boardClosed() {
     if (!screen) return
     serial++
+    pendingNav=null
     busy=false
     if (Discovery.active()) {
       Discovery.close()

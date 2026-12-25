@@ -267,7 +267,7 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         spec.observeExit(code,result)
         if (code===0 && !result) result='验证程序正常退出，无标准输出'
       }
-      if (code !== 0 || !result) {
+      if (code !== 0 || !result && !(spec.probe && spec.allowEmpty)) {
         const cause=reportedIssue || modelIssue(err)
         if (cause) spec.onIssue?.(cause)
         const unsupported = stream && /unknown (argument|option)|unexpected argument|unrecognized (argument|option)|invalid (flag|option)/i.test(err)
@@ -277,9 +277,9 @@ function runChild(spec, { agent, deadline, signal, spawnChild, beforeSend, onEve
         else if (local && (code != null && !sig || (dialog && stopped && proc.pid))) failure.evidence = 'local_exit'
         return reject(failure)
       }
-      // Isolated metadata probes have their own byte limit. Never insert
+      // Structured metadata probes have their own byte limit. Never insert
       // display truncation markers in a structured response.
-      if (spec.isolated && spec.probe) return resolve(result)
+      if (spec.probe) return resolve(result)
       resolve(result.length > 48000 ? result.slice(0, 45000) + '\n…中间内容已截断…\n' + result.slice(-2700) : result)
     })
     proc.stdin.on('error', e => { if (gate || e.code !== 'EPIPE') pipeError() })

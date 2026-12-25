@@ -8,6 +8,8 @@ import { perform, snapshot } from '../src/app.mjs'
 import { Store } from '../src/store.mjs'
 import { changeInstall, installation, managedPath, profilePath, release, versions } from '../src/tool-install.mjs'
 import { stopDiscovery } from '../src/discovery.mjs'
+import { indexRows } from '../src/discovery-index.mjs'
+import { sessionHeaders } from '../src/discovery-headers.mjs'
 
 const cache=process.argv[2] && resolve(process.argv[2])
 const f=samples()
@@ -83,13 +85,29 @@ try {
   const {paths,env,projects}=f
   assert.ok(paths.codex,'需要可见的 Codex CLI')
   const {sources,read,call}=discover(store)
-  await f.codex()
+  const stateFile=await f.codex()
   const locations=[env.CODEX_HOME]
   const other=[]
   if (paths.dsh) {await f.dsh();other.push('dsh:external');locations.push(env.DSH_HOME)}
   if (paths.pi) {await f.pi();other.push('pi:external');locations.push(env.PI_CODING_AGENT_DIR)}
-  if (sources.find(s=>s.id==='claude')?.stamp) {f.claude();other.push('claude:external');locations.push(env.CLAUDE_CONFIG_DIR)}
+  if (sources.find(s=>s.id==='zcode')?.stamp) {f.zcode();other.push('zcode:external');locations.push(join(f.base,'.zcode'))}
+  if (paths.claude) {
+    assert.ok(sources.find(s=>s.id==='claude')?.stamp,'Claude Code 应可直接读取')
+    f.claude()
+    other.push('claude:external')
+    locations.push(env.CLAUDE_CONFIG_DIR)
+  }
   const before=locations.map(digest)
+  // The same small readers are streamed to a selected SSH / Docker node.
+  const records=checkSafe(indexRows('codex',stateFile)).rows
+  assert.equal(records.length,29)
+  assert.deepEqual([...new Set(records.map(r=>r.cwd))].sort(),[...projects].sort())
+  for (const [kind,dir] of [['pi',env.PI_CODING_AGENT_DIR],['dsh',env.DSH_HOME],['claude',env.CLAUDE_CONFIG_DIR]]) {
+    if (!paths[kind]) continue
+    const directories=[]
+    sessionHeaders(kind,join(dir,kind==='claude'?'projects':'sessions'),false,row=>directories.push(checkSafe(row).cwd))
+    assert.deepEqual(directories.sort(),[...projects].sort())
+  }
   assert.equal(store.spaces().length,0)
   assert.throws(()=>call('Start',{type:'history',sources}),/允许/)
   const a=await read('codex:external')

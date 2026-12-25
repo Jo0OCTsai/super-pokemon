@@ -29,7 +29,7 @@ export function onboarding(store, agents, hasWork, hint) {
     recommended:hint?'project':tools.some(t=>t.detected)?'tools':'learn', tools }
 }
 
-function projectId(store, label) {
+export function projectId(store, label) {
   const base = label.toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^[^a-z]+/,'').slice(0,32).replace(/-+$/,'') || 'project'
   let id = base
   for (let n=2; id==='personal' || store.space(id); n++) id = base+'-'+n

@@ -26,6 +26,7 @@ void (async()=>{
   }
   const shot=async name=>{
     await delay(140)
+    if (Guide.active()) await verifyGuideNavigation()
     const el=Guide.active()?$('#guide'):$('#main')
     assert(el.scrollWidth<=el.clientWidth+1,'横向溢出 '+name)
     await rpc('capture',{name:'m2a-'+name})

@@ -9,6 +9,12 @@ const types = new Map([
   ['build.gradle.kts','Gradle'], ['composer.json','PHP'], ['pubspec.yaml','Dart'], ['Gemfile','Ruby'],
   ['CMakeLists.txt','CMake'], ['mix.exs','Elixir'], ['deno.json','Deno'], ['requirements.txt','Python'],
 ])
+export const markerNames=Object.freeze([...types.keys()])
+export function markerInfo(markers,gitFile=false) {
+  const stacks=[...new Set(markers.filter(m=>m!=='.git').map(m=>types.get(m)))]
+  const type=stacks.join(' / ') || (markers.length?'Git':'普通文件夹')
+  return {markers,type,gitFile}
+}
 export function projectMarkers(root) {
   const markers=[]
   let gitFile=false
@@ -21,9 +27,7 @@ export function projectMarkers(root) {
       }
     } catch { /* A missing or protected marker does not exclude an ordinary folder. */ }
   }
-  const stacks=[...new Set(markers.filter(m=>m!=='.git').map(m=>types.get(m)))]
-  const type=stacks.join(' / ') || (markers.length?'Git':'普通文件夹')
-  return {markers,type,gitFile}
+  return markerInfo(markers,gitFile)
 }
 
 const plain = text => typeof text==='string' && redact(text)===text &&

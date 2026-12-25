@@ -66,22 +66,30 @@ export function inspectLocal(path, docs, discovery=false) {
 // A direct registration must never turn a managed mount, a profile or the
 // database directory into a second path around its lifecycle and policies.
 export function protectedSpaceRoots(store,place={kind:'local',ssh:''}) {
-  const roots=new Set()
-  if (place.kind==='local') {
-    roots.add(store.home)
-    roots.add(store.config.workingCopyRoot || store.home+'-work')
-  }
+  return spaceBoundaries(store)(place)
+}
+
+// Take one snapshot for a synchronous batch such as a Docker listing.
+// A later connection or registration must always get a fresh snapshot.
+export function spaceBoundaries(store) {
   const rows=store.many(`SELECT e.id,e.plan,e.resources,s.ssh FROM environments e JOIN spaces s ON s.id=e.space`)
-  for (const row of rows) {
-    const plan=JSON.parse(row.plan)
-    if (place.ssh!==row.ssh && (!place.runnerId || place.runnerId!==plan.instance)) continue
-    if (place.container) {
-      const id=JSON.parse(row.resources).containerId
-      check(place.container!=='spm-'+row.id && (!id || (place.containerId!==id && !id.startsWith(place.container))),
-        '托管容器不能再次登记为直接执行目标')
-    } else roots.add(plan.storage.root)
+    .map(row=>({...row,plan:JSON.parse(row.plan)}))
+  return place=>{
+    const roots=new Set()
+    if (place.kind==='local') {
+      roots.add(store.home)
+      roots.add(store.config.workingCopyRoot || store.home+'-work')
+    }
+    for (const row of rows) {
+      if (place.ssh!==row.ssh && (!place.runnerId || place.runnerId!==row.plan.instance)) continue
+      if (place.container) {
+        const {containerId:id}=row.parsed??=JSON.parse(row.resources)
+        check(place.container!=='spm-'+row.id && (!id || (place.containerId!==id && !id.startsWith(place.container))),
+          '托管容器不能再次登记为直接执行目标')
+      } else roots.add(row.plan.storage.root)
+    }
+    return [...roots]
   }
-  return [...roots]
 }
 
 export function separateSpace(store,place) {

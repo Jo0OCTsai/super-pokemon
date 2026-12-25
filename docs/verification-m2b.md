@@ -2,6 +2,8 @@
 
 2026-12-23 至 24 · 本地 Apple Silicon 构建 · 基线 `d15ff5e` · [操作手册](discovery-guide.md) · [能力与版本](project-discovery.md) · [复现环境](development.md#独立应用构建)
 
+> 2026-12-25 补充验证　下文保留原验收范围。当前版本另支持 ZCode 和无需 SDK 的 Claude Code。已用 Claude Code 2.1.282 与本机回环服务在临时配置下生成会话，核对内置读取器找回原始工作目录。另用合成记录、私有 OpenSSH 和无网络的临时 Alpine 容器验证 SSH、Docker 和 SSH + Docker。容器分别验证缺少运行时的处理和临时提供 Node.js 24.24.0 后的记录合并。实测未连接个人主机或读取个人会话。[本次验证方法](development.md#项目发现专项验证) · [当前读取边界](project-discovery.md#claude-code-的读取边界)
+
 **已经从空资料库走到三个项目登记和第一项任务预览。** 使用真实 AppKit 和 WKWebView、独立数据库、临时项目与合成历史。选择工具后只到工作台待确认，无工具时保存草稿。**五分钟仍是待真人验证的体验目标。** 没有参与者计时，没有登录真实账号，没有发送付费请求，没有在生产项目上分发任务。
 
 ![用已有 Codex 的临时索引找回三个分散项目，未自动勾选](screens/m2b-codex.png)

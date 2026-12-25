@@ -30,7 +30,7 @@ const pending = new Map()
 const tabs = {home:'工作台', progress:'工作概览', sessions:'交互会话', approvals:'审批中心', inbox:'消息', plans:'超级任务', monitor:'执行监控', environments:'执行环境', spaces:'工作区', notes:'记忆库', settings:'设置'}
 const space = id => state.spaces.find(s => s.id === id)
 const labelOf = id => id === 'personal' ? '个人' : space(id)?.label || '未指定'
-const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.runner?'Runner '+s.runner:kindLabel(s.kind))])
+const spaceOptions = () => state.spaces.map(s => [s.id, s.label + ' · ' + (s.kind==='local'?kindLabel(s.kind):environment(s))])
 const noteScopes = () => [['personal','个人'], ...spaceOptions()]
 const modes = { plan:'分析模式', work:'允许工作区改动' }
 const agentOptions = s => Object.entries(state.agents).map(([key, info]) => [key, agentLabel(key) + (info.custom ? ' · 自定义' : s?.kind === 'local' && !info.path ? ' · 未检测到' : '')])

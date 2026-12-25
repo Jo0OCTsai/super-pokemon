@@ -10,7 +10,9 @@ import { profilePath } from './tool-install.mjs'
 import { toolInstances } from './tool-registry.mjs'
 import { listDialog, recordTime } from './discovery-protocol.mjs'
 import { discoverInWorker } from './discovery-worker.mjs'
-import { validDirectory } from './discovery-files.mjs'
+import { standardAlias, validDirectory } from './discovery-files.mjs'
+import { zcodeProgram } from './harness.mjs'
+import { destination } from './targets.mjs'
 
 const sdkHash='48894c0380c5d6bbbaf937225cb38b6775535b11d44c39505183cbbc140265cd'
 const claudeHelper=fileURLToPath(new URL('./discovery-claude.mjs',import.meta.url))
@@ -18,9 +20,8 @@ const sandbox='/usr/bin/sandbox-exec'
 const deepSeekDesktop='/Applications/DeepSeek Harness.app/Contents'
 const reasons={
   custom:'自定义程序未开放历史发现。',
-  claude:'仅安装 Claude Code 时没有完整的项目列表。可选用已核验的 Agent SDK 0.3.357。',
+  sdk:'指定的 Claude Agent SDK 不可用。取消 SPM_CLAUDE_SDK 后可直接读取 Claude Code 记录。',
   qoder:'未核实本机版本能否返回可靠的工作目录。',
-  zcode:'未核实跨项目的结构化目录列表。',
 }
 function scope(store,t) {
   const home=homedir(),env=process.env
@@ -29,14 +30,19 @@ function scope(store,t) {
     return {location:join(profile,'state_5.sqlite')}
   }
   if (t.id==='dsh') return {location:join(env.DSH_HOME || join(home,'.dsh'),'sessions')}
+  if (t.id==='zcode') {
+    const values=[env.ZCODE_SESSION_DB_PATH,env.ZCODE_SESSION_DB].filter(Boolean)
+    check(new Set(values).size<=1,'scope')
+    const path=values[0] || '~/.zcode/cli/db/db.sqlite'
+    return {location:path.startsWith('~/')?home+path.slice(1):path}
+  }
   if (t.id==='pi') return {location:env.PI_CODING_AGENT_SESSION_DIR || join(env.PI_CODING_AGENT_DIR || join(home,'.pi','agent'),'sessions'),
     flat:!!env.PI_CODING_AGENT_SESSION_DIR}
   if (t.id==='claude') {
-    const bin=realpathSync(t.path)
-    const sibling=bin.match(/^(.+\/@anthropic-ai)\/claude-code\//u)?.[1]
-    const sdk=env.SPM_CLAUDE_SDK || (sibling && join(sibling,'claude-agent-sdk','sdk.mjs'))
+    // An adjacent npm package must not implicitly switch readers or widen
+    // the read scope. The pinned SDK remains available by explicit opt-in.
     return {location:join(env.CLAUDE_CONFIG_DIR || join(home,'.claude'),'projects'),
-      sdk:sdk && validDirectory(sdk) && existsSync(sdk)?sdk:null}
+      sdk:env.SPM_CLAUDE_SDK || null}
   }
 }
 
@@ -45,21 +51,32 @@ function scope(store,t) {
 // program, arguments or history root from a WebView request.
 export function discoverySources(store) {
   if (store.demo) return []
-  return toolInstances(store).filter(t=>t.detected).map(t=>{
+  return toolInstances(store).map(t=>{
+    if (t.id!=='zcode' || t.custom) return t
+    // ZCode.app may have a readable index even without a separate Node
+    // installation. Never label the Node interpreter as the ZCode program.
+    const path=zcodeProgram()
+    if (!path) return t
+    try {
+      const file=realpathSync(path),st=lstatSync(file,{bigint:true})
+      return {...t,detected:true,path,identity:hashOf([st.dev+':'+st.ino+':'+st.ctimeNs,file])}
+    } catch { return t }
+  }).filter(t=>t.detected).map(t=>{
     const {id,instance,source,path,version}=t
     const entry={id,instance,source,path,version}
     if (t.custom) return {...entry,reason:reasons.custom}
-    if (!['codex','dsh','pi','claude'].includes(id)) return {...entry,reason:reasons[id]}
+    if (!['codex','dsh','pi','claude','zcode'].includes(id)) return {...entry,reason:reasons[id]}
     if (!t.identity) return {...entry,reason:'程序已变化，请先重新检测。'}
     try {
       const fields=scope(store,t)
       const place=fields.location
-      const expected=foldedPath(place.replace(/^\/(tmp|var)\//u,'/private/$1/'))
+      const expected=foldedPath(standardAlias(place))
       if (!validDirectory(place) || contains(expected,foldedPath(homedir())) ||
           source!=='managed' && (contains(foldedPath(store.home),expected) || contains(expected,foldedPath(store.home))))
         return {...entry,reason:'历史位置范围过大或与托管资料重叠。'}
-      if (id==='claude' && !fields.sdk) return {...entry,reason:reasons.claude}
-      if (id!=='pi' && (process.platform!=='darwin' || !which(sandbox))) return {...entry,reason:'本机缺少只读隔离能力。'}
+      if (fields.sdk && (!validDirectory(fields.sdk) || !existsSync(fields.sdk))) return {...entry,reason:reasons.sdk}
+      if ((id==='codex' || id==='dsh' || fields.sdk) && (process.platform!=='darwin' || !which(sandbox)))
+        return {...entry,reason:'本机缺少只读隔离能力。'}
       const stamp=hashOf([instance,path,t.identity,fields])
       return {...entry,...fields,stamp}
     } catch { return {...entry,reason:'无法核实工具或历史位置。'} }
@@ -69,13 +86,14 @@ export function discoverySources(store) {
 function directoryAt(path) {
   const root=realpathSync.native(path)
   // Standard /tmp and /var aliases are used by macOS test & app sandboxes.
-  const expected=path.replace(/^\/(tmp|var)\//u,'/private/$1/')
+  const expected=standardAlias(path)
   check(foldedPath(root)===foldedPath(expected) && lstatSync(root).isDirectory(),'scope')
   return root
 }
 
 function historyAt(source) {
   const {location,id}=source
+  if (id==='zcode') return join(directoryAt(dirname(location)),basename(location))
   if (id!=='codex') return directoryAt(location)
   const index=join(directoryAt(dirname(location)),basename(location))
   for (const suffix of ['','-shm','-wal']) {
@@ -83,6 +101,20 @@ function historyAt(source) {
     check(stat?.isFile() && stat.nlink===1,'index')
   }
   return index
+}
+
+// A workspace identity belongs to the environment that owns the directory.
+// It is only a hint. Reading a local index must never open an SSH connection.
+function zcodeLocation(identity,cwd) {
+  const ssh=/^remote:ssh:([^:]+):(\d{1,5}):([^:]*):(\/.*)$/u.exec(identity)
+  const docker=/^remote:docker:([^:]+):(\/.*)$/u.exec(identity)
+  try {
+    if (ssh && ssh[4]===cwd && Number(ssh[2])>0 && Number(ssh[2])<=65535) {
+      const {ssh:host}=destination({ssh:(ssh[3]?ssh[3]+'@':'')+ssh[1],root:cwd})
+      return {ssh:host,port:Number(ssh[2])}
+    }
+    if (docker && docker[2]===cwd) return {container:destination({container:docker[1],root:cwd}).container}
+  } catch { /* unsupported host or container spelling */ }
 }
 
 // The official program can manage its own *temporary* profile, never the
@@ -157,8 +189,17 @@ async function readSelected(store,selection,signal,onPage) {
   const source=current(store,selection)
   const {id,path}=source
   const history=historyAt(source)
-  if (id==='pi') {
-    const result=await discoverInWorker({kind:'pi',root:history,flat:source.flat},signal,
+  if (id==='zcode') {
+    const result=await discoverInWorker({kind:id,root:history},signal,({row})=>{
+      const hint=row.remote && zcodeLocation(row.remote,row.cwd)
+      if (!validDirectory(row.cwd) || row.remote && !hint) return onPage([],1)
+      onPage([{cwd:row.cwd,key:row.key,at:recordTime(row.at),...(hint && {hint})}],0)
+    })
+    current(store,source)
+    return result
+  }
+  if (id==='pi' || id==='claude' && !source.sdk) {
+    const result=await discoverInWorker({kind:id,root:history,flat:source.flat},signal,
       ({row})=>onPage([{...row,at:recordTime(row.at)}],0))
     current(store,source)
     return result

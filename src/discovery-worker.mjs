@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads'
 // A blocked OS call may outlive cancellation. Late messages are ignored.
 export function discoverInWorker(data,signal,onUpdate,timeoutMs=8000) {
   signal.throwIfAborted()
-  const name=data.kind==='pi'?'discovery-pi':'discovery-files'
+  const name=['pi','claude'].includes(data.kind)?'discovery-local-headers':data.kind==='zcode'?'discovery-index':'discovery-files'
   const worker=new Worker(new URL('./'+name+'.mjs',import.meta.url),{
     env:{HOME:process.env.HOME},execArgv:[],workerData:data,
   })

@@ -57,6 +57,11 @@ function run(dir, bin, args) {
   assert.equal(process.env.DOCKER_HOST,endpoint)
   assert.ok(!process.env.DOCKER_CONTEXT)
   assert.deepEqual(args.splice(0,2),['--host',endpoint])
+  if (args[0]==='ps') {
+    record({args,inputBytes:readFileSync(0).length})
+    assert.deepEqual(args,['ps','--no-trunc','--format','{{.ID}}\t{{.Names}}'])
+    return process.stdout.write(config.containers ?? id+'\tdev\n')
+  }
   if (args[0] === 'container') {
     assert.deepEqual(args.slice(0,3),['container','inspect','--format'])
     record({ args, inputBytes:readFileSync(0).length })

@@ -125,13 +125,25 @@ export function samples() {
     const spec=launch(process.execPath,['--input-type=module','-e',code])
     assert.equal(await runProcess(spec,{agent:'pi',timeoutMs:12000,signal:new AbortController().signal}),'ok')
   }
-  function claude() {
-    for (const cwd of projects) {
+  function zcode({local=projects,hints=[]}={}) {
+    const path=join(make('.zcode/cli/db'),'db.sqlite')
+    assert.ok(!existsSync(path))
+    const db=new DatabaseSync(path)
+    try {
+      db.exec('CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, time_updated INTEGER, workspace_id TEXT, title TEXT, task_type TEXT, parent_id TEXT)')
+      const insert=db.prepare("INSERT INTO session VALUES(?,?,?,?,?,'interactive',NULL)")
+      for (const [cwd,workspace] of [...local.map(path=>[path,null]),...hints])
+        insert.run(randomUUID(),cwd,Date.now(),workspace,'ZCODE-MUST-STAY-PRIVATE')
+    } finally {db.close()}
+    return path
+  }
+  function claude(roots=projects) {
+    for (const cwd of roots) {
       const sessionId=randomUUID()
       const data={type:'user',sessionId,cwd,timestamp:new Date().toISOString(),uuid:randomUUID(),parentUuid:null,isSidechain:false,
         version:'2.1.282',message:{role:'user',content:'CLAUDE-MUST-STAY-PRIVATE'}}
       make('.claude/projects/'+cwd.replace(/[^a-zA-Z0-9]/g,'-'),{[sessionId+'.jsonl']:JSON.stringify(data)+'\n'})
     }
   }
-  return {base,make,projects,paths,env,codex,dsh,pi,claude,close(){rmSync(base,{recursive:true,force:true})}}
+  return {base,make,projects,paths,env,codex,dsh,pi,claude,zcode,close(){rmSync(base,{recursive:true,force:true})}}
 }

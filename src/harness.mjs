@@ -23,6 +23,7 @@ export function capabilities(protocol) {
 }
 
 const zcodeBundle = '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs'
+export const zcodeProgram = () => which('zcode') || (readable(zcodeBundle) ? zcodeBundle : null)
 const zcodeProviders = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json'
 function readable(path) {
   try {

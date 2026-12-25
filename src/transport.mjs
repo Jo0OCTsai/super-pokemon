@@ -56,7 +56,7 @@ status=$?
 printf '\\n%s:exit:%s\\n' "$gate" "$status" >&2
 exit 0`
 
-function onNode(ssh, args, endpoint) {
+export function dockerCommand(ssh, args, endpoint) {
   const env = endpoint ? { DOCKER_CONTEXT:'', DOCKER_HOST:endpoint } : {}
   const words = endpoint ? ['--host',endpoint,...args] : args
   if (!ssh) return { bin:which('docker') || 'docker', runtime:'docker', args:words, env }
@@ -64,8 +64,8 @@ function onNode(ssh, args, endpoint) {
   return sshCommand(ssh, ['env', ...settings, 'docker', ...words])
 }
 
-function containerCommand({ ssh, assignments, command }, id, endpoint) {
-  return onNode(ssh, ['exec', '-i', ...assignments.flatMap(pair=>['--env',pair]), id, ...command], endpoint)
+export function containerCommand({ ssh, assignments, command }, id, endpoint) {
+  return dockerCommand(ssh, ['exec', '-i', ...assignments.flatMap(pair=>['--env',pair]), id, ...command], endpoint)
 }
 
 export function transportSpec(place, words, env, input, argv = false) {
@@ -98,17 +98,24 @@ export class TargetChanged extends Error {}
 
 // Even over SSH the endpoint belongs to the execution node. Probe with empty
 // stdin, then pin both the socket and the full ID. Never invoke exec by name.
-export async function prepareDocker(spec, probe) {
-  const { ssh, container } = spec.docker
-  const endpoint = unixEndpoint(ssh ? await probe(sshCommand(ssh,['sh','-c',remoteEndpoint])) :
+export async function dockerEndpoint(ssh, probe) {
+  return unixEndpoint(ssh ? await probe(sshCommand(ssh,['sh','-c',remoteEndpoint])) :
     !process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST ? process.env.DOCKER_HOST :
-      await probe(onNode('', ['context','inspect','--format',format])))
-  const info = await probe(onNode(ssh, ['container','inspect','--format','{{.Id}} {{.State.Running}}',container], endpoint))
+      await probe(dockerCommand('', ['context','inspect','--format',format])))
+}
+export async function runningContainer(target, probe) {
+  const { ssh, container } = target
+  const endpoint = await dockerEndpoint(ssh,probe)
+  const info = await probe(dockerCommand(ssh, ['container','inspect','--format','{{.Id}} {{.State.Running}}',container], endpoint))
   const [,id,running] = /^([0-9a-f]{64}) (true|false)$/u.exec(info) || []
   check(id, '请检查容器身份、运行状态和 Docker 权限')
-  if (!acceptsContainer(spec.docker,id))
+  if (!acceptsContainer(target,id))
     throw new TargetChanged('容器身份发生变化，未发送任务。若已更换容器，请登记新工作区')
   check(running === 'true', '请检查容器运行状态')
+  return {id,endpoint}
+}
+export async function prepareDocker(spec, probe) {
+  const {id,endpoint} = await runningContainer(spec.docker,probe)
   return { ...containerCommand(spec.docker,id,endpoint), gate:spec.gate, input:spec.input, containerId:id,
     protocol:spec.protocol, root:spec.root }
 }

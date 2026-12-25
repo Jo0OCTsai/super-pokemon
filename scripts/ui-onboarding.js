@@ -22,6 +22,7 @@ void (async()=>{
   }
   const shot=async name=>{
     await delay(160)
+    if (Guide.active()) await verifyGuideNavigation()
     const el=Guide.active()?$('#guide'):modal.open?$('.content'):$('#main')
     assert(el.scrollWidth<=el.clientWidth+1,'横向溢出 '+name)
     if (Guide.active()) assert(el.scrollHeight<=el.clientHeight+1,'首屏操作溢出 '+name+' '+el.scrollHeight+'/'+el.clientHeight)

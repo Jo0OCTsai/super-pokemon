@@ -22,6 +22,7 @@ export function searchPath(env=process.env) {
       paths.push(join(nvm,v,'bin'))
   } catch { /* no version manager */ }
   if(process.platform==='darwin') paths.push(
+    join(home,'.docker/bin'),'/Applications/Docker.app/Contents/Resources/bin',
     '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS',
     '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin')
   return [...new Set(paths)].filter(p=>{

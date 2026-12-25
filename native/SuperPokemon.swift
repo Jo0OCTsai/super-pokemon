@@ -479,6 +479,14 @@ final class SuperPokemon: NSObject, NSApplicationDelegate, WKNavigationDelegate,
                 let ms = min(1500, max(0, data["ms"] as? Int ?? 0))
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { answer() }
             }
+        case "testWebHit":
+            // DOM clicks alone bypass the title-bar drag view and window controls.
+            if testFolder != nil, let x = data["x"] as? Double, let y = data["y"] as? Double,
+               let frame = board.contentView?.superview {
+                let point = NSPoint(x: x, y: main.bounds.height - y)
+                let hit = frame.hitTest(point)
+                answer(hit === main || hit?.isDescendant(of: main) == true)
+            }
         case "testSize":
             if testFolder != nil {
                 let compact = data["compact"] as? Bool ?? false

@@ -8,13 +8,13 @@ import { destination } from './targets.mjs'
 import { projectMarkers } from './project-files.mjs'
 
 export const limits=Object.freeze({depth:4,dirs:2000,entries:30000,candidates:400,manual:100,scanMs:8000})
-const skip=new Set(['node_modules','bower_components','vendor','third_party','build','dist','out','coverage',
+export const skip=new Set(['node_modules','bower_components','vendor','third_party','build','dist','out','coverage',
   'target','pods','carthage','deriveddata','__pycache__','venv','env','site-packages','cache','caches',
   'obj','bin','tmp','temp','artifacts','dependencies','library','applications','cmake-build-debug','cmake-build-release'])
 const exclude=name=>name.startsWith('.') || skip.has(name.toLowerCase())
-const privateDir=/\/(?:\.git|\.svn|\.hg|\.ssh|\.gnupg|\.aws|\.kube|\.keychains|Library\/Keychains|\.(?:codex|dsh|claude|pi)(?!\/worktrees\/))(?:\/|$)/iu
+export const privateDir=/\/(?:\.git|\.svn|\.hg|\.ssh|\.gnupg|\.aws|\.kube|\.keychains|Library\/Keychains|\.(?:codex|dsh|claude|pi|zcode)(?!\/worktrees\/))(?:\/|$)/iu
 const dependency=/\/(?:node_modules|bower_components|vendor|\.venv|\.cache|__pycache__)(?:\/|$)/iu
-const standardAlias=path=>path.replace(/^\/(tmp|var)\//u,'/private/$1/')
+export const standardAlias=path=>process.platform==='darwin'?path.replace(/^\/(tmp|var)\//u,'/private/$1/'):path
 
 export function validDirectory(path) {
   if (typeof path!=='string' || path.length>2048 || path!==redact(path) || !path.isWellFormed()) return false

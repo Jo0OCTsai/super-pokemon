@@ -15,6 +15,10 @@ export const isolation = `(version 1)
 (deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "/Applications") (subpath "/Library/Developer/CommandLineTools"))
 (deny process-exec (literal "/usr/bin/git") (literal "/usr/bin/xcrun") (literal "/usr/bin/swiftc") (literal "/usr/bin/clang") (literal "/usr/bin/node"))`
 
+export function guideDriver(script) {
+  return ['ui-guide-navigation.js',script].map(file=>readFileSync(join(root,'scripts',file),'utf8')).join('\n')
+}
+
 export function verifyOnboarding(bundle,tools=false,archive) {
   const base=realpathSync(mkdtempSync(join(tmpdir(),'super-pokemon-first-')))
   const resources=bundle?join(bundle,'Contents/Resources'):root
@@ -28,7 +32,7 @@ export function verifyOnboarding(bundle,tools=false,archive) {
     mkdirSync(join(base,'scripts'))
     mkdirSync(screens,{recursive:true})
     const driver=archive?'ui-managed-tool.js':tools?'ui-tools.js':'ui-onboarding.js'
-    copyFileSync(join(root,'scripts',driver),join(base,'scripts/ui-suite.js'))
+    writeFileSync(join(base,'scripts/ui-suite.js'),guideDriver(driver))
     if (tools) copyFileSync(join(root,'test/fixtures/tool.cjs'),join(base,'tool.cjs'))
     writeFileSync(join(base,'host'),'#!/bin/sh\nexec "$SPM_BINARY" --bridge "$HOME/web" --show --test "$SPM_SCREENS"\n',{mode:0o700})
     const policy=archive?isolation+'\n(allow network-inbound network-outbound (local ip "localhost:*")(remote ip "localhost:*"))':isolation

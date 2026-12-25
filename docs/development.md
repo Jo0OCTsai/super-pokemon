@@ -93,10 +93,15 @@ node bin/super-pokemon.mjs preview-job 42
 
 ### 项目发现专项验证
 
+- `npm run test:ui-discovery-remote` 在隔离的原生窗口中，使用临时 SSH 和 Docker 客户端验证别名、容器、Claude Code 与 ZCode 的记录合并、ZCode 外部线索、四环境同名目录、批量登记、任务草稿和中途返回。包含在完整的 `test:ui-discovery` 中。每次截取引导界面时同时验证 DOM 和原生窗口点击命中。
+- `npm run test:discovery-live` 需要 `test/ssh` 的测试依赖、本机 Docker Unix 套接字与已有的 `alpine:latest` 镜像。OpenSSH 对端只走标准输入输出，使用临时密钥与专用配置。Docker 启动一次无网络、只读根文件系统、无主机挂载的临时容器，用来验证本机和 SSH 两条路径，不拉取镜像。无 Node.js 时核对缺少运行时的提示及保留的目录候选。可用 `npm run test:discovery-live -- node:24-alpine` 指定已有的带 Node.js 的镜像，增测两条路径中的 Claude Code 会话发现。结束后只移除该容器。
+- `npm run test:discovery-zcode` 用已安装的 ZCode、隔离的临时 HOME 和本机回环测试服务生成索引，再从只读连接验证目录。`npm run test:discovery-agents` 另用合成 ZCode 索引和真实工具生成的样本，比对读取前后文件与隐私边界。
+- `npm run test:discovery-claude` 只在一次测试调用中去掉 `--no-session-persistence`。真实 Claude Code 使用临时 HOME、`CLAUDE_CONFIG_DIR` 和本机回环测试服务生成记录，内置读取器必须找回原始工作目录。常规任务和发现功能不会为此开启会话保存。`test/discovery-remote.test.mjs` 还核对目标脚本的原始输出，确保先投影再传输。
+
 - `npm run test:discovery` 包含目录边界、真实临时 Git 工作树、失效预览、重复提交、协议拒绝、去重和本地任务推荐。新问题在 `test/discovery-recommend.test.mjs`，项目资料在 `scripts/discovery-samples.mjs`。不要把题目写回资料。全量 `npm test` 包含这些用例。
-- `npm run test:discovery-agents` 需要 macOS 和已验证的外部 Codex。脚本只写自己创建的临时 HOME。由官方程序在禁网环境初始化空索引，用合成记录验证分页、不同安装的数据边界和读前读后的内容及修改时间。使用可见的受支持 dsh、Desktop、Pi 和可选 Claude SDK。用 `npm run test:discovery-agents -- /缓存目录` 增测下文两个官方托管包。仅该测试进程替换下载流，不下载模型。
+- `npm run test:discovery-agents` 需要 macOS 和已验证的外部 Codex。脚本只写自己创建的临时 HOME。由官方程序在禁网环境初始化空索引，用合成记录验证分页、不同安装的数据边界和读前读后的内容及修改时间。使用可见的受支持 dsh、Desktop、Pi、ZCode 和 Claude Code。用 `npm run test:discovery-agents -- /缓存目录` 增测下文两个官方托管包。仅该测试进程替换下载流，不下载模型。
 - `npm run test:ui-discovery` 先在没有工具和外网的沙箱验证手动流程，再用独立临时 HOME、真实 Codex 列表与合成记录走工作台。真实列表进程自行启用每个来源的只读沙箱。手动部分设置 `SPM_ONLY_MANUAL=1`，仅工具部分设置 `SPM_ONLY_HISTORY=1`。可带参数 `-- "$SPM_DIST_DIR/super-pokemon.app"`，使用实际包内运行时、后端和原生窗口。测试脚本和截图不注入生产应用。计时从首次点击到首次任务预览，包含脚本等待和中途截图，不计真人阅读、选择与思考。
-- 可选 Claude 适配器只接受官方 `@anthropic-ai/claude-agent-sdk@0.3.357` 中已固定大小和 SHA-256 的 `sdk.mjs`。应用识别与 npm 版 Claude Code 相邻的 SDK，也可在**启动工作台的进程**中显式提供 `SPM_CLAUDE_SDK` 的绝对路径。发现流程不会安装它。切换 SDK 或 CLI 版本须先核实[能力和读取范围](project-discovery.md)，用隔离样本重跑再更新允许列表。
+- Claude Code 默认使用内置读取器。只有在**启动工作台的进程**中显式提供 `SPM_CLAUDE_SDK` 的绝对路径才使用官方 SDK，避免邻近 npm 包改变读取范围。仅接受 `@anthropic-ai/claude-agent-sdk@0.3.357` 中已固定大小和 SHA-256 的 `sdk.mjs`。指定文件校验失败时停止该来源，取消变量并重启即可恢复内置方式。发现流程不会安装 SDK。切换 SDK 或 CLI 版本须先核实[能力和读取范围](project-discovery.md)，用隔离样本重跑再更新允许列表。
 - 新增来源时，从后端安装实例确定历史范围，不接收界面给出的程序、参数或任意历史路径。只返回受限的目录、时间和去重键。保留序号取消、撤回和单项事务。不要把目录发现加入后台快照、执行审批或会话恢复。
 
 ### 接入工具与更新发行清单

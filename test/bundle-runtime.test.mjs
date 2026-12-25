@@ -51,3 +51,15 @@ test('运行时 · 源码与插件继续使用自己的 Node，清理宿主选�
   assert.ok(!searchPath({PATH:'bad:./:relative'}).split(':').some(path=>!path.startsWith('/')))
   assert.match(probeRuntime(target.bin,{version:process.versions.node,arch:process.arch}),/^3\./)
 })
+
+test('运行时 · 从访达启动也能找到安装在用户目录的 Docker CLI',{skip:process.platform!=='darwin'},t=>{
+  const {root}=fixture(t)
+  const before=process.env.HOME
+  t.after(()=>{process.env.HOME=before})
+  process.env.HOME=root
+  const bin=join(root,'.docker','bin')
+  mkdirSync(bin,{recursive:true})
+  const dirs=searchPath({PATH:'/usr/bin:/bin'}).split(':')
+  assert.ok(dirs.includes(bin))
+  assert.ok(dirs.indexOf(bin)>dirs.indexOf('/usr/bin'))
+})

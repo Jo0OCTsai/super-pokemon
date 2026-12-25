@@ -342,6 +342,8 @@ try {
       routing?advisorySpec(defaults(),agent,temp,routingPrompt(input,catalog)):
       planning?plannerSpec(defaults(),{planner:agent,goal:input,catalog},temp):
       launchSpec(defaults(),{kind:'local',root:temp,mode:writing?'work':'plan'},agent,input)
+    const claudeHistory=agent==='claude' && process.env.SPM_TEST_CLAUDE_HISTORY==='1'
+    if (claudeHistory) assert.ok(which(spec.bin),'需要已安装的 Claude Code')
     if(!which(spec.bin)) { console.log('跳过未安装的 '+agent);continue }
     const home=join(temp,agent), config=join(home,'config')
     mkdirSync(config,{recursive:true})
@@ -450,6 +452,9 @@ try {
         if (!toolProbe && !control && !planning) await throughRunner(agent,env)
         continue
       }
+      // This one isolated fixture needs a persisted transcript. Normal tasks
+      // and the discovery reader never change Claude's persistence settings.
+      if (claudeHistory) spec.args=spec.args.filter(arg=>arg!=='--no-session-persistence')
       const result=await runProcess(spec,{agent,timeoutMs:20000,signal:new AbortController().signal,
         onEvent:e=>events.push(e),
         spawnChild(bin,args,options) {
@@ -459,6 +464,22 @@ try {
         }})
       assert.ok(seen.has(agent),'测试服务没有收到原始任务')
       assert.ok(result.includes(answer),'缺少测试回复')
+      if (claudeHistory) {
+        const {localHeaders}=await import('../src/discovery-local-headers.mjs')
+        const rows=[]
+        const report=localHeaders('claude',join(config,'projects'),false,row=>rows.push(row))
+        assert.deepEqual(report,{skipped:0,truncated:false})
+        assert.deepEqual(rows.map(row=>row.cwd),[temp])
+        assert.deepEqual(Object.keys(rows[0]).sort(),['at','cwd','key'])
+        assert.match(rows[0].key,/^[0-9a-f]{64}$/)
+        console.log('✓ Claude Code 真实 CLI 临时会话可直接找回项目，无需 SDK')
+      }
+      if (agent==='zcode' && process.env.SPM_TEST_ZCODE_INDEX==='1') {
+        const {indexRows}=await import('../src/discovery-index.mjs')
+        const {rows}=indexRows('zcode',join(home,'.zcode','cli','db','db.sqlite'))
+        assert.ok(rows.some(row=>row.cwd===temp && !row.remote),'未从 ZCode 的临时索引找回测试项目')
+        console.log('✓ ZCode 真实 CLI 新建的临时索引可只读找回工作目录')
+      }
       if (spec.protocol!=='text') {
         assert.equal(result,answer,'最终答案没有混入活动或协议数据')
         assert.equal(events.at(-1)?.type,'agent_completed')
@@ -492,7 +513,7 @@ try {
       if (routing) assert.equal(parseRoute(result,catalog).reason,token)
       if (bubbles) assert.deepEqual(parseBubbleLines(result),lines)
       console.log('✓ '+agent+' 真实 CLI · '+(bubbles?'智能气泡生成与回复校验成功':routing?'语义分类与结构化回复验证成功':planning?'规划参数和结构化任务验证成功':spec.protocol==='text'?'批处理回复成功':'结构化活动、用量与最终回答校验成功'))
-      if (!planning && !routing && !bubbles && spec.protocol!=='text') await throughRunner(agent,env)
+      if (!claudeHistory && !planning && !routing && !bubbles && spec.protocol!=='text') await throughRunner(agent,env)
     } catch(error) {
       console.error('✗ '+agent+' · '+error.message+' · 任务到达 '+seen.has(agent)+'\n'+diag.replaceAll(temp,'<temp>'))
       process.exitCode=1

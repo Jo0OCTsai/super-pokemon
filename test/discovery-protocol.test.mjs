@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fixture, until } from './fixture.mjs'
 import { perform, snapshot } from '../src/app.mjs'
 import { listHistory } from '../src/discovery-protocol.mjs'
-import { piHeaders } from '../src/discovery-pi.mjs'
+import { localHeaders } from '../src/discovery-local-headers.mjs'
 import { discoverySources, readHistory } from '../src/discovery-sources.mjs'
 import { childEnvironment } from '../src/process.mjs'
 
@@ -118,11 +118,11 @@ test('发现协议 · Pi 只接受 v3 首行、默认目录和普通文件，拒
   symlinkSync(join(dir,fileName('one')),join(dir,fileName('five')))
   symlinkSync(dir,join(root,'--alias--'))
   const rows=[]
-  const result=piHeaders(root,false,row=>rows.push(row))
+  const result=localHeaders('pi',root,false,row=>rows.push(row))
   assert.equal(result.skipped,3)
   assert.equal(rows.length,1)
   assert.equal(rows[0].cwd,root)
-  piHeaders(root,true,row=>rows.push(row))
+  localHeaders('pi',root,true,row=>rows.push(row))
   assert.equal(rows.length,2)
   assert.notEqual(rows[0].key,rows[1].key)
   assert.doesNotMatch(JSON.stringify(rows),/SENSITIVE|mismatched/)

@@ -93,7 +93,7 @@ Agent Harness 指实际运行 Agent、调用工具并维护会话的程序。新
 | 预览选中的项目 | 常见说明文件开头、项目标记、可选引用 | 说明读取了哪些文件。点击保存后才建立项目记录 |
 | 深度分析或提炼历史 | 用户另行选择的文件或会话范围 | 单独展示接收方、内容范围和费用。结论先形成候选，审核后才写入指定项目 |
 
-已在隔离环境验证 Codex 的 [`thread/list`](https://developers.openai.com/codex/app-server/)、Claude Code 的[会话列表](https://code.claude.com/docs/en/agent-sdk/sessions)及 dsh 的 [ACP `session/list`](https://agentclientprotocol.com/protocol/v1/session-list)。按实际安装版本和握手能力启用。Pi 只投影公开的 v3 首行，Claude 需要已验证的可选 SDK。无法限制读取范围或缺少可靠目录信息时，提供当前目录建议、连续选择、拖入和逐行粘贴路径。
+已在隔离环境验证 Codex 的 [`thread/list`](https://developers.openai.com/codex/app-server/)、Claude Code 的[会话列表](https://code.claude.com/docs/en/agent-sdk/sessions)及 dsh 的 [ACP `session/list`](https://agentclientprotocol.com/protocol/v1/session-list)。按实际安装版本和握手能力启用。Pi 只投影公开的 v3 首行，Claude Code 默认从会话开头提取目录，也可显式指定已验证的 SDK。无法限制读取范围或缺少可靠目录信息时，提供当前目录建议、连续选择、拖入和逐行粘贴路径。
 
 **一个批次只确认一次项目清单。** 先按执行节点和真实目录去重，合并同一目录的工具来源。两个同名 `app` 显示不同父路径并生成不同 ID。子项目和独立工作树分别展示。远端同名登记只作提示，跨节点显式关联留给后续。标出已失效路径，标明已登记、受管或不可访问的目录。单项失败可单独重试，重复导入保留手工修改。
 

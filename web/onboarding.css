@@ -1,13 +1,16 @@
 body.guiding{display:block}
 .guiding #rail,.guiding #main{display:none}
-#guide{height:100%;overflow:auto;background:#f8faf5;color:var(--fg)}
-.guide-shell{width:min(828px,100%);margin:auto;padding:34px 34px 28px}
+/* The native title bar owns the first 26 points, including after a scroll.
+   Reserve that strip outside the scrollport on every guide screen. */
+#guide{height:100%;border-top:28px solid transparent;overflow:auto;scroll-padding-top:46px;background:#f8faf5;color:var(--fg)}
+.guide-shell{width:min(828px,100%);margin:auto;padding:6px 34px 28px}
 .guide-shell.wide{width:min(946px,100%)}
-.guide-bar{min-height:38px;margin-bottom:clamp(20px,4.3vh,42px)}
+.guide-bar{position:sticky;top:0;z-index:4;background:#f8faf5;min-height:38px;margin-bottom:clamp(20px,4.3vh,42px)}
 .guide-bar>div{gap:16px}
 .guide-bar .chip{font-size:12px}
 .guide-bar label{font-size:13px;color:var(--text);font-weight:500;cursor:pointer}
-.guide-bar .link{height:34px}
+.guide-bar .link{min-height:36px;padding:0 9px;border-radius:8px}
+.guide-bar .link:hover{background:#e9efe5}
 .guide-brand{display:flex;align-items:center;gap:9px!important;font-weight:700;font-size:17px}
 .guide-brand img{width:30px;height:30px;object-fit:contain}
 .guide-brand small{font-size:12px;font-weight:500;letter-spacing:.3px}
@@ -106,7 +109,7 @@ body.guiding{display:block}
   .practice-pair>.panel{padding:13px 14px}
 }
 @media(max-height:690px) {
-  .guide-shell{padding-block:30px 17px}
+  .guide-shell{padding-block:2px 17px}
   .guide-bar{margin-bottom:14px}
   .guide-content{gap:13px}
   .guide-content h1{font-size:22px}
@@ -140,16 +143,16 @@ body.guiding{display:block}
 .guide-tools .row{gap:8px}
 .guide-tools .small-btn{padding-inline:9px}
 .guide-shell[data-screen="tools"] .guide-content{gap:14px}
-.guide-shell[data-screen="manage"]{padding-block:20px}
+.guide-shell[data-screen="manage"]{padding-bottom:20px}
 .guide-shell[data-screen="manage"] .guide-bar{margin-bottom:16px}
 .guide-shell[data-screen="manage"] .guide-content{gap:14px}
 @media(max-height:690px){
- .guide-shell:is([data-screen="manage"],[data-screen="confirm"]){padding-block:14px}
+ .guide-shell:is([data-screen="manage"],[data-screen="confirm"]){padding-bottom:14px}
  .guide-shell:is([data-screen="manage"],[data-screen="confirm"]) .guide-bar{margin-bottom:8px}
  .guide-shell:is([data-screen="manage"],[data-screen="confirm"]) .guide-content{gap:11px}
  .guide-content .tool-detail{gap:10px}
  .tool-facts>div{padding:10px 12px}
- .guide-shell[data-screen="tools"]{padding-block:13px}
+ .guide-shell[data-screen="tools"]{padding-bottom:13px}
  .guide-shell[data-screen="tools"] .guide-content{gap:9px}
  .guide-shell[data-screen="tools"] .guide-bar{margin-bottom:7px}
  .guide-content .tool-match{padding:10px 16px;gap:6px}
@@ -160,6 +163,6 @@ body.guiding{display:block}
 .guide-hero .hero-copy>.btn{margin-top:13px}
 @media(max-height:650px) {
   .guide-shell[data-screen="inspect"] .panel{gap:9px}
-  .guide-shell[data-screen="inspect"]{padding-block:21px 12px}
+  .guide-shell[data-screen="inspect"]{padding-bottom:12px}
   .guide-hero .hero-copy>.btn{margin-top:8px;min-height:32px}
 }
